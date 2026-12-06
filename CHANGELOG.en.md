@@ -6,6 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.36.5] - 2026-12-06
+
+### Fixed
+
+- After typing several lines in a session's input box without sending, switching to another session, sending a message there and switching back now keeps the input box at the height it had while you typed, instead of collapsing to one line that you have to scroll through.
+- Unsent drafts (text and attachments) are no longer lost when switching between sessions in different project folders.
+- When "Edit and restart from here" puts a multi-line message back into the input box, or a queued message is taken back into it, the input box now grows to fit the content; the same applies when returning from the settings page with a draft in place.
+- When the window gets narrower with a multi-line draft in the input box (for example when the right panel opens) and the text wraps onto more lines, the input box grows with it instead of hiding the text; a draft longer than the height limit is left scrolled to the end of the draft when you switch back to the session.
+
 ## [0.36.4] - 2026-12-05
 
 ### Added

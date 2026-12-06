@@ -1,7 +1,7 @@
 <img src="docs/assets/hero.webp" alt="FinalCheck 终检" width="100%">
 
 [![CI](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml)
-![tests](https://img.shields.io/badge/tests-2512%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-2536%20passing-brightgreen)
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 # FinalCheck · 终检
@@ -185,12 +185,12 @@ desktop/      Electron 桌面端（main / preload / renderer）
 playbooks/    体检 playbook
 integrations/ 编码 agent 的 skill + hook 接线
 docs/         ACCEPTANCE.md（分级验收的唯一事实源）、RELIABILITY.md（已实现范围与边界）
-tests/        node:test 测试（当前 2512 项全绿）
+tests/        node:test 测试（当前 2536 项全绿）
 ```
 
 ## 状态
 
-已能真用但仍在早期：引擎、桌面端、分级闸门、Agent 工作流（DAG + 脚本 DSL）、对抗复核与内置更新都已落地，每次改动跑 2512 项测试。本项目自身按 L3 标准开发——本仓库违反 L2 矩阵任何一条，都算 bug。
+已能真用但仍在早期：引擎、桌面端、分级闸门、Agent 工作流（DAG + 脚本 DSL）、对抗复核与内置更新都已落地，每次改动跑 2536 项测试。本项目自身按 L3 标准开发——本仓库违反 L2 矩阵任何一条，都算 bug。
 
 ## 作者
 

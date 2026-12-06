@@ -522,8 +522,9 @@ export default function App() {
     }
     activateProject(p.id);
     rememberSessionProject(p.id); // 项目里没有可打开的会话时，空白草稿也属于这个项目
-    setAttachments([]);
-    setInput('');
+    // 0.36.5：这里不再提前清空输入框。草稿按会话存取（见上面 composerDraftsRef）：会话一切换，
+    // 那个 layout effect 会先存下当前会话的草稿再换成目标会话的。提前 setInput('') 发生在 activeId
+    // 还是旧会话的时候，草稿记录会把旧会话记成「空的」——跨项目点会话，刚离开那个会话的草稿就丢了。
     const list = await refreshSessions(p.id);
     const pick = firstOpenable(list);
     if (pick) await openSession(pick.id, p.id);
@@ -760,15 +761,14 @@ export default function App() {
     return () => { poller.dispose(); clearInterval(timer); };
   }, [y]);
 
-  // 点某个 Workspace 下的会话：不属于当前项目 → 先切到它所属项目（模型/权限/New Session 跟着走），再打开
+  // 点某个 Workspace 下的会话：不属于当前项目 → 先切到它所属项目（模型/权限/New Session 跟着走），再打开。
+  // 0.36.5：切项目时不再清空输入框——草稿的存取交给 activeId 那个 layout effect（原因见 switchProject）。
   const openProjectSession = async (p, s) => {
     if (!y) return;
     if (p.id !== activeProjectIdRef.current) {
       try {
         await y.projects.select(p.id);
         activateProject(p.id);
-        setAttachments([]);
-        setInput('');
       } catch { return; }
       await refreshSessions(p.id); // 切过去后当前项目列表就位（同时写缓存）
     }
@@ -1496,7 +1496,6 @@ export default function App() {
     setPastedBlocks([]);
     setAttachments([]);
     setEditing(null); // 排队按「新消息」发送（编辑/回退意图不能跨回合保留，避免下一条手动消息误回退）
-    if (inputRef.current) inputRef.current.style.height = 'auto';
   };
 
   // send(override)：override = 队首消息（自动发送时使用，不改动输入框里的草稿）
@@ -1604,7 +1603,6 @@ export default function App() {
         setInput('');
         setPastedBlocks([]);
         setAttachments([]);
-        if (inputRef.current) inputRef.current.style.height = 'auto';
       }
       pumpingRef.current = false;
       if (!activeId) {
@@ -1626,7 +1624,6 @@ export default function App() {
         setInput('');
         setPastedBlocks([]);
         setAttachments([]);
-        if (inputRef.current) inputRef.current.style.height = 'auto';
       }
       pumpingRef.current = false;
       if (!activeId) {
@@ -1696,7 +1693,6 @@ export default function App() {
       setInput('');
       setPastedBlocks([]);
       setAttachments([]);
-      if (inputRef.current) inputRef.current.style.height = 'auto';
     }
 
     let sid = activeId;

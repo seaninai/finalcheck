@@ -1,6 +1,8 @@
 // 输入区：审批条 / 排队卡片 / 附件与粘贴块 / 文本框 / 权限·模型·思考强度控件 / slash 菜单 / 发送键。
 // 所有状态仍在 App（这里只读 props、调回调）；组件内部仅有输入框高度等 DOM 行为，与拆分前一致。
-import React, { useEffect, useRef, useState } from 'react';
+// 输入框高度只在这里管（lib/composer-size.mjs）：App 里不再直接改 textarea 的 style.height。
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { refitComposerValue, refitComposerWidth } from '../lib/composer-size.mjs';
 import { effectiveVision } from '../../main/model-config.mjs';
 import { api } from '../lib/ui.jsx';
 import { t, getLanguage } from '../i18n/core.mjs';
@@ -107,6 +109,35 @@ export default function Composer({
   // 仍然支持手打 @路径（旧的文件引用照旧可用，只是不再给菜单）
   const mentionMatch = slashOpen ? null : input.match(/(^|\s)@([^\s@"]*)$/);
   const mentionQ = mentionMatch ? mentionMatch[2] : null;
+  // 0.36.5 用户实测：在会话 A 打了几行没发，切到会话 B 发一条，再切回 A，草稿回来了输入框却被压回一行。
+  // 以前高度只在 onChange（敲键盘）时重算；恢复草稿 / 回填旧消息 / 取回排队消息是程序改值，没人重算。
+  // 改成值一变就重量（layout effect：绘制前量好，不闪），内容装不下时显示末尾。
+  useLayoutEffect(() => {
+    refitComposerValue(inputRef.current);
+  }, [input, inputRef]);
+  // 宽度变了（右栏开合 / 窗口缩放 / 侧栏拖宽）折行数会变：跟着重量，原来停在末尾的还停在末尾。
+  // 只认宽度——自己改高度也会触发通知，不比宽度就会来回抖。
+  // 推到下一帧再改高度：在 ResizeObserver 回调里直接改尺寸，同一帧没法再投递，页面会报
+  // 「ResizeObserver loop completed with undelivered notifications」。
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    let width = el.getBoundingClientRect().width;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const next = el.getBoundingClientRect().width;
+        if (next === width) return;
+        width = next;
+        refitComposerWidth(el);
+      });
+    });
+    observer.observe(el);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [inputRef]);
+
   const [mentionItems, setMentionItems] = useState([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionClosed, setMentionClosed] = useState(null); // Esc 关掉的那个查询，换了字再弹
@@ -379,11 +410,7 @@ export default function Composer({
               ref={inputRef}
               rows={1}
               value={input}
-              onChange={(e) => {
-                setInput(e.target.value);
-                e.target.style.height = 'auto';
-                e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
-              }}
+              onChange={(e) => setInput(e.target.value)}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData?.files || []);
                 if (files.length) { e.preventDefault(); addFiles(files); return; }

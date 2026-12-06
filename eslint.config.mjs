@@ -27,6 +27,9 @@ export default [
       'desktop/dist-staging/**',
       'desktop/_recon/**',
       'desktop/.tmp/**', // 临时构建/UI 自检产物（git 已忽略 .tmp/），不该进 lint
+      // 0.35.4 起 npm run dist 会把运行时依赖拷到这里（git 已忽略）；本地打过包再跑 lint，
+      // 第三方包里的测试垫片（has-symbols 等）会被当源码解析报 11 个错——CI 是干净检出所以看不到。
+      'desktop/.runtime-modules/**',
       // 2026-11-17：完整 Git for Windows 运行时（~400MB / 9000+ 文件，git 已忽略），
       // 里面 usr/share/terminfo 与 usr/lib/terminfo 有叫 *.js 的数据文件，
       // 被 eslint 当 JS 解析会报 "Unexpected character"（二进制 BOM）。
