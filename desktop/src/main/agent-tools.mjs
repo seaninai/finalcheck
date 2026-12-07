@@ -4,7 +4,7 @@ import { readScopedProjectMemory } from './project-memory.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { stat } from 'node:fs/promises';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
@@ -24,6 +24,9 @@ import { createSandboxedRun, sandboxAvailability, sandboxCompatible } from './sa
 // 工作流兜底提示走双语词典（zh 原样返回，en 查表）
 import { t } from '../renderer/i18n/core.mjs';
 import { checkProbeBudget, checkScreenshotBudget, isProbeCommand, runsScriptFile, workflowBudgetFromEnv, WORKFLOW_BUDGET_INITIAL } from './cu-workflow-budget.mjs';
+// 监听器的纯逻辑（间隔解析 / 间隔写法）：无状态，静态 import 即可
+import { parseEveryMinutes, humanizeEvery } from './listeners.mjs';
+import { desktopBypassVerdict } from './desktop-bypass.mjs';
 // 0.31.1：浏览器三模式「先问用户」的纯逻辑（选项文案 / 回答解析 / 决策 / CU 重定向）
 import { decideBrowserChoice, buildChoicePrompt, parseBrowserChoice, parseRealConsent, buildRealConsentPrompt, choiceNote, realEdgeRedirect, NO_CHANNEL_REAL_DENY } from './browser-choice.mjs';
 // 用户选了模式后要按它重建窗口，所以这里也要用到 partition 纯函数（该模块不 import electron）
@@ -847,65 +850,12 @@ export const EXIT_PLAN_MODE_SCHEMA = {
 // todo_write 的 CC 式三条规则（并轨时追加到 AGENT_ONLY_TOOLS_SCHEMA 里 todo_write 的 description 末尾）
 export const TODO_CC_RULES_TEXT = 'CC 式规则：① 同一时间恰好一个 in_progress（工具层会自动把多余的 running 降回 pending 并提示）；② 测试失败/实现不全/有未解决错误时禁止标 done——保持 running，并新建一条写清「需要解决什么」；③ 做完一条立刻调用 todo_write 更新状态，不要攒批';
 
-// ---- 0.29.7 注入闸脚本文件扫描 ----
-// 真机实证的缺口：模型写 final_send.ps1 后 `powershell -NoProfile -File D:/CUBUtesting/final_send.ps1`
-// ——关键词全在脚本文件里、命令行只有 powershell，闸扫不到。修法：命令行命中编译/执行上下文时，
-// 把 -File/-f 引用的本地脚本与内联 heredoc 正文一并纳入同一对 INJECTION_KEYWORDS×INJECTION_COMPILER
-// 判定。文件不存在/读不到 → 放行（保持现状，不新增失败模式）。
-const INJECTED_SCRIPT_MAX_BYTES = 512 * 1024; // 注入脚本不会更长；避免把大文件整个读进来
-const INJECTION_COMPILER_TOKEN = /(?:^|[\s"'&(])(?:powershell|pwsh|python3?|cscript(?:\.exe)?)\b/i;
+// 0.37.0：注入闸脚本文件扫描 + 桌面操作绕路检测搬到了 desktop-bypass.mjs ——
+// run_command 和「命令监听器」（创建时 + 每次执行前）共用同一份判定，监听器的来源模块不必依赖整个 agent-tools。
+// 下面保留同名导出：已有的调用方 / 测试仍按老路径取 collectInjectedScriptBodies。
+export { collectInjectedScriptBodies } from './desktop-bypass.mjs';
 
-function readScriptBody(rawPath, cwd) {
-  try {
-    const p = String(rawPath || '').trim().replace(/^"+|"+$/g, '').replace(/^'+|'+$/g, '');
-    if (!p || /^https?:/i.test(p) || p.includes('\u0000')) return null;
-    const abs = path.isAbsolute(p) ? p : path.join(cwd || process.cwd(), p);
-    const st = statSync(abs);
-    if (!st.isFile() || st.size > INJECTED_SCRIPT_MAX_BYTES) return null;
-    return { abs, body: readFileSync(abs, 'utf8') };
-  } catch { return null; } // 文件不存在/读不到 → 放行
-}
-
-/**
- * 收集命令引用的脚本正文（-File/-f 指向的本地文件 + 内联 heredoc 代码块）。
- * -f 只认编译/执行器（powershell/pwsh/python/cscript）所在命令段内的出现，避免 `grep -f` 之类误伤。
- * @param {string} cmd 完整命令串
- * @param {string|null} [cwd] 相对路径的解析基准（run_command 的 cwd）
- * @returns {{files:string[], bodies:string[]}} files 仅为可读文件（body 非空才计入）
- */
-export function collectInjectedScriptBodies(cmd, cwd = null) {
-  const files = [];
-  const bodies = [];
-  const text = String(cmd || '');
-  if (!text) return { files, bodies };
-  // ① -File/-f 引用的本地脚本（按 && || ; | 换行切段，段内必须出现编译/执行器才抽 -f*）
-  for (const seg of text.split(/&&|\|\||;|\||\r?\n/)) {
-    const s = seg.trim();
-    if (!s || !INJECTION_COMPILER_TOKEN.test(s)) continue;
-    const flagRe = /(?:^|[\s"'&(])-f(?:ile)?\s+(?:"([^"]+)"|'([^']+)'|([^\s'"&|;<>]+))/gi;
-    let m;
-    while ((m = flagRe.exec(s))) {
-      const found = readScriptBody(m[1] || m[2] || m[3], cwd);
-      if (found?.body) { files.push(found.abs); bodies.push(found.body); }
-    }
-  }
-  // ② 内联 heredoc 正文（<<[-]TAG … TAG）：python - <<'PY' 这类把脚本贴在命令里的写法
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const h = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*$/.exec(lines[i]);
-    if (!h) continue;
-    const body = [];
-    let closed = false;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      if (lines[j].trim() === h[1]) { closed = true; i = j; break; }
-      body.push(lines[j]);
-    }
-    if (closed && body.length) bodies.push(body.join('\n'));
-  }
-  return { files, bodies };
-}
-
-export function createAgentTools({ repoRoot, permissions, recordAudit = async () => {}, playbookRoot, runWorkflow = null, projectPath = null, policy = null, hooksConfig = null, hooksRunner = null, sessionId = null, cwd = null, signal = null, commandIdleMs = DEFAULT_COMMAND_IDLE_MS, askUser = null, todoWrite = null, spawnAgent = null, onActivity = null, requireAuditIntent = null, shellAppRoot = null, aclSandbox = undefined, userStatedTier = null, getDesktopToolsAsync = null, browserSessionPolicy = null, onBrowserFirstUse = null, getBrowserRealAsync = null, browserUserDataDir = null, browserChoice = null, ensureViewHostAsync = null, mcp = null, permissionRules = null, webSearchConfig = null, webFetchImpl = null, planMode = null, desktopGate = null, bgTasks = null, commandYieldMs = DEFAULT_COMMAND_YIELD_MS, wakeups = null } = {}) {
+export function createAgentTools({ repoRoot, permissions, recordAudit = async () => {}, playbookRoot, runWorkflow = null, projectPath = null, policy = null, hooksConfig = null, hooksRunner = null, sessionId = null, cwd = null, signal = null, commandIdleMs = DEFAULT_COMMAND_IDLE_MS, askUser = null, todoWrite = null, spawnAgent = null, onActivity = null, requireAuditIntent = null, shellAppRoot = null, aclSandbox = undefined, userStatedTier = null, getDesktopToolsAsync = null, browserSessionPolicy = null, onBrowserFirstUse = null, getBrowserRealAsync = null, browserUserDataDir = null, browserChoice = null, ensureViewHostAsync = null, mcp = null, permissionRules = null, webSearchConfig = null, webFetchImpl = null, planMode = null, desktopGate = null, bgTasks = null, commandYieldMs = DEFAULT_COMMAND_YIELD_MS, wakeups = null, listeners = null } = {}) {
   let askedThisTurn = false; // 本回合已经通过 ask_user 问过用户（验收前置闸据此放行）
   // 0.31.1：本会话内用户已经选过的浏览器模式（主进程按 sessionId 存，跨回合有效）。
   // createAgentTools 每个回合重建一次——把记忆放在这里会让「同一任务里连续导航」每轮都弹卡。
@@ -1049,6 +999,8 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       if (typeof permissions?.approvalPatternFor === 'function') return permissions.approvalPatternFor(cmd);
       return typeof permissions?.commandPrefix === 'function' ? permissions.commandPrefix(cmd) : cmd;
     }
+    // 与 listener 工具内部的审批键一致（命令监听器按整条命令记）
+    if (name === 'listener') return `listener:${String(args?.command ?? '').trim()}`;
     // hook ask 已人工批准 → 免审券的 key 要和工具内部 preApproved 查的一致
     if (name === 'browser_evaluate') return '*';
     if (String(name).startsWith('mcp__')) return name;
@@ -1712,38 +1664,11 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       // 0.29.7：关键词可能不在命令行而在被引用的脚本文件里（真机实证：powershell -File
       // final_send.ps1，命令行干净、文件里全是 SendInput）。命令行命中编译/执行上下文时，把
       // -File/-f 引用的本地脚本与内联 heredoc 正文一并纳入同一对判定；文件读不到 → 放行（保持现状）。
-      const INJECTION_KEYWORDS = /keybd_event|SendInput|mouse_event|SetForegroundWindow|AttachThreadInput|SetWindowsHookEx|System\.Windows\.Forms\.SendKeys|SetCursorPos/i;
-      // 0.30.0（追加项 5，用户拍板）：窗口状态变更组 = **无条件拒绝**（不看 CU 授权）。
-      // 它要解决的是「模型反复写 .ps1 刷屏做窗口激活/置顶」的绕路（真实会话日志：write_file .tmp_*.ps1
-      // → powershell -File → taskkill 循环），授权放行等于给一条绕过口。只禁「改变窗口状态」的调用；
-      // 只读诊断（GetWindowText/EnumWindows/GetWindowRect/GetWindowLong/Get-Process/IsWindowVisible）
-      // 一律放行——排查窗口问题必须还能用 run_command。
-      const WINDOW_STATE_KEYWORDS = /SetWindowPos|ShowWindow|AppActivate|SwitchToThisWindow|SetWindowPlacement|MoveWindow|SetForegroundWindow/i;
-      const INJECTION_COMPILER = /Add-Type|csc(\.exe)?[\s"']|cscript(\.exe)?[\s"']|powershell|pwsh|python\s|ctypes|rundll32/i;
-      const injected = collectInjectedScriptBodies(cmd, runCwd);
-      const injectionPayload = [cmd, ...injected.bodies].join('\n');
-      const windowStateHit = INJECTION_COMPILER.test(cmd) && WINDOW_STATE_KEYWORDS.test(injectionPayload)
-        ? (injectionPayload.match(WINDOW_STATE_KEYWORDS) || [])[0]
-        : null;
-      if (windowStateHit) {
-        return {
-          error: `命令在改变窗口状态（命中 ${windowStateHit}）。窗口激活/置顶/移动/查找必须用 computer_* 工具：computer_action focus（传 hwnd）激活窗口，computer_screenshot target:"window" 找窗口（可传 window_title/hwnd），点进窗口内部用 computer_action click。run_command + 脚本路不允许做窗口操作——真实会话里写 .ps1 反复刷新窗口把界面卡到一顿一顿、几十轮都没完成一次窗口切换；有 CU 授权也一样拒绝。只读诊断（GetWindowText/EnumWindows/GetWindowRect/Get-Process）不受此限。`,
-          deniedBy: 'policy',
-          redirect: 'computer_focus_or_window_screenshot'
-        };
-      }
-      if (INJECTION_COMPILER.test(cmd) && INJECTION_KEYWORDS.test(injectionPayload)) {
-        if (/AttachThreadInput|SetWindowsHookEx/i.test(injectionPayload)) {
-          return { error: '命令包含 AttachThreadInput / SetWindowsHookEx——会把目标应用的输入队列与脚本线程纠缠（实测曾把微信锁死到无法点击），无条件拒绝。键鼠注入请走 computer_* 工具。', deniedBy: 'policy' };
-        }
-        let injectionGranted = [];
-        if (typeof getDesktopToolsAsync === 'function') {
-          try { injectionGranted = (await getDesktopToolsAsync())?.computerUse?.grantedApps?.() ?? []; } catch { /* ignore */ }
-        }
-        if (!injectionGranted.length) {
-          return { error: '命令在模拟键鼠/前台操作（keybd_event/SendInput/SetForegroundWindow 等）。这会绕过桌面操作的三层安全防线——必须先 computer_request_access 获得桌面操作授权（CU 会话内放行），或改用 computer_* 工具。', deniedBy: 'policy' };
-        }
-      }
+      // 0.29.3–0.30.0 的这两组判定（模拟键鼠 / 改变窗口状态）抽成了 desktopBypassVerdict：
+      // 0.37.0 起「命令监听器」在创建时也要过同一道——监听器是每隔一阵就在后台重跑的命令，
+      // 不设防的话等于开了一条「设一次、以后每次自动注入」的绕路。判定逻辑本身一字未改。
+      const bypass = await desktopBypassVerdict(cmd, runCwd, getDesktopToolsAsync);
+      if (bypass) return bypass;
       const idleMs = args?.idle_ms ?? args?.idleMs ?? commandIdleMs ?? DEFAULT_COMMAND_IDLE_MS;
       // 0.30.4：窗口探测配额——computer_screenshot target:"window" 已返回 hwnd/rect，
       // 再单独 Get-Process/tasklist/Add-Type 查窗口是纯浪费（真机实测一轮跑了 21 次 run_command）。
@@ -2518,6 +2443,67 @@ ${expr.slice(0, 400)}`, ...approvalScope });
       });
       if (!r?.ok) return { error: r?.error || '定时唤醒没建成' };
       return { ok: true, id: r.item.id, label, first_in_minutes: minutes, times, note: times > 1 ? `每 ${minutes} 分钟一次，共 ${times} 次；不需要了用 action:"cancel"。` : '到点系统会叫醒你。' };
+    };
+  }
+
+  // 0.37.0 监听器：用户说「帮我盯着这个仓库的 issue」「留意这个脚本的输出」时真的设上——
+  // 不设，回合一结束就没有任何东西替它看着。有新内容时调度器把正文送回本会话，触发一个只读回合。
+  // 只给主 agent（listeners 由 ipc-agent 注入）；无人值守回合的工具表按白名单过滤，里面没有它，
+  // 所以监听器触发的回合不能再建监听器。
+  if (listeners && typeof listeners.add === 'function') {
+    tools.listener = async (args) => {
+      const a = args || {};
+      const action = String(a.action || 'add');
+      if (action === 'list') return { listeners: await listeners.list() };
+      if (action === 'cancel') {
+        const id = String(a.id || '').trim();
+        if (!id) return { error: 'cancel 需要 id（先用 action:"list" 看）' };
+        return await listeners.remove(id);
+      }
+      if (action !== 'add') return { error: `未知 action：${action}（可用 add / list / cancel）` };
+      const type = String(a.type || 'github-issues');
+      // every_minutes 是分钟数（工具 schema 里没有单位），不能直接丢给 parseEvery
+      const every = parseEveryMinutes(a.every_minutes);
+      if (!every.ok) return { error: every.error };
+      let command = '';
+      if (type === 'command') {
+        // 命令监听器 = 以后每隔一阵就在用户电脑上**自动**跑这条命令，所以按 run_command 的口径把关：
+        // 只读模式 / 策略黑名单 → 桌面操作绕路检测（strict：不看桌面操作授权，授权会过期而监听器不会）
+        // → 审批一次（审批条上写明是定时执行）。完全权限模式下的行为和 run_command 一致（不再询问）：
+        // 用户选了完全权限就是接受了这一点。
+        command = String(a.command ?? '').trim();
+        if (!command) return { error: 'command 监听器需要 command：要定时执行的命令' };
+        if (policy) {
+          const cmdCheck = checkCommand(policy, command);
+          if (!cmdCheck.ok) return { error: cmdCheck.reason, deniedBy: 'policy' };
+        }
+        const bypass = await desktopBypassVerdict(command, projectPath, getDesktopToolsAsync, { strict: true });
+        if (bypass) return bypass;
+        const target = `listener:${command}`;
+        // 和 run_command 同一套免审口径：hook 批准后的一次性免审券先消费掉（不消费就能在同一轮里被复用），
+        // 再看「本会话总是允许」里有没有同一条命令
+        const grantedOnce = permissions?.consumeGrant?.('listener', target, approvalScope) === true;
+        if (!grantedOnce && !permissions?.sessionAllowed?.('listener', target, approvalScope)) {
+          const decision = await permissions?.requestApproval?.({
+            tool: 'listener',
+            summary: `每 ${humanizeEvery(every.ms)}在后台执行：${command.slice(0, 300)}`,
+            target,
+            ...approvalScope
+          });
+          if (decision !== 'allowed-once' && decision !== 'always-session') {
+            return { error: '用户没有批准创建这个监听器', deniedBy: 'user-declined' };
+          }
+        }
+      }
+      const r = await listeners.add({ type, repo: a.repo, command, everyMs: every.ms, labels: a.labels, name: a.name });
+      if (!r?.ok) return { error: r?.error || '监听器没建成' };
+      return {
+        ok: true,
+        id: r.item.id,
+        name: r.item.name,
+        baseline: r.baseline ?? 0,
+        note: '已开始监听。第一次检查把已有的内容记为基线（不算新）；之后出现新内容，系统会把正文送进本会话并触发你阅读、汇报，不需要你轮询。不需要了用 action:"cancel"。'
+      };
     };
   }
 

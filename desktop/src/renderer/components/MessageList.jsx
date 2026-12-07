@@ -118,6 +118,10 @@ function MessageList({
   const [olderShown, setOlderShown] = useState(0);
   useEffect(() => { setOlderShown(0); }, [activeId]);
   const renderFrom = isPhone() ? Math.max(0, shown.length - PHONE_WINDOW - olderShown) : 0;
+  // 0.37.0：系统自动消息（监听器 / 定时唤醒 / 后台任务）默认折起，点「展开全文」看原文。
+  // 监听器事件的正文可能很长（issue 正文），铺满一屏会把人自己发的消息挤走。
+  const [openAuto, setOpenAuto] = useState(null);
+  useEffect(() => { setOpenAuto(null); }, [activeId]);
 
   // 贴底滚动期间临时关掉 content-visibility 的收尾函数（幂等）。
   // 存 ref 是为了让「再点一次」和「组件卸载」都先把上一轮收尾：上一轮的定时器若迟到，
@@ -273,6 +277,39 @@ function MessageList({
               <span className="h-px flex-1 bg-edge" />
             </div>
           ) : m.role === 'user' ? (() => {
+            // 0.37.0：系统自动写入的消息（监听器事件 / 定时唤醒 / 后台任务通知）不是用户打的字：
+            // 给一个来源标识、默认折起正文，也不提供「编辑并从这条重开」（重发一条系统消息没有意义）。
+            const autoKind = m.source === 'listener-event' ? 'listener'
+              : m.source === 'scheduled-wakeup' ? 'wake'
+                : m.source === 'background-task' ? 'background' : null;
+            if (autoKind) {
+              const text = splitAttachmentBlock(m.content).text;
+              const open = openAuto === i;
+              const label = autoKind === 'listener' ? t('监听器') : autoKind === 'wake' ? t('定时唤醒') : t('后台任务');
+              const icon = autoKind === 'listener' ? '👂' : autoKind === 'wake' ? '⏰' : '⏱';
+              return (
+                <div key={mk} data-midx={i} data-testid="auto-message" data-auto-kind={autoKind} className="group flex flex-col items-start">
+                  <div className="w-full max-w-[85%] rounded-xl border border-gold/25 bg-gold/[0.05] px-3.5 py-2">
+                    <div className="flex items-center gap-1.5 text-[11px] text-goldSoft/90">
+                      <span aria-hidden="true">{icon}</span>
+                      <span>{label}</span>
+                      <span className="text-mute/50">{t('（系统自动消息）')}</span>
+                    </div>
+                    <div className={`mt-1.5 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-ink/85 ${open ? '' : 'max-h-24 overflow-hidden'}`}>
+                      {text}
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <button onClick={() => setOpenAuto(open ? null : i)}
+                        className="rounded-md px-1 py-0.5 text-[11px] text-mute/60 hover:text-goldSoft transition-colors">
+                        {open ? t('收起') : t('展开全文')}
+                      </button>
+                      <button title={t('复制')} onClick={() => y?.copyText?.(text)}
+                        className="p-1 rounded-md text-mute/50 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconCopy /></button>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
             const u = splitAttachmentBlock(m.content);
             const wf = parseWorkflowPrompt(u.text);
             const wfText = wf ? (`/workflow ${wf.task}`.trim()) : null;

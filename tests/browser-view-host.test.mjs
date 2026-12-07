@@ -165,6 +165,40 @@ test('宿主: 看不见时（setVisible(false) / rect 无效）一律隐藏', as
   assert.equal(created.filter((v) => v.visible).length, 0, 'rect 无效时宁可不显示，也不画到错位置');
 });
 
+test('宿主: 全屏遮罩期间一律隐藏；关掉后按「本来想显示」恢复，收起的不会被弹出来', async () => {
+  created.length = 0;
+  CHILD_VIEWS.clear();
+  const host = await load();
+  host.ensureHost(fakeWindow);
+  await host.newTab({ url: 'https://a.test/' });
+  host.setRect({ x: 700, y: 50, width: 500, height: 700 });
+  host.setVisible(true);
+  assert.equal(created.filter((v) => v.visible).length, 1);
+
+  // 遮罩打开（图片大图 / 重命名弹窗）→ 原生视图必须藏起来（DOM 遮罩盖不住它）
+  host.setOverlayAll(true);
+  assert.equal(created.filter((v) => v.visible).length, 0, '遮罩期间必须隐藏');
+  const info = host.hostInfo();
+  assert.equal(info.wantVisible, true, '「本来想显示」要记住');
+  assert.equal(info.visible, false, '现在不是真的显示');
+  assert.equal(info.overlay, true);
+  // 遮罩期间拖动右栏（setRect）/ 首次报 rect（railVisible(true)）都不能把它冒出来
+  host.setRect({ x: 600, y: 50, width: 600, height: 700 });
+  host.setVisible(true);
+  assert.equal(created.filter((v) => v.visible).length, 0, '遮罩期间改 rect / setVisible(true) 仍然隐藏');
+
+  // 关掉遮罩 → 按 want 恢复
+  host.setOverlayAll(false);
+  assert.equal(created.filter((v) => v.visible).length, 1, '遮罩关闭后恢复显示');
+  assert.deepEqual(created.filter((v) => v.visible)[0].getBounds(), { x: 600, y: 50, width: 600, height: 700 }, '用的是遮罩期间最后一次 rect');
+
+  // 用户已经把右栏收起（want=false）：遮罩开关一轮不能把浏览器弹出来
+  host.setVisible(false);
+  host.setOverlayAll(true);
+  host.setOverlayAll(false);
+  assert.equal(created.filter((v) => v.visible).length, 0, '收起的面板不能因为关了个弹窗又弹出来');
+});
+
 test('宿主: rect 会被窗口内容区裁住（不能画到窗口外）', async () => {
   created.length = 0;
   CHILD_VIEWS.clear();

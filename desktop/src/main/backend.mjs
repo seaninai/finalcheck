@@ -17,6 +17,8 @@ import { planProjectSwitch } from './project-switch.mjs';
 import { registerSessionIpc } from './ipc/ipc-sessions.mjs';
 // 0.32.7：定时唤醒（类似 cron 的单次/重复延时版）的 IPC
 import { registerWakeupIpc } from './ipc/ipc-wakeups.mjs';
+// 0.37.0：监听器的 IPC（同一条 engineUrl 纪律）
+import { registerListenerIpc } from './ipc/ipc-listeners.mjs';
 import { createDurableRuns } from './durable-runs.mjs';
 import { registerAgentIpc } from './ipc/ipc-agent.mjs';
 import { registerCompactIpc } from './ipc/ipc-compact.mjs';
@@ -144,6 +146,11 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
     // 会拿到**两个不同的模块实例** —— 真机 W0 实测就撞了：IPC 通了但 running 永远 false，
     // 于是「设了定时任务」也永远不会触发。
     registerWakeupIpc({ ipcMain, engineUrl });
+    // 监听器同样必须传 engineUrl（理由见上面 143-145 行）
+    registerListenerIpc({
+      ipcMain, engineUrl, sessionProjectPathOf,
+      getPolicyMode: () => store.loadConfig().then((cfg) => store.sandboxModeOf(cfg)).catch(() => null)
+    });
     registerCompactIpc({ ipcMain, getWin, store, sessionProjectPathOf, sessionUsage: state.sessionUsage });
     // MCP：状态 / 保存配置并重连 / 单个重启
     ipcMain.handle('finalcheck:mcp-status', () => mcp.status());
@@ -320,6 +327,29 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
     },
     cancelWakeup: (id, timerIds) => durableAgent?.cancelWakeup(id, timerIds),
     enableWakeup: (id) => durableAgent?.enableWakeup(id),
+    // 监听器：投递 / 暂停 / 继续 / 写提示都走同一个持久任务队列；会话是否还在也由这里判断
+    enqueueListenerEvent: (payload) => {
+      if (!durableAgent) throw new Error('监听器队列不可用');
+      return durableAgent.enqueueListenerEvent(payload);
+    },
+    cancelListener: (id, knownIds) => durableAgent?.cancelListener(id, knownIds),
+    enableListener: (id) => durableAgent?.enableListener(id),
+    listenerNotice: (sessionId, text) => durableAgent?.listenerNotice(sessionId, text),
+    // 会话是否还活着、被移到了哪个项目：只认「会话不存在 / 非法 ID」两种错误；
+    // 其它读库失败（锁、IO）返回 undefined = 「不知道，别据此停用监听器」。
+    // 注意不能拿 sessionProjectPathOf 判断存活：它对已删除的会话会回落到「当前项目」，永远为真。
+    sessionProjectPath: async (sessionId) => {
+      try { await sessions.loadSession(String(sessionId)); } catch (error) {
+        const message = String(error?.message || error);
+        if (message.includes('会话不存在') || message.includes('非法会话 ID')) return null;
+        return undefined;
+      }
+      return sessionProjectPathOf(String(sessionId)) || null;
+    },
+    // 当前的策略模式（workspace / readonly / off）：监听器创建与每次执行都要看它
+    getPolicyMode: async () => {
+      try { return store.sandboxModeOf(await store.loadConfig()); } catch { return null; }
+    },
     shutdown: () => { durableAgent?.stop(); return mcp.closeAll(); }
   };
 }

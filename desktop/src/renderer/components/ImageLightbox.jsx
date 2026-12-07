@@ -27,14 +27,22 @@ function useFullImage(path) {
 export default function ImageLightbox({ onOpenInRail = null }) {
   const [state, setState] = useState(null);
   const [actual, setActual] = useState(false); // false = 适应窗口；true = 原始像素（可滚动）
-  const close = useCallback(() => setState(null), []);
+  // 关闭时发一条 detail=null 的事件：App 据此让主进程把右栏的原生浏览器视图恢复显示（原生视图盖在渲染层上面）
+  const close = useCallback(() => {
+    setState(null);
+    window.dispatchEvent(new CustomEvent(LIGHTBOX_EVENT, { detail: null }));
+  }, []);
   const cur = state?.items?.[state.index];
   const fullSrc = useFullImage(cur?.path || '');
   useEffect(() => { setActual(false); }, [state?.index, cur?.src]);
   useEffect(() => {
     const onOpen = (e) => setState(e.detail || null);
     window.addEventListener(LIGHTBOX_EVENT, onOpen);
-    return () => window.removeEventListener(LIGHTBOX_EVENT, onOpen);
+    return () => {
+      window.removeEventListener(LIGHTBOX_EVENT, onOpen);
+      // 组件卸载（切页面 / 重新挂载）也要把「遮罩开着」的状态归零，否则浏览器视图会一直藏着
+      window.dispatchEvent(new CustomEvent(LIGHTBOX_EVENT, { detail: null }));
+    };
   }, []);
   useEffect(() => {
     if (!state) return undefined;

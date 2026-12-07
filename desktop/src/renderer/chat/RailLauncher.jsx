@@ -8,6 +8,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { TaskRow } from '../components/BgTasksPanel.jsx';
 import { bgChipSummary } from '../lib/bg-tasks-view.mjs';
+import { formatAgo, formatEvery } from '../lib/app-helpers.mjs';
 
 function IconGlobe() {
   return (
@@ -116,6 +117,68 @@ export function RailFiles({ y, sessionId, onOpenFile }) {
   );
 }
 
+/** 0.37.0：监听器区块（挂在「后台任务」标签顶部）。只显示本会话的；暂停/继续/删除即时生效。
+ *  数据来自主进程的推送（finalcheck:listeners-changed），挂载时先拉一次全量。 */
+function RailListeners({ y, sessionId }) {
+  const [items, setItems] = useState([]);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    setItems([]);
+    if (!sessionId || !y?.listeners?.list) return undefined;
+    let alive = true;
+    Promise.resolve(y.listeners.list(sessionId)).then((r) => {
+      if (alive && Array.isArray(r?.items)) setItems(r.items.filter((it) => it.sessionId === sessionId));
+    }).catch(() => {});
+    const off = y.onListenersChanged?.((p) => {
+      if (!Array.isArray(p?.items)) return;
+      setItems(p.items.filter((it) => it.sessionId === sessionId));
+    });
+    return () => { alive = false; off?.(); };
+  }, [sessionId, y]);
+  useEffect(() => {
+    // 有在监听的：每秒刷一次「多久前查过」
+    if (!items.some((it) => it.enabled !== false)) return undefined;
+    const timer = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [items]);
+  const now = Date.now();
+  const act = (fn) => { void Promise.resolve().then(fn).catch(() => { /* 失败时等下一次推送刷新 */ }); };
+  return (
+    <div data-testid="rail-listeners" className="shrink-0 border-b border-edge/60">
+      <div className="flex items-center justify-between px-3 py-2 text-[11px] text-mute/65">
+        <span>{items.length ? t('监听器 · {n} 个', { n: items.length }) : t('监听器')}</span>
+        <span className="text-[10.5px] text-mute/40">{t('/watch issues owner/repo 加一个')}</span>
+      </div>
+      {items.length ? (
+        <ul className="max-h-[42%] overflow-y-auto">
+          {items.map((it) => (
+            <li key={it.id} className="group flex items-start gap-2 border-t border-edge/40 px-3 py-1.5">
+              <span className="mt-0.5 text-[12px]" aria-hidden="true">👂</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] text-ink/85">{it.name}</div>
+                <div className="mt-0.5 text-[10.5px] leading-snug text-mute/55">
+                  {it.enabled === false ? t('已暂停') : formatEvery(it.everyMs, t)}
+                  {it.enabled !== false && it.lastCheckAt ? ` · ${t('{ago}查过', { ago: formatAgo(now - it.lastCheckAt, t) })}` : ''}
+                  {it.enabled !== false && it.lastNew ? ` · ${t('上次新增 {n} 条', { n: it.lastNew })}` : ''}
+                </div>
+                {it.lastError ? <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-red-300/85">{it.lastError}</div> : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button title={it.enabled === false ? t('继续') : t('暂停')}
+                  onClick={() => act(() => y.listeners.enable(it.id, it.enabled === false))}
+                  className="rounded-md px-1 py-0.5 text-[11px] text-mute/60 hover:text-goldSoft hover:bg-lift/5 transition-colors">{it.enabled === false ? '▶' : '⏸'}</button>
+                <button title={t('删除')}
+                  onClick={() => act(() => y.listeners.remove(it.id))}
+                  className="rounded-md px-1 py-0.5 text-[11px] text-mute/60 hover:text-red-300 hover:bg-red-500/10 transition-colors">✕</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /** 「后台任务」：和右上角胶囊同一份数据，空间更大；第一条命令默认展开成终端 */
 export function RailTasks({ y, sessionId, onOpenStep = null }) {
   const [tasks, setTasks] = useState([]);
@@ -143,6 +206,7 @@ export function RailTasks({ y, sessionId, onOpenStep = null }) {
         <span>{summary.running ? t('{n} 个在跑', { n: summary.running }) : t('后台任务')}</span>
         <span className="text-[10.5px] text-mute/40">{t('完成后会自动告诉 AI')}</span>
       </div>
+      <RailListeners y={y} sessionId={sessionId} />
       {live.length ? (
         <ul className="flex-1 min-h-0 overflow-y-auto">
           {live.map((task, i) => <TaskRow key={task.id} task={task} y={y} onOpenStep={onOpenStep} defaultOpen={i === firstCmd} />)}

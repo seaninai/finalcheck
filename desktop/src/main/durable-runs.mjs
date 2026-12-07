@@ -184,9 +184,9 @@ export async function createDurableRuns({ getDataRoot, now = Date.now }) {
   }
 
   return {
-    enqueue({ id, sessionId, prompt, kind = 'prompt', notBefore = now(), projectPath = null, label, timerId, parentRunId }) {
+    enqueue({ id, sessionId, prompt, kind = 'prompt', notBefore = now(), projectPath = null, label, timerId, parentRunId, seenKeys = undefined }) {
       return serialize(async () => {
-        const input = { id, sessionId, prompt, kind, notBefore, projectPath, label, timerId, parentRunId };
+        const input = { id, sessionId, prompt, kind, notBefore, projectPath, label, timerId, parentRunId, ...(Array.isArray(seenKeys) ? { seenKeys: seenKeys.map(String) } : {}) };
         if (!validInput(input)) throw new TypeError('Invalid durable run input');
         const existing = runs.find((run) => run.id === id);
         if (existing) return { ...structuredClone(existing), duplicate: true };
@@ -237,7 +237,13 @@ export async function createDurableRuns({ getDataRoot, now = Date.now }) {
 
     finish(id, { status, result, attempt }) {
       if (!TERMINAL.has(status)) return Promise.reject(new TypeError('Invalid terminal run status'));
-      return updateRunning(id, attempt, (updatedAt) => ({ status, result: boundedResult(result), updatedAt }));
+      return updateRunning(id, attempt, (updatedAt, run) => ({
+        status, result: boundedResult(result), updatedAt,
+        // 监听器事件（0.37.0）正常跑完之后不再需要原文：事件回合不能 resume，全文在会话记录里。
+        // 这份快照每次 claim / finish 都整份重写，一条几十 KB 的正文一直留着，文件只会越长越大。
+        // 只在「真的跑完」时截：待核对的（模型没配好、会话被移走）原文可能根本没进会话记录，截了就真丢了。
+        ...(run.kind === 'listener' && status === 'done' && run.prompt.length > 300 ? { prompt: `${run.prompt.slice(0, 300)}\n…（原文见会话记录）` } : {})
+      }));
     },
 
     retry(id, { notBefore, error, attempt }) {

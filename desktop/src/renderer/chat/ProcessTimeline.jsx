@@ -192,6 +192,9 @@ function toolMeta(e) {
     case 'run_workflow':
       // 工作流：同样紧凑——行内只露 "Workflow"，步数/目标收进展开面板
       return { icon: 'tool', label: 'Workflow', detail: '' };
+    case 'listener':
+      // 0.37.0 监听器：行内显示名字 / 仓库 / 命令，别只显示一个工具名
+      return { icon: 'list', label: 'Listener', detail: oneLine(a.name || a.repo || a.command || '', 120) };
     default:
       // 0.35.1 桌面 / 浏览器动作：有 action_summary 就显示它
       return a.action_summary

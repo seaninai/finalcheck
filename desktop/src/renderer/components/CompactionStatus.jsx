@@ -23,12 +23,15 @@ const DONE_VISIBLE = true;
 function Line({ tone = 'mute', children, icon = null }) {
   const bar = tone === 'red' ? 'bg-red-500/25' : tone === 'gold' ? 'bg-gold/25' : 'bg-edge';
   const text = tone === 'red' ? 'text-red-300' : tone === 'gold' ? 'text-goldSoft/90' : 'text-mute/60';
+  // 0.37.3：失败原因现在是一整句「哪个供应商/模型、为什么（余额/Key/限流）、怎么办」——
+  // 单行 truncate 会把最关键的后半句吃掉（真机只看到 "Compaction failed: HTTP 402"）。失败态换行显示全文。
+  const wrap = tone === 'red';
   return (
     <div className="flex items-center gap-3 py-1" data-testid="compaction-line" data-phase={tone}>
       <span className={`h-px flex-1 ${bar}`} />
-      <span className={`inline-flex max-w-[80%] items-center gap-1.5 text-[11px] ${text}`}>
+      <span className={`inline-flex max-w-[80%] ${wrap ? 'items-start' : 'items-center'} gap-1.5 text-[11px] ${text}`}>
         {icon}
-        <span className="truncate">{children}</span>
+        <span className={wrap ? 'whitespace-pre-wrap break-words text-left' : 'truncate'} title={wrap ? String(children) : undefined}>{children}</span>
       </span>
       <span className={`h-px flex-1 ${bar}`} />
     </div>

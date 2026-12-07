@@ -47,6 +47,15 @@ contextBridge.exposeInMainWorld('finalcheck', {
     stopAll: () => ipcRenderer.invoke('finalcheck:wakeups:stop-all')
   },
   onWakeupDue: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:wakeup-due', h); return () => ipcRenderer.removeListener('finalcheck:wakeup-due', h); },
+  // 0.37.0 监听器：新建 / 列表 / 删除 / 暂停继续。到点查来源、投递回合都在主进程里，渲染层只负责显示与操作。
+  listeners: {
+    list: (sessionId) => ipcRenderer.invoke('finalcheck:listeners:list', sessionId ?? null),
+    add: (input) => ipcRenderer.invoke('finalcheck:listeners:add', input),
+    remove: (id) => ipcRenderer.invoke('finalcheck:listeners:remove', id),
+    enable: (id, enabled) => ipcRenderer.invoke('finalcheck:listeners:enable', id, enabled === true),
+    stopAll: () => ipcRenderer.invoke('finalcheck:listeners:stop-all')
+  },
+  onListenersChanged: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:listeners-changed', h); return () => ipcRenderer.removeListener('finalcheck:listeners-changed', h); },
   sessions: {
     list: () => ipcRenderer.invoke('finalcheck:sessions:list'),
     open: (id) => ipcRenderer.invoke('finalcheck:sessions:open', id),
@@ -121,6 +130,8 @@ contextBridge.exposeInMainWorld('finalcheck', {
   // 0.32.0 右栏内嵌浏览器：rect 上报（WebContentsView 不跟随窗口缩放）+ 显隐 + 多标签 + 用户自己输网址
   railRect: (rect, sessionId) => ipcRenderer.invoke('finalcheck:rail-rect', rect, sessionId),
   railVisible: (visible, sessionId) => ipcRenderer.invoke('finalcheck:rail-visible', visible === true, sessionId),
+  // 0.37.1：全屏遮罩（大图 / 重命名 / 确认框）打开时把原生浏览器藏起来——原生视图盖在渲染层上面，DOM 遮罩挡不住它
+  browserOverlay: (open) => ipcRenderer.invoke('finalcheck:browser-overlay', open === true),
   browserPanelSession: (sessionId) => ipcRenderer.invoke('finalcheck:browser-panel-session', sessionId),
   browserPanelClose: (sessionId, release) => ipcRenderer.invoke('finalcheck:browser-panel-close', sessionId, release),
   browserTabs: (sessionId) => ipcRenderer.invoke('finalcheck:browser-tabs', sessionId),

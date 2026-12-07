@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolveModel, modelIdsOf, pickUsableProvider } from '../model-config.mjs';
 import { setLanguage, resolveLanguage, t } from '../../renderer/i18n/core.mjs';
 import { testProviderConnection } from '../provider-test.mjs';
-import { summarizeChunked, requestSignal, readChatText, DEFAULT_REQUEST_TIMEOUT_MS } from '../summarize-core.mjs';
+import { summarizeChunked, requestSignal, readChatText, summarizeHttpError, DEFAULT_REQUEST_TIMEOUT_MS } from '../summarize-core.mjs';
 
 // 配置 schema v2：{ providers: [{ id, name, baseUrl, apiFormat, apiKey, models, enabled }], activeProviderId }
 // 兼容旧单供应商形状 { baseUrl, apiKey, model } → 映射为一个 provider
@@ -155,7 +155,7 @@ export function createConfigStore({ app, getDataRoot, engineUrl }) {
           }),
           signal: rs.signal
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) throw new Error(summarizeHttpError(res.status, { provider: prov?.name || prov?.id || '', model: modelId, t }));
         const s = await readChatText(res);
         if (!s || !String(s).trim()) throw new Error(t('空摘要'));
         return String(s).trim();

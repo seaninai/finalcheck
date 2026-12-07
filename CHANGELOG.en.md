@@ -6,6 +6,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.37.3] - 2026-12-07
+
+### Fixed
+
+- Compaction failures no longer show just `HTTP 402`, and the message is no longer clipped to one line: it now names the provider / model and says whether it is "balance or plan quota insufficient (HTTP 402)", an invalid key, rate limiting, or the provider being temporarily unavailable, with the next step (top up or switch to a usable model); long text wraps to show the whole message. Compaction needs a model call to write the summary; a 402 is the gateway's billing problem, not a FinalCheck failure, and the original conversation is untouched.
+- Compacting a very large session no longer puts "the whole history plus output" into one request that may exceed the model window: when the prefix plus output does not fit, it switches to the bounded transcript (the full process is still on disk in the transcript file); when it fits, the summary output cap is narrowed and the conversation prefix cache is reused as before. The transcript budget for compaction requests is capped at 100k tokens so a single request of several hundred thousand tokens cannot be rejected by metered gateways.
+
+## [0.37.2] - 2026-12-07
+
+### Fixed
+
+- When a turn tries to wrap up while the checklist is not finished, the AI is now called back to finish the work first instead of stopping and only then appending a "report rejected" note: in a real case the checklist was 2/7 done with one item marked skipped, yet the reply ended on "… needs to be exported". The checklist gate now runs before wrap-up — it asks the AI to finish the remaining items, or to name the impossible / skipped ones under `## Not covered`; only if one nudge does not fix it does the turn end as "checklist unfinished", stating which items are missing.
+- The "report rejected (checklist gate)" reasons are no longer pasted twice: if the reply already states the unfinished checklist, the end-of-turn gate does not append the same paragraph again.
+
+## [0.37.1] - 2026-12-07
+
+### Fixed
+
+- Fixed "browser acceptance run stuck": when a script the AI runs in the page triggers a page reload/navigation (for example `location.reload()`), the page context is destroyed but the wait never ends — it used to stay stuck on "running page script" (observed for 2h13m); it now fails within 30 seconds and tells the AI to perform the navigation through a click or typed input instead.
+- Fixed "the built-in browser in the right panel and the image lightbox appearing on screen at the same time": opening the image lightbox, renaming a session, the confirmation dialog or the restore-files dialog now hides the built-in browser first and restores it to its previous state when the dialog closes. These full-window overlays could not cover the built-in browser — it is a native window drawn above the whole UI.
+- The same cause behind "the browser in the right panel stays bright while a dialog is open and the layout looks off" is gone as well: everything is dimmed evenly while the overlay is open.
+
+## [0.37.0] - 2026-12-06
+
+### Added
+
+- New "listeners": have it watch an external source and wake the AI only when something new appears. `/watch issues owner/repo` watches a repository's new issues (add `10m` to change the check interval, or `bug,ui` to keep only issues with those labels); `/watch run 10m -- command` watches the output of your own script; you can also just say "keep an eye on this repository's issues" and the AI sets it up. The first check only records a baseline (existing content does not count as new), and afterwards the AI reads the new content and reports in the session what it says, whether it relates to the current project, and how it suggests handling it.
+- The right panel's Background tasks tab now has a listeners block: name, check interval, last check time, how many items the last check found, with pause / resume / delete. `/watch list` shows this session's listeners and `/watch stop <id|all>` stops them.
+- Content delivered by a listener is marked as a system message in the session and is collapsed by default — click "Show full text" to read it; the taskbar badge lights up when the AI has reported.
+- Mobile access cannot create a listener or resume a paused one (command listeners run commands on the computer on a schedule); pause and delete are done from the Background tasks tab on the desktop.
+- Without `GITHUB_TOKEN`, all issue listeners together make at most 50 requests per hour and wait for the quota to reset instead of failing; with a token the normal account quota applies (5000 requests per hour).
+
+### Fixed
+
+- Command listeners go through the same guards as run_command when created and before every run (dangerous commands, or commands that simulate the keyboard/mouse or change window state, are rejected), so rewriting the script they reference after creation is caught too; when the AI creates a command listener on your behalf an approval bar appears that says "runs in the background every N minutes" (in full-access mode it does not prompt, just like running a command).
+- When a single check finds a lot of new content (for example a command that suddenly prints dozens of lines), at most 8 items are expanded at once and the rest are delivered by the next check rather than dropped.
+- `@file` / `@session` references inside external content are no longer expanded: previously a single issue containing `@session:…` could pull another session's full transcript into an unattended turn.
+- Listener failures are handled by kind: a missing repository or missing permission disables the listener right away with a reason; network errors, timeouts and non-zero exit codes back off and retry, and only many consecutive failures disable it; an exhausted GitHub quota waits for the reset instead of stopping the listener.
+
 ## [0.36.5] - 2026-12-06
 
 ### Fixed

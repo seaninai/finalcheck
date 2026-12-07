@@ -606,8 +606,21 @@ export async function typeIntoReal(ref, text) {
 export async function evaluateReal(expression) {
   const page = await pageOf();
   // 表达式是运行时字符串，只能在页面里用 Function 构造执行；传函数会被调用，结果在页面里序列化（browser-eval-source.mjs）
-  const raw = await page.evaluate((src) => new Function(`return ${src}`)(), pageEvalSource(expression))
-    .catch((error) => ({ error: String(error?.message || error) }));
+  // 和内置浏览器同一道硬超时：脚本触发页面跳转/刷新时 Playwright 的 evaluate 也可能一直挂着（上下文已销毁）
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = globalThis.setTimeout(() => reject(new Error('页面脚本 超时')), 30_000); });
+  let raw;
+  try {
+    raw = await Promise.race([
+      page.evaluate((src) => new Function(`return ${src}`)(), pageEvalSource(expression)),
+      timeout
+    ]).catch((error) => ({ error: String(error?.message || error) }));
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+  if (raw && typeof raw === 'object' && raw.error === '页面脚本 超时') {
+    return { ok: false, error: '页面脚本 30 秒没有返回：多半是脚本触发了页面跳转/刷新（location.reload、location.href=、提交表单），执行上下文被销毁后等待永远不会结束。跳转/提交请用 browser_click / browser_type 完成，不要在 browser_evaluate 里等页面切换。' };
+  }
   return evalResult(raw);
 }
 

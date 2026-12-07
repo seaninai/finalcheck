@@ -360,6 +360,12 @@ export const COMMANDS = [
     descriptionEn: 'e.g. /wake 25m check the course progress — fires a read-only turn when the timer hits'
   },
   {
+    // 0.37.0：监听器 —— 有新内容才叫 AI（定时唤醒是到点就叫）。
+    type: 'command', id: 'watch', name: 'watch', cn: '监听器',
+    description: '盯一个来源，有新内容就在这个会话里叫 AI 看：/watch issues owner/repo 盯新 issue；/watch run 10m -- 命令',
+    descriptionEn: 'Watch a source and wake the AI here when something new appears: /watch issues owner/repo (new issues), /watch run 10m -- command'
+  },
+  {
     type: 'command', id: 'workflow', name: 'workflow', cn: '多 agent 工作流',
     description: '你自己写步骤，引擎按依赖并行调度多个子代理',
     descriptionEn: 'You write the steps; the engine schedules sub-agents in parallel by dependency'
@@ -404,4 +410,74 @@ export function parseWakeCommand(text) {
   }
   if (!cleanPrompt) return { ok: false, error: '去掉 repeat 参数后没有任务描述了' };
   return { ok: true, delay, prompt: cleanPrompt, repeat };
+}
+
+// 「间隔」的样子（判断 /watch 里哪个 token 是间隔用）：必须带单位，和主进程的解析口径一致
+const WATCH_EVERY_TOKEN = /^\d+(?:\.\d+)?(?:d|h|m|s|分钟|小时|天|秒)+$/i;
+
+/**
+ * 解析 `/watch` 的四种用法（纯函数，便于单测）：
+ *   /watch issues <owner/repo 或链接> [间隔] [标签…]   盯仓库的新 issue
+ *   /watch run <间隔> [--] <命令>                       定时跑一条命令（间隔可省，默认 5 分钟）
+ *   /watch list                                        列本会话的监听器
+ *   /watch stop <id|all>                               删掉一个 / 全部
+ *
+ * 第二个 token 是间隔还是标签，按「是不是带单位的时长」判断——用户不会把标签写成 10m，
+ * 而且写错了主进程会明确报错（间隔太短 / 看不懂的延时），不用在这里猜。
+ * @returns {{ok:true, action:'list'} | {ok:true, action:'stop', id:string} |
+ *   {ok:true, action:'add', type:'github-issues', repo:string, every:string, labels:string} |
+ *   {ok:true, action:'add', type:'command', command:string, every:string} | {ok:false, error:string}}
+ */
+export function parseWatchCommand(text) {
+  const body = String(text ?? '').trim().replace(/^\/?watch\s*/i, '').trim();
+  if (!body) return { ok: false, error: '用法：/watch issues owner/repo（盯新 issue）｜/watch run 10m -- 命令｜/watch list｜/watch stop <id|all>' };
+  const tokens = body.split(/\s+/);
+  const action = (tokens[0] || '').toLowerCase();
+  const rest = tokens.slice(1);
+  if (action === 'list') return { ok: true, action: 'list' };
+  if (action === 'stop' || action === 'cancel' || action === 'remove') {
+    if (!rest[0]) return { ok: false, error: '要停哪个？先 /watch list 看 id，或 /watch stop all' };
+    return { ok: true, action: 'stop', id: rest[0].toLowerCase() === 'all' ? 'all' : rest[0] };
+  }
+  if (action === 'issues' || action === 'issue') {
+    if (!rest[0]) return { ok: false, error: '要盯哪个仓库？/watch issues owner/repo，也可以直接贴 GitHub 链接' };
+    const every = rest[1] && WATCH_EVERY_TOKEN.test(rest[1]) ? rest[1] : '';
+    const labels = rest.slice(every ? 2 : 1).join(' ');
+    return { ok: true, action: 'add', type: 'github-issues', repo: rest[0], every, labels };
+  }
+  if (action === 'run' || action === 'command' || action === 'cmd') {
+    // 间隔可以省（默认 5 分钟）：省了就整个当成命令。/watch run 只支持单行命令。
+    const hasEvery = rest[0] && WATCH_EVERY_TOKEN.test(rest[0]);
+    const every = hasEvery ? rest[0] : '';
+    const command = rest.slice(hasEvery ? 1 : 0).join(' ').replace(/^\s*--\s*/, '').trim();
+    if (!command) return { ok: false, error: '要定时跑什么命令？/watch run 10m -- git fetch --dry-run' };
+    return { ok: true, action: 'add', type: 'command', command, every };
+  }
+  return { ok: false, error: `不认识的 /watch 用法：${action}（可用 issues / run / list / stop）` };
+}
+
+/** 「每 N 分钟」的界面文案（中英共用；纯函数便于测） */
+export function formatEvery(ms, translate) {
+  const tr = typeof translate === 'function' ? translate : (s) => s;
+  const minutes = Math.round(Number(ms) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) return tr('每 1 分钟');
+  if (minutes < 60) return tr('每 {n} 分钟', { n: minutes });
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  if (hours < 24) return rem ? tr('每 {n} 小时 {m} 分钟', { n: hours, m: rem }) : tr('每 {n} 小时', { n: hours });
+  return tr('每 {n} 天', { n: Math.floor(hours / 24) });
+}
+
+/** 「多久以前」的界面文案 */
+export function formatAgo(ms, translate) {
+  const tr = typeof translate === 'function' ? translate : (s) => s;
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const sec = Math.round(n / 1000);
+  if (sec < 60) return tr('刚刚');
+  const min = Math.floor(sec / 60);
+  if (min < 60) return tr('{n} 分钟前', { n: min });
+  const hours = Math.floor(min / 60);
+  if (hours < 24) return tr('{n} 小时前', { n: hours });
+  return tr('{n} 天前', { n: Math.floor(hours / 24) });
 }

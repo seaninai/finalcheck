@@ -45,6 +45,7 @@ test('宿主: rect 无效 / 不可见时宁可不显示（避免画到错位置�
   assert.match(hostSrc, /if \(width <= 0 \|\| height <= 0\) return null;/);
   assert.match(hostSrc, /if \(!r\) \{\s*\n\s*host\.rect = null;/,
     'rect 无效时要清空并隐藏');
-  assert.match(hostSrc, /const shouldShow = host\.visible && Boolean\(host\.rect\) && id === active;/,
-    '三者同时成立才显示：可见性 + rect + 是活动标签');
+  // 0.37.1：加了全屏遮罩条件——遮罩期间原生视图必须藏起来（DOM 遮罩盖不住它）
+  assert.match(hostSrc, /const shouldShow = host\.visible && !overlayOpen && Boolean\(host\.rect\) && id === active;/,
+    '四者同时成立才显示：面板想显示 + 没有全屏遮罩 + rect + 是活动标签');
 });

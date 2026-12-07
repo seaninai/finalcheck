@@ -450,4 +450,37 @@ export const EN_CHAT = {
   '这个会话还没有项目目录': 'This session has no project folder yet',
   '关闭': 'Close',
   '显示更早的 {n} 条消息': 'Show {n} earlier messages',
+
+  // 0.37.0 监听器（/watch + 右栏「后台任务」里的监听器区块 + 事件消息）
+  '监听器': 'Listeners',
+  '监听器 · {n} 个': 'Listeners · {n}',
+  '/watch issues owner/repo 加一个': '/watch issues owner/repo to add one',
+  '已暂停': 'Paused',
+  '暂停': 'Pause',
+  '展开全文': 'Show full text',
+  '（系统自动消息）': '(system message)',
+  '{ago}查过': 'checked {ago}',
+  '上次新增 {n} 条': '{n} new last time',
+  '每 1 分钟': 'every minute',
+  '每 {n} 分钟': 'every {n} min',
+  '每 {n} 小时 {m} 分钟': 'every {n}h {m}m',
+  '每 {n} 小时': 'every {n}h',
+  '每 {n} 天': 'every {n}d',
+  '{n} 分钟前': '{n} min ago',
+  '{n} 小时前': '{n}h ago',
+  '{n} 天前': '{n}d ago',
+  '请先打开一个会话，再设监听器': 'Open a session first, then set up a listener',
+  '拿不到监听器列表：{msg}': 'Could not load the listener list: {msg}',
+  '· {name}（{every}，{state}）': '· {name} ({every}, {state})',
+  '监听中': 'watching',
+  '这个会话还没有监听器：/watch issues owner/repo 盯一个新 issue，或 /watch run 10m -- 命令':
+    'No listeners in this session yet: /watch issues owner/repo to watch new issues, or /watch run 10m -- command',
+  '没有停掉：{msg}': 'Could not stop it: {msg}',
+  '已停掉本会话的 {n} 个监听器': 'Stopped {n} listener(s) in this session',
+  '已停掉监听器 {id}': 'Stopped listener {id}',
+  '监听器没建成：{msg}': 'Could not set up the listener: {msg}',
+  '👂 已开始监听：{every}执行「{name}」。有新输出会自动在这个会话里告诉你':
+    '👂 Listening: runs "{name}" {every}. New output is reported in this session automatically',
+  '👂 已开始监听 {repo} 的新 issue：{every}查一次，现有 {n} 条已记为基线；有新 issue 会自动在这个会话里告诉你':
+    '👂 Watching new issues in {repo}: checks {every}, the existing {n} issue(s) are the baseline; new issues are reported in this session automatically',
 };

@@ -55,7 +55,7 @@ const DONE_WORDS = /已经|已(?:完成|修|改|跑|推|提交|通过|合并)|�
 
 /** A progress message emitted as the final SSE response of an explicit implementation task. */
 export function isExecutionProgressReply(message, reply) {
-  if (!message || message.source === 'background-task' || message.source === 'scheduled-wakeup') return false;
+  if (!message || message.source === 'background-task' || message.source === 'scheduled-wakeup' || message.source === 'listener-event') return false;
   const text = userDirective(message).replace(/^【Steer】/, '').trim();
   const intent = analyzeTurnIntent([message]);
   if (intent.readOnly || INFORMATIONAL.test(text) || DEFER_EXECUTION.test(text) || EXECUTION_STATUS_QUESTION.test(text)) return false;

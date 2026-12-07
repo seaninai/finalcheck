@@ -24,6 +24,11 @@ let windowOwner = null;
 let hosts = new Map();
 let notifyTabs = null;
 let nextId = 0;
+// 0.37.1：有没有全屏 DOM 遮罩打开（图片大图 / 重命名 / 确认 / 恢复文件）。
+// 原生 WebContentsView 永远画在渲染层上面，DOM 遮罩盖不住它 —— 遮罩期间所有宿主一律隐藏。
+// 只改这个标志再重算可见性：每个宿主「本来想不想显示」（host.visible）保留着，遮罩关掉后按原样恢复
+// （用户把右栏收起时，不能因为关了个弹窗又把浏览器弹出来）。
+let overlayOpen = false;
 
 export function ensureHost(mainWin, onTabsChanged = null) {
   if (!mainWin || mainWin.isDestroyed?.()) return null;
@@ -60,6 +65,18 @@ export function disposeSession(sessionId) {
 export function clearAllTabs() {
   for (const host of hosts.values()) host.clearTabs();
 }
+
+/**
+ * 0.37.1：全屏 DOM 遮罩开关。打开时把内嵌浏览器全部藏起来（原生视图盖在渲染层上面，遮罩挡不住它）；
+ * 关闭时按各宿主原来的「想不想显示」恢复。幂等：标志没变也重算一次（代价只是一次可见性比较）。
+ */
+export function setOverlayAll(open) {
+  overlayOpen = open === true;
+  for (const host of hosts.values()) host.resize();
+  return { ok: true, overlay: overlayOpen };
+}
+
+export function isOverlayOpen() { return overlayOpen; }
 
 export function disposeHost() {
   const previous = hosts;
@@ -180,7 +197,10 @@ function createBrowserHost(win, { onChange, isManaged }) {
       }),
       activeId: host.state.activeId,
       rect: host.rect,
-      visible: host.visible,
+      // 0.37.1：wantVisible = 面板本来想不想显示；visible = 现在是不是真的显示（遮罩期间为假）
+      visible: Boolean(host.visible) && !overlayOpen,
+      wantVisible: Boolean(host.visible),
+      overlay: overlayOpen,
       showing,                                  // 真正处于"已显示"状态的标签 id（0 个或 1 个）
       winContent: (() => { try { return host.win.getContentBounds(); } catch { return null; } })(),
       views
@@ -627,7 +647,8 @@ function createBrowserHost(win, { onChange, isManaged }) {
   function applyAllBounds() {
     const active = host.state.activeId;
     for (const [id, entry] of host.views) {
-      const shouldShow = host.visible && Boolean(host.rect) && id === active;
+      // 0.37.1：遮罩期间一律不显示（overlayOpen 是模块级的；DOM 遮罩盖不住原生视图，只能把它藏起来）
+      const shouldShow = host.visible && !overlayOpen && Boolean(host.rect) && id === active;
       try {
         if (shouldShow) {
           applyEntryBounds(entry);

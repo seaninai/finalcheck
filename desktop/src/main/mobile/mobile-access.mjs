@@ -58,12 +58,16 @@ export const SYNC_CHANNELS = new Map([
   ['finalcheck:set-config', 'config'], ['finalcheck:sessions:queue-save', 'queue']
 ]);
 
-const PHONE_SILENT = new Set(['finalcheck:window-ctl', 'finalcheck:rail-rect', 'finalcheck:rail-visible', 'finalcheck:browser-panel-session',
+const PHONE_SILENT = new Set(['finalcheck:window-ctl', 'finalcheck:rail-rect', 'finalcheck:rail-visible', 'finalcheck:browser-overlay', 'finalcheck:browser-panel-session',
   'finalcheck:browser-panel-close', 'finalcheck:browser-tab-focus', 'finalcheck:browser-tabs']);
 
 /** 手机端不能调的：要么直接在电脑上执行命令，要么操作的是电脑屏幕上的窗口，要么是「手机访问」自己的开关 */
 export function phoneDenyReason(channel) {
   if (channel === 'finalcheck:hooks-save' || channel === 'finalcheck:hooks-test') return 'hooks 会直接在电脑上执行命令，手机上不能修改，请在电脑上设置';
+  // 0.37.0 监听器：命令监听器会定时在电脑上执行命令，和 hooks 是同一类东西——手机上不能建、也不能把暂停的重新启用。
+  // 手机上仍然可以看列表、暂停、全部暂停、删除。AI 工具那条路由 ipc-agent 按「回合是不是手机发起的」另外把关。
+  if (channel === 'finalcheck:listeners:add') return '监听器会定时在电脑上执行命令或定时联网，只能在电脑上创建（在输入框里用 /watch）';
+  if (channel === 'finalcheck:listeners:enable') return '暂停的监听器只能在电脑上继续（手机上可以暂停和删除）';
   if (channel.startsWith('finalcheck:mobile:')) return '手机访问的设置只能在电脑上改';
   // 界面跟着布局自动发的（右栏位置、当前会话的浏览器、刷新标签列表）：手机上没有那个原生窗口，静默返回空
   if (PHONE_SILENT.has(channel)) return '';

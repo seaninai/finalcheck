@@ -15,6 +15,7 @@ import { RightRail } from './chat/RightRail.jsx';
 import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
+import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
 // 双语：t() 在英文模式查词典、中文模式原样返回；useLanguage() 只负责切换语言时触发重渲染
 import { t, setLanguage, resolveLanguage } from './i18n/core.mjs';
 import { useLanguage } from './i18n/index.jsx';
@@ -23,7 +24,9 @@ import { useLanguage } from './i18n/index.jsx';
 import { readCachedTheme, writeCachedTheme, applyThemeToDocument, normalizeTheme, nextTheme } from './lib/theme.mjs';
 import {
   modelIdsOf, nextQueueId, nextPasteId, countLines, needsFirstRunSetup, prettyTitle, baseName, expandSkill, modelDisplayLabel,
-  parseWakeCommand
+  parseWakeCommand,
+  parseWatchCommand,
+  formatEvery
 } from './lib/app-helpers.mjs';
 import TitleBar from './components/TitleBar.jsx';
 import Sidebar from './components/Sidebar.jsx';
@@ -226,6 +229,18 @@ export default function App() {
   const [rowMenu, setRowMenu] = useState(null); // 会话右键菜单：{x,y,session,project}
   const [renameBox, setRenameBox] = useState(null); // {session,value}
   const [moveOpen, setMoveOpen] = useState(false);
+  // 0.37.1：全屏遮罩（图片大图 / 重命名 / 确认 / 恢复文件）打开时，要求主进程把右栏的原生浏览器视图藏起来。
+  // WebContentsView 画在渲染层上面，DOM 遮罩永远盖不住它（真机：大图和浏览器同时出现在页面、重命名弹窗旁还亮着网页）。
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  useEffect(() => {
+    const onLightbox = (e) => setLightboxOpen(!!e.detail);
+    window.addEventListener(LIGHTBOX_EVENT, onLightbox);
+    return () => window.removeEventListener(LIGHTBOX_EVENT, onLightbox);
+  }, []);
+  useEffect(() => {
+    // 用布尔值做依赖：重命名输入时值每敲一个字都变，不能每敲一下都发一次 IPC
+    void y?.browserOverlay?.(lightboxOpen || !!renameBox || !!confirmBox || !!rewindBox);
+  }, [lightboxOpen, !!renameBox, !!confirmBox, !!rewindBox, y]);
   // 工作区展开状态（{ [projectId]: boolean }）：可同时展开多个；当前项目默认展开，别的项目点开才展开。
   // undefined = 默认值（当前项目展开 / 其它项目折叠），显式 true/false 覆盖。
   const [expandedProjects, setExpandedProjects] = useState({});
@@ -668,7 +683,7 @@ export default function App() {
         const trace = Array.isArray(m.trace) && hasLiveAsk
           ? m.trace.filter((x) => !(x?.tool === 'ask_user' && (x.status === 'running' || x.status == null)))
           : (m.trace || []);
-        return { role: m.role, id: m.id ?? null, content: m.content ?? '', error: legacyCancel ? null : (m.error ?? null), interrupted: !!m.interrupted || legacyCancel, reasoning: m.reasoning || '', trace, workedMs: m.workedMs ?? null, model: m.model ?? null, ...(m.kind ? { kind: m.kind } : {}) };
+        return { role: m.role, id: m.id ?? null, content: m.content ?? '', error: legacyCancel ? null : (m.error ?? null), interrupted: !!m.interrupted || legacyCancel, reasoning: m.reasoning || '', trace, workedMs: m.workedMs ?? null, model: m.model ?? null, ...(m.kind ? { kind: m.kind } : {}), ...(m.source ? { source: m.source } : {}) };
       });
       // 后台还在跑的会话：把实时流叠加到磁盘历史后面（切回来能继续看到输出 + 工作流卡片）
       const run = runsRef.current.get(id);
@@ -1656,6 +1671,97 @@ export default function App() {
           }]);
         } catch (e) {
           setMessages((prev) => [...prev, { role: 'notice', content: t('定时唤醒没建成：{msg}', { msg: String(e?.message || e) }) }]);
+        }
+      })();
+      return;
+    }
+    // 0.37.0：`/watch …` → 建监听器 / 列表 / 停掉，不发给模型。
+    // 和 /wake 的区别：/wake 是「到点叫 AI」，/watch 是「有新内容才叫 AI」——内容由主进程取好、去重后递进来。
+    // 只认带斜杠的写法：不带斜杠的 "watch ..." 是普通英文句子（watch the logs），不能当命令吞掉。
+    if (!pastedTexts.length && /^\/watch(?:\s|$)/i.test(typedRaw)) {
+      if (!queued) {
+        setInput('');
+        setPastedBlocks([]);
+        setAttachments([]);
+      }
+      pumpingRef.current = false;
+      if (!activeId) {
+        setMessages((prev) => [...prev, { role: 'notice', content: t('请先打开一个会话，再设监听器') }]);
+        return;
+      }
+      const parsed = parseWatchCommand(typedRaw);
+      if (!parsed.ok) {
+        setMessages((prev) => [...prev, { role: 'notice', content: parsed.error }]);
+        return;
+      }
+      void (async () => {
+        try {
+          if (parsed.action === 'list') {
+            const r = await y.listeners?.list(activeId);
+            if (!r || r.ok === false) {
+              setMessages((prev) => [...prev, { role: 'notice', content: t('拿不到监听器列表：{msg}', { msg: String(r?.error || t('未知错误')) }) }]);
+              return;
+            }
+            const items = Array.isArray(r.items) ? r.items : [];
+            setMessages((prev) => [...prev, {
+              role: 'notice',
+              content: items.length
+                ? items.map((it) => t('· {name}（{every}，{state}）', {
+                  name: String(it.name || it.id),
+                  every: formatEvery(it.everyMs, t),
+                  state: it.enabled === false ? t('已暂停') : t('监听中')
+                })).join('\n')
+                : t('这个会话还没有监听器：/watch issues owner/repo 盯一个新 issue，或 /watch run 10m -- 命令')
+            }]);
+            return;
+          }
+          if (parsed.action === 'stop') {
+            let removed = 0;
+            let error = '';
+            if (parsed.id === 'all') {
+              const listed = await y.listeners?.list(activeId);
+              const ids = (Array.isArray(listed?.items) ? listed.items : []).filter((it) => it.sessionId === activeId).map((it) => it.id);
+              for (const id of ids) {
+                const one = await y.listeners?.remove(id);
+                if (one?.ok === false) error = String(one.error || '');
+                else removed += 1;
+              }
+            } else {
+              const one = await y.listeners?.remove(parsed.id);
+              if (one?.ok === false) error = String(one.error || '');
+              else removed = 1;
+            }
+            setMessages((prev) => [...prev, {
+              role: 'notice',
+              content: error
+                ? t('没有停掉：{msg}', { msg: error })
+                : parsed.id === 'all'
+                  ? t('已停掉本会话的 {n} 个监听器', { n: removed })
+                  : t('已停掉监听器 {id}', { id: parsed.id })
+            }]);
+            return;
+          }
+          const r = await y.listeners?.add({
+            sessionId: activeId,
+            type: parsed.type,
+            repo: parsed.repo,
+            command: parsed.command,
+            every: parsed.every,
+            labels: parsed.labels
+          });
+          if (!r || r.ok === false) {
+            setMessages((prev) => [...prev, { role: 'notice', content: t('监听器没建成：{msg}', { msg: String(r?.error || t('未知错误')) }) }]);
+            return;
+          }
+          const it = r.item || {};
+          setMessages((prev) => [...prev, {
+            role: 'notice',
+            content: parsed.type === 'command'
+              ? t('👂 已开始监听：{every}执行「{name}」。有新输出会自动在这个会话里告诉你', { every: formatEvery(it.everyMs, t), name: String(it.name || parsed.command).slice(0, 60) })
+              : t('👂 已开始监听 {repo} 的新 issue：{every}查一次，现有 {n} 条已记为基线；有新 issue 会自动在这个会话里告诉你', { repo: String(it.repo || parsed.repo), every: formatEvery(it.everyMs, t), n: r.baseline ?? 0 })
+          }]);
+        } catch (e) {
+          setMessages((prev) => [...prev, { role: 'notice', content: t('监听器没建成：{msg}', { msg: String(e?.message || e) }) }]);
         }
       })();
       return;

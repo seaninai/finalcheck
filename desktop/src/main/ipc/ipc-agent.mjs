@@ -207,6 +207,37 @@ export function registerAgentIpc({
       return r;
     }
   });
+  // 0.37.0 监听器：AI 替用户「盯着」一个外部来源（仓库的新 issue / 一条命令的输出），
+  // 有新内容时由调度器把内容送回**本会话**（投递走下面的 enqueueListenerEvent）。
+  // 和定时唤醒一样：调度器必须 engineUrl 加载，和 index.mjs 是同一个模块实例。
+  let listenerMods = null;
+  const loadListenerMods = async () => listenerMods ??= Promise.all(typeof engineUrl === 'function'
+    ? [import(engineUrl('desktop/src/main/listener-scheduler.mjs')), import(engineUrl('desktop/src/main/listeners.mjs'))]
+    : [import('../listener-scheduler.mjs'), import('../listeners.mjs')]);
+  const modelListeners = (sessionId, { fromPhone = false } = {}) => ({
+    async add(input) {
+      const [sched, core] = await loadListenerMods();
+      if (!sched.isRunning()) return { ok: false, error: '监听器调度器没在运行（无界面的环境里用不了）' };
+      // 手机上让 AI 建的监听器只能是 issue 类的：命令监听器 = 以后定时在电脑上跑命令，必须本人当面建（/watch run）
+      if (fromPhone && String(input?.type || '') === 'command') {
+        return { ok: false, error: '命令监听器会定时在这台电脑上执行命令，不能从手机创建。请在电脑的输入框里用 /watch run 设置' };
+      }
+      const projectPath = await Promise.resolve().then(() => registeredSessionProjectPathOf(sessionId)).catch(() => null);
+      const made = core.createListener({ ...(input || {}), sessionId, projectPath });
+      if (!made.ok) return made;
+      return await sched.addListener(made.item);
+    },
+    async list() {
+      const [sched] = await loadListenerMods();
+      return sched.listListeners(sessionId);
+    },
+    async remove(id) {
+      const [sched] = await loadListenerMods();
+      const mine = sched.listListeners(sessionId).some((it) => it.id === String(id));
+      if (!mine) return { ok: false, error: `本会话没有这个监听器：${id}` };
+      return sched.removeListener(String(id));
+    }
+  });
   ipcMain.handle('finalcheck:bg-tasks-list', (_e, sessionId = null) => ({ tasks: bgTasks.list(sessionId), pending: bgTasks.hasUndelivered(sessionId) }));
   ipcMain.handle('finalcheck:bg-task-stop', (_e, id = '') => bgTasks.stop(String(id), { by: 'user' }));
   ipcMain.handle('finalcheck:bg-task-output', (_e, id = '') => {
@@ -373,13 +404,21 @@ export function registerAgentIpc({
     return host.setVisible(visible === true && owner === panelSession);
   });
 
+  // 0.37.1：全屏遮罩开关（图片大图 / 重命名 / 确认 / 恢复文件）。
+  // 状态放在浏览器宿主模块里（唯一真源）：遮罩期间所有内嵌浏览器隐藏，关掉后按各自的「想不想显示」恢复。
+  ipcMain.handle('finalcheck:browser-overlay', async (_e, open = false) => {
+    const mod = await loadViewHost();
+    if (!mod?.setOverlayAll) return { ok: false, error: '浏览器宿主不可用' };
+    return mod.setOverlayAll(open === true);
+  });
+
   ipcMain.handle('finalcheck:browser-tabs', async (_e, sessionId) => {
     const owner = resolvePanelSession(sessionId);
     try {
       const browserUse = await scopedBrowser(owner);
       const r = browserUse?.listTabs() || { ok: true, embedded: false, tabs: [] };
       const info = viewHostProvider(owner)?.hostInfo();
-      return { ...r, ...(info ? { views: info.views, showing: info.showing, hostRect: info.rect, hostVisible: info.visible, winContent: info.winContent } : {}) };
+      return { ...r, ...(info ? { views: info.views, showing: info.showing, hostRect: info.rect, hostVisible: info.visible, hostWantVisible: info.wantVisible, hostOverlay: info.overlay, winContent: info.winContent } : {}) };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
 
@@ -528,15 +567,16 @@ export function registerAgentIpc({
     return { ...step, ms: step.done ? step.ms : Date.now() - (step.startedAt || Date.now()) };
   });
 
-  ipcMain.handle('finalcheck:agent-chat', (_e, messages, _legacyConfirmedHosts = [], sessionId = null, opts = null) => {
+  ipcMain.handle('finalcheck:agent-chat', (e, messages, _legacyConfirmedHosts = [], sessionId = null, opts = null) => {
     if (!Array.isArray(messages)) throw new TypeError('Invalid conversation messages');
     if (sessionId && liveRuns.has(sessionId)) return { error: t('这个会话还在运行，先停止再恢复文件') };
     const cleanMessages = messages.filter(Boolean).map(({ source: _source, ...message }) => message);
     if (sessionId && opts?.unattended !== true) heldBackground.delete(sessionId);
-    return executeChat({ messages: cleanMessages, sessionId, unattended: opts?.unattended === true, planMode: opts?.planMode === true });
+    // fromPhone：手机访问转发过来的回合（mobile-access 在事件对象上做的标记）。只用来拦「手机上让 AI 建命令监听器」。
+    return executeChat({ messages: cleanMessages, sessionId, unattended: opts?.unattended === true, planMode: opts?.planMode === true, fromPhone: e?.fromPhone === true });
   });
 
-  async function executeChat({ messages, sessionId, unattended = false, planMode = false, job = null, chatAbort = new AbortController() }) {
+  async function executeChat({ messages, sessionId, unattended = false, planMode = false, job = null, chatAbort = new AbortController(), fromPhone = false }) {
     chatAbort.snapshot = {
       runId: randomUUID(), seq: 0, startedAt: Date.now(), events: [], content: '',
       userMessage: [...(messages || [])].reverse().find((m) => m?.role === 'user')?.content || ''
@@ -553,8 +593,9 @@ export function registerAgentIpc({
         releaseAwake = keepAwake.acquire(job?.kind || 'agent-run');
       }
       if (job?.kind === 'wakeup') await sessions.appendNotice(sessionId, '⏰ 定时唤醒触发：' + String(job.label || job.prompt).slice(0, 60), 'wakeup');
+      if (job?.kind === 'listener') await sessions.appendNotice(sessionId, '👂 监听器触发：' + String(job.label || '监听器').slice(0, 60), 'listener');
       if (job) sendToWin('finalcheck:agent-event', { sessionId, runId: chatAbort.snapshot.runId, seq: ++chatAbort.snapshot.seq, ev: { kind: 'run-started' } });
-      result = await runAgentChat({ messages, sessionId, chatAbort, unattended, planMode, job });
+      result = await runAgentChat({ messages, sessionId, chatAbort, unattended, planMode, job, fromPhone });
       // 0.29.2：到点收尾单独标 'deadline'，不在界面上冒充「用户已停止」
       outcome = result?.deadlineHit ? 'deadline' : result?.cancelled || result?.interrupted ? 'stopped' : result?.error ? 'error' : 'ok';
       return result;
@@ -596,7 +637,7 @@ export function registerAgentIpc({
 
 
   // agent-chat 的实现：注册在上面（异常清理包在外层），这里只负责一个回合的正文
-  const runAgentChat = async ({ messages, sessionId, chatAbort, unattended = false, planMode = false, job = null }) => {
+  const runAgentChat = async ({ messages, sessionId, chatAbort, unattended = false, planMode = false, job = null, fromPhone = false }) => {
     const sendToken = (text) => {
       chatAbort.snapshot.content += text;
       const seq = ++chatAbort.snapshot.seq;
@@ -638,6 +679,10 @@ export function registerAgentIpc({
     // 本回合的项目上下文快照：按「会话所属项目」，之后无论 UI 切到哪个项目都不再重读全局
     const turnProjectPath = job ? job.projectPath : sessionProjectPathOf(sessionId);
     const userMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    // 0.37.0 监听器事件：最后这条 user 消息是外部来源的原文（issue、脚本输出），不是用户的话。
+    // 正文里出现 @xxx、文件路径是常事，不能当成用户的 @引用 / 项目路径去展开——
+    // 否则一条 issue 里写个 @session:<id> 就能把别的会话全文带进这个无人值守回合。
+    const externalEvent = [...messages].reverse().find((m) => m.role === 'user')?.source === 'listener-event';
     const cfg = await store.loadConfig();
     const restricted = unattended || Boolean(job);
     const canRequestEdits = job?.kind === 'long' && Boolean(turnProjectPath);
@@ -683,7 +728,7 @@ export function registerAgentIpc({
     }
     // 项目档案记忆：用户消息中出现已建档路径（或其子路径）→ 在 messages 前注入一条 system 档案摘要；无命中不注入
     let contextMessages = messages;
-    for (const p of extractPaths(userMsg)) {
+    for (const p of externalEvent ? [] : extractPaths(userMsg)) {
       try {
         const archive = await projectContext(p);
         if (archive) { contextMessages = [{ role: 'system', content: '已知项目档案：' + archive }, ...messages]; break; }
@@ -890,7 +935,8 @@ export function registerAgentIpc({
       const lu = lastUser >= 0 ? contextMessages[lastUser] : null;
       const text = typeof lu?.content === 'string' ? lu.content : Array.isArray(lu?.content) ? lu.content.filter((p) => p?.type === 'text').map((p) => p.text).join(' ') : '';
       // 0.34.1：@ 可以引用**会话**（@session:<id>）——用户要 AI 直接翻看历史会话记录
-      if (text.includes('@')) {
+      // 0.37.0：监听器事件的正文不展开（见 externalEvent 处的说明）
+      if (!externalEvent && text.includes('@')) {
         try {
           const ex = await expandMentions(text, {
             root: turnProjectPath || null,
@@ -1340,7 +1386,9 @@ export function registerAgentIpc({
     };
     const isReadOnly = () => intent.readOnly || steerReadOnly || analyzeTurnIntent([queuedUserIntent()]).readOnly;
     const operationIds = new Map();
-    if (job) {
+    // 监听器事件回合（0.37.0）不加这段：它是「读外部内容并汇报」，不是分步执行的持久任务；
+    // 该注意什么已写在事件正文和回合提醒里，再叠一段「分步执行、验证交付」只会把它带偏。
+    if (job && job.kind !== 'listener') {
       messages = [{
         role: 'system',
         content: '持久任务：从用户需要的实际结果出发，先核对当前状态，再分步执行。独立步骤继续做，遇到失败先诊断并尝试可逆修复。可用 todo_write 时为多步骤任务列出验收项。用实际文件、命令结果或对照数据验证交付；失败、缺少授权或无法验证时如实说明。恢复任务时先核对已有产物和记录，避免重做有副作用的步骤。'
@@ -1399,9 +1447,19 @@ export function registerAgentIpc({
         return { approved: false, feedback, message: '用户没有批准。按意见修改计划后再次调用 exit_plan_mode；在批准前仍然只能用只读工具。' };
       }
     } : null;
+    // 0.37.2：验收单报告闸（与回合结束后的闸同一个函数、同一份台账）。收尾前过一次，
+    // 让模型在「还没做完就收尾」的当场被催回来，而不是等回合结束后才追加一段「报告不合格」。
+    const todoReportWarnings = async (answer) => {
+      if (!sessionId) return [];
+      try {
+        const { lintTodoReport } = await import(engineUrl('desktop/src/main/swarm.mjs'));
+        return lintTodoReport(String(answer || ''), { items: todos.list(sessionId) });
+      } catch { return []; }
+    };
     const out = await runAgentTurn({
       roleMode,
       retryProgressReplies: () => !restricted && roleMode === 'dev' && !planState.active && !isReadOnly() && !queuedUserIntent(),
+      todoGate: sessionId ? todoReportWarnings : null,
       // 0.33.0：有 MCP 工具时把它们接在内置工具后面（内置部分不变 → 前缀缓存照常命中）
       toolsSchema: turnSchema,
       // agent-service 入参形状不变：baseUrl / apiKey / model（取模型列表第一个）
@@ -1542,6 +1600,9 @@ export function registerAgentIpc({
         ...(sessionId ? { bgTasks, commandYieldMs: canRequestEdits ? Number.MAX_SAFE_INTEGER : (cfg.commandYieldMs ?? undefined) } : {}),
         // 0.35.1 定时唤醒（schedule_wakeup）：只给主 agent；到点走用户 /wake 同一条路径起回合
         ...(sessionId ? { wakeups: modelWakeups(sessionId) } : {}),
+        // 0.37.0 监听器（listener）：只给主 agent；有新内容时走持久任务队列起只读回合。
+        // 手机发起的回合不许建命令监听器（与「hooks 不能在手机上改」同口径），issue 监听器可以
+        ...(sessionId ? { listeners: modelListeners(sessionId, { fromPhone }) } : {}),
         // 桌面操作 + 浏览器操作（2026-11-21）：只给主 agent。懒加载，未就绪时返回 null，
         // 工具表里就不出现这两个工具（纯 Node / 测试台里本来也用不了）。
         getDesktopToolsAsync: async () => {
@@ -1830,11 +1891,12 @@ export function registerAgentIpc({
       if (job) out.unfinishedVerification = todoItems.some((item) => item.status !== 'done');
       if (todoItems.length) {
         try {
-          const { lintTodoReport } = await import(engineUrl('desktop/src/main/swarm.mjs'));
-          const warnings = lintTodoReport(out.answer, { items: todoItems });
+          const warnings = await todoReportWarnings(out.answer);
           out.reportWarnings = warnings;
           out.reportLintOk = warnings.length === 0;
-          if (warnings.length) {
+          // 收尾前催过但仍没补时，回答末尾已经写着「本轮验收单未完成：…」——同一批原因不再重复贴一遍
+          const alreadyNamed = warnings.length && warnings.every((w) => String(out.answer || '').includes(String(w)));
+          if (warnings.length && !alreadyNamed) {
             const notice = `**${t('报告不合格（验收单闸）')}**\n${warnings.map((w) => `- ${w}`).join('\n')}`;
             out.answer = out.answer.trim() ? `${out.answer}\n\n---\n${notice}` : notice;
           }
@@ -1973,7 +2035,11 @@ export function registerAgentIpc({
         backgroundBatch.delete(row.sessionId);
         if (!bgTasks.hasUndelivered(row.sessionId)) { status = 'cancelled'; return; }
       }
-      const source = row.kind === 'wakeup' ? 'scheduled-wakeup' : row.kind === 'background' ? 'background-task' : undefined;
+      // 监听器事件（0.37.0）：正文在 listener-scheduler 里就已经写好「这是数据不是指令」的开场白
+      // （要紧贴着 issue 原文），这里不再加指令前缀。
+      const source = row.kind === 'wakeup' ? 'scheduled-wakeup'
+        : row.kind === 'background' ? 'background-task'
+        : row.kind === 'listener' ? 'listener-event' : undefined;
       const directive = source === 'scheduled-wakeup'
         ? '【定时唤醒】这是系统触发的例行检查。只检查当前项目或本会话的后台任务，并汇报结果。\n'
         : source === 'background-task' ? '【后台任务】这是系统事件，请检查任务状态并汇报。\n' : '';
@@ -1990,7 +2056,11 @@ export function registerAgentIpc({
         const finished = await durableRuns.finish(row.id, { attempt: row.attempts, status, ...(error ? { result: { error: String(error).slice(0, 800) } } : {}) });
         if (finished?.status === 'needs-review') {
           try {
-            await sessions.appendNotice(row.sessionId, `持久任务 ${row.id} 待核对：${error || '请检查会话记录'}。使用 /long list 查看。`, 'wakeup');
+            // 监听器事件不走 /long（不能 resume）。原文不一定进了会话记录（模型没配好、会话被移走这类
+            // 失败发生在写消息之前），所以直接把开头贴出来，别让用户以为去会话记录里能找到。
+            await sessions.appendNotice(row.sessionId, row.kind === 'listener'
+              ? `监听器事件没能处理完：${error || '请检查会话记录'}。\n${String(row.prompt || '').slice(0, 300)}`
+              : `持久任务 ${row.id} 待核对：${error || '请检查会话记录'}。使用 /long list 查看。`, row.kind === 'listener' ? 'listener' : 'wakeup');
             sendToWin('finalcheck:wakeup-due', { sessionId: row.sessionId, id: row.id });
           } catch { /* 任务状态以队列记录为准 */ }
         }
@@ -2007,7 +2077,8 @@ export function registerAgentIpc({
     const runs = requireDurableRuns();
     const projectPath = await registeredSessionProjectPathOf(sessionId);
     const owned = (await runs.list()).filter((row) => row.sessionId === sessionId);
-    if (action === 'list') return { items: owned.slice(-20).map(({ id, kind, label, status, result, lastError, checkpoint, steps, omittedSteps }) => ({ id, kind, label, status, result, lastError, checkpoint, steps, omittedSteps })) };
+    // 监听器事件行不列进来：/long 管的是用户交办的长任务，事件回合是一次性的只读汇报，也不能 resume
+    if (action === 'list') return { items: owned.filter((row) => row.kind !== 'listener').slice(-20).map(({ id, kind, label, status, result, lastError, checkpoint, steps, omittedSteps }) => ({ id, kind, label, status, result, lastError, checkpoint, steps, omittedSteps })) };
     if (action === 'cancel') {
       const match = owned.find((row) => row.id === value);
       if (!match) return { error: '本会话没有这个任务' };
@@ -2056,6 +2127,44 @@ export function registerAgentIpc({
       return row;
     },
     enableWakeup: (timerId) => durableRuns?.enableTimer(timerId),
+    /**
+     * 监听器的一次事件 → 持久任务队列。和 enqueueWakeup 同一条执行路径（executeDurable），区别在 occurrence key：
+     * 用「监听器 id + 这批内容的哈希」（调度器算好放在 listener.occurrence）。同一批内容重投时 key 相同，
+     * enqueue 会认出重复、不会起第二个回合——不能用检查时间，投递成功但没来得及落盘时重启会换 key。
+     */
+    async enqueueListenerEvent({ listener, items, prompt } = {}) {
+      const runs = requireDurableRuns();
+      const projectPath = await Promise.resolve().then(() => registeredSessionProjectPathOf(listener.sessionId)).catch(() => null);
+      if (!projectPath) return { ok: false, fatal: true, error: '这个会话已经不存在了' };
+      const base = String(listener.occurrence || `listener:${listener.id}:${items.length}`);
+      // seenKeys：这批内容对应的去重 key。暂停 / 全停时队列会把还没跑的回合取消掉，调度器据此
+      // 把这些 key 从 seen 里撤回来（见 listener-scheduler.mjs 的 unseeCanceled）——不能因为点了一次暂停就丢内容。
+      const input = {
+        sessionId: listener.sessionId, prompt, kind: 'listener', notBefore: Date.now(),
+        projectPath, label: `监听器「${listener.name}」发现 ${items.length} 条新内容`, timerId: listener.id,
+        seenKeys: (Array.isArray(items) ? items : []).map((it) => String(it?.key ?? '')).filter(Boolean)
+      };
+      let row = await runs.enqueue({ ...input, id: base });
+      // 同一批内容上一次没有正常跑完（暂停时被取消、或崩溃后变成待核对）：换一个新的行重投，不要卡在同一行上
+      if (row?.duplicate && row.status !== 'pending' && row.status !== 'running') {
+        row = await runs.enqueue({ ...input, id: `${base}:${listener.lastCheckAt}` });
+      }
+      // 暂停中的监听器：队列会直接把这条标成 cancelled（不投递），告诉调度器这次没送到
+      if (row?.status === 'cancelled') return { ok: false, error: '监听器已暂停，这次的新内容没有投递' };
+      scheduleDurablePump();
+      return { ok: true, row };
+    },
+    // 监听器与定时唤醒共用同一个持久任务队列，暂停 / 继续（取消或恢复排队中的回合）的语义一样。
+    // 但「全部暂停」只取消调用方点名的监听器，不能像 cancelWakeup(null) 那样顺带扫定时唤醒。
+    async cancelListener(timerId, knownIds = []) {
+      if (!durableRuns) return [];
+      const timerIds = timerId ? [timerId] : [...new Set(knownIds)].filter(Boolean);
+      const rows = await durableRuns.cancelTimers(timerIds);
+      cancelClaimed(rows);
+      return rows;
+    },
+    enableListener: (id) => durableRuns?.enableTimer(id),
+    listenerNotice: (sessionId, text) => sessions.appendNotice(sessionId, String(text).slice(0, 800), 'listener'),
     async cancelWakeup(timerId, knownTimerIds = []) {
       if (!durableRuns) return [];
       const timerIds = timerId ? [timerId] : [...new Set([

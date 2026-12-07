@@ -89,6 +89,7 @@ export const EN_APP = {
   'Agent 请求修改文件，需要你的授权': 'Agent wants to edit a file and needs your approval',
   'Agent 请求写入文件，需要你的授权': 'Agent wants to write a file and needs your approval',
   'Agent 请求执行命令，需要你的授权': 'Agent wants to run a command and needs your approval',
+  'Agent 请求创建监听器（以后会定时在后台执行这条命令），需要你的授权': 'Agent wants to create a listener that will run this command in the background on a schedule — your approval is required',
   '120 秒内未处理将自动拒绝': 'Auto-rejects in 120s if unanswered',
   '(空命令)': '(empty command)',
   '允许一次': 'Allow once',

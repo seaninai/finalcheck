@@ -149,6 +149,13 @@ export const EN_MAIN = {
   // ---- index.mjs（主进程入口：IPC / 附件 / 压缩 / 更新）----
   '空摘要': 'Empty summary',
   '摘要请求超时（{sec} 秒）': 'Summary request timed out ({sec}s)',
+  'API Key 无效或已过期（HTTP 401）': 'API key is invalid or expired (HTTP 401)',
+  '余额或套餐不足（HTTP 402）：请充值或换一个可用模型': 'Balance or plan quota insufficient (HTTP 402): top up or switch to a usable model',
+  '{who}：{detail}': '{who}: {detail}',
+  '请求被限流（HTTP 429）：稍后重试': 'Request was rate-limited (HTTP 429): retry later',
+  '供应商服务暂时不可用（HTTP {status}）：稍后重试': 'Provider temporarily unavailable (HTTP {status}): retry later',
+  '接口返回 HTTP {status}': 'Endpoint returned HTTP {status}',
+  '模型摘要失败，改用本地摘要：{error}': 'Model summary failed; using a local summary instead: {error}',
   '项目不存在': 'Workspace not found',
   '附件为空': 'Attachment is empty',
   '附件过大（上限 20MB）': 'Attachment is too large (20MB max)',

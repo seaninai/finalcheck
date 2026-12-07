@@ -27,6 +27,7 @@ import { applyEdgeIdentityToSession } from './browser-fingerprint.mjs';
 const WORLD_ID = 1742;
 const CONSOLE_LEVELS = ['verbose', 'info', 'warning', 'error'];
 const NO_BROWSER = '浏览器还没打开，先调用 browser_navigate';
+const EVAL_TIMEOUT_MS = 30_000; // browser_evaluate 的硬超时（页面刷新会销毁上下文，Promise 永不 settle）
 const NAVIGATING = '页面正在导航，完成后请调用 browser_snapshot 获取当前页面';
 const webRequestSessions = new WeakMap();
 
@@ -1118,9 +1119,22 @@ export async function evaluate(expression) {
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
   const contents = contentsOf(currentScope().active);
   if (!contents) return { ok: false, error: NO_BROWSER };
-  // 传函数（`() => {...}`）会被调用；结果在页面里序列化成文本再回来，见 browser-eval-source.mjs
-  const raw = await contents.executeJavaScript(pageEvalSource(expression))
-    .catch((error) => ({ error: String(error?.message || error) }));
+  // 传函数（`() => {...}`）会被调用；结果在页面里序列化成文本再回来，见 browser-eval-source.mjs。
+  // 硬超时：脚本里若触发页面跳转/刷新（location.reload()、location.href=、提交表单），执行上下文会被销毁，
+  // executeJavaScript 的 Promise 永远不 settle —— 真机上挂过 2 小时 13 分（界面一直 Calling browser_evaluate…），
+  // 整个回合卡死。超时按普通失败返回，让模型改用 browser_click / browser_type 去做跳转。
+  let raw;
+  try {
+    raw = await withTimeout(contents.executeJavaScript(pageEvalSource(expression)), EVAL_TIMEOUT_MS, '页面脚本');
+  } catch (error) {
+    const msg = String(error?.message || error);
+    return {
+      ok: false,
+      error: msg === '页面脚本 超时'
+        ? `页面脚本 ${EVAL_TIMEOUT_MS / 1000} 秒没有返回：多半是脚本触发了页面跳转/刷新（location.reload、location.href=、提交表单），执行上下文被销毁后等待永远不会结束。跳转/提交请用 browser_click / browser_type 完成，不要在 browser_evaluate 里等页面切换。`
+        : msg
+    };
+  }
   return evalResult(raw);
 }
 

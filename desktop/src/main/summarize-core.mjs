@@ -17,6 +17,31 @@
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120000;
 
+/** 没传 t() 时的默认插值（纯 Node 测试 / 非双语调用方用）：只替换 {name} 占位符。 */
+const defaultT = (s, vars) => (vars && typeof vars === 'object'
+  ? String(s).replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m))
+  : String(s));
+
+/**
+ * 0.37.3：摘要请求的 HTTP 错误说人话（压缩、会话标题都用这条）。
+ * 以前只抛 `HTTP 402` —— 界面显示「压缩失败：HTTP 402」，用户完全不知道是余额问题、该去充值还是换模型。
+ * 带上供应商名 + 模型名，才能一眼看出是哪个 Key 的问题。
+ * @param {number} status
+ * @param {{provider?:string, model?:string, t?:(s:string, v?:object)=>string}} [o]
+ * @returns {string}
+ */
+export function summarizeHttpError(status, { provider = '', model = '', t = defaultT } = {}) {
+  const code = Number(status) || 0;
+  const who = [String(provider || '').trim(), String(model || '').trim()].filter(Boolean).join(' / ');
+  const detail = code === 401 ? t('API Key 无效或已过期（HTTP 401）')
+    : code === 402 ? t('余额或套餐不足（HTTP 402）：请充值或换一个可用模型')
+      : code === 429 ? t('请求被限流（HTTP 429）：稍后重试')
+        : code >= 500 ? t('供应商服务暂时不可用（HTTP {status}）：稍后重试', { status: code })
+          : t('接口返回 HTTP {status}', { status: code });
+  // 冒号也跟着语言走（英文界面下中文全角冒号会像乱码）
+  return who ? t('{who}：{detail}', { who, detail }) : detail;
+}
+
 /** 读完一次 chat/completions 响应的正文（流式 SSE 或普通 JSON 都行）。 */
 export async function readChatText(res) {
   const raw = await res.text();

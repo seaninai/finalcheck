@@ -35,6 +35,15 @@ const GIT_TIMEOUT_MS = 4000;
 const GIT_MAX_LINES = 40;
 const FILE_TOOLS = new Set(['read_file', 'edit_file', 'write_file']);
 
+/**
+ * 0.37.3：压缩请求的转写预算封顶（token）。0.27 的公式按窗口大小算（1M 窗口 → 约 67 万 token 的转写塞进**一次**请求），
+ * 真机教训：这种「一次几万到几十万 token」的请求在按额度计费的网关（如 amr-link）上会被直接拒绝（HTTP 402），
+ * 压缩于是退到本地兜底、界面显示「压缩失败」。而且供应商没填 contextWindow 时 FC 按偏大的默认窗口估算，
+ * 请求可能比模型的真实窗口还大。摘要质量对 10 万 token 早就饱和；被截掉的中间过程本来就有完整转写文件可读
+ * （boundedTranscript 会写明省略了多少、完整内容在哪个文件），所以封顶不影响交接质量。
+ */
+export const COMPACT_TRANSCRIPT_CAP_TOKENS = 100000;
+
 export function textOf(content) {
   if (content == null) return '';
   if (typeof content === 'string') return content;

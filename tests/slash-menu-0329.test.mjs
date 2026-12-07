@@ -138,7 +138,8 @@ test('buildSlashItems: 命令在最前且保持数组序，方法论按编号数
     { id: '01', name: 'n01', cn: 'z', description: 'd', scope: 'builtin' }
   ];
   const items = buildSlashItems({ commands: COMMANDS, skills, lang: 'zh' });
-  assert.deepEqual(items.slice(0, 3).map((i) => i.name), ['compact', 'wake', 'workflow'], '命令序 = COMMANDS 数组序');
+  // 0.37.0：加了 /watch（监听器），命令块按 COMMANDS 数组序整体在最前
+  assert.deepEqual(items.slice(0, COMMANDS.length).map((i) => i.name), ['compact', 'wake', 'watch', 'workflow', 'long'], '命令序 = COMMANDS 数组序');
   const ids = items.filter((i) => i.type === 'skill').map((i) => i.id);
   assert.deepEqual(ids, ['01', '02', '10'], '编号必须按数值排，字符串序会把 10 排到 02 前面');
 });

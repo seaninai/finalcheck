@@ -7,7 +7,7 @@
 // 进行中 / 结束各推一个事件给渲染层（只用于显示「正在压缩上下文…」）。
 import * as sessions from '../sessions.mjs';
 import { t } from '../../renderer/i18n/core.mjs';
-import { compactZone, BOUNDARY_HEAD } from '../compact.mjs';
+import { compactZone, BOUNDARY_HEAD, COMPACT_TRANSCRIPT_CAP_TOKENS } from '../compact.mjs';
 import { turnToolMessages } from '../full-history.mjs';
 import { resolveModel, effectiveWindow } from '../model-config.mjs';
 import { estimateMessagesTokens } from '../context.mjs';
@@ -15,10 +15,10 @@ import { estimateMessagesTokens } from '../context.mjs';
 export const COMPACT_REQUEST_TIMEOUT_MS = 240000;
 export const COMPACT_MAX_TOKENS = 16000;
 
-/** 转写模式下，转写能占多少 token：窗口减掉指令 / 输出 / 余量，再打七折（估算有误差）。 */
+/** 转写模式下，转写能占多少 token：窗口减掉指令 / 输出 / 余量，再打七折（估算有误差）；0.37.3 起再封顶 16 万。 */
 export function transcriptTokensFor(window) {
   const w = Number(window) > 0 ? Number(window) : 200000;
-  return Math.max(20000, Math.floor((w - COMPACT_MAX_TOKENS - 24000) * 0.7));
+  return Math.min(COMPACT_TRANSCRIPT_CAP_TOKENS, Math.max(20000, Math.floor((w - COMPACT_MAX_TOKENS - 24000) * 0.7)));
 }
 
 /** 库里的会话 → 压缩区（上一份摘要 + 之后的消息，assistant 前面展开它的工具过程）。 */

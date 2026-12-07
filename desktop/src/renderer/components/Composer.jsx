@@ -281,7 +281,7 @@ export default function Composer({
             className="mb-2.5 rounded-xl border border-gold/50 bg-gold/10 px-4 py-3 animate-[fadeIn_.2s_ease]">
             <div className="flex items-center gap-2 text-xs font-medium text-goldSoft">
               <IconShield />
-              <span>{t(approval.tool === 'edit_file' ? 'Agent 请求修改文件，需要你的授权' : approval.tool === 'write_file' ? 'Agent 请求写入文件，需要你的授权' : 'Agent 请求执行命令，需要你的授权')}</span>
+              <span>{t(approval.tool === 'edit_file' ? 'Agent 请求修改文件，需要你的授权' : approval.tool === 'write_file' ? 'Agent 请求写入文件，需要你的授权' : approval.tool === 'listener' ? 'Agent 请求创建监听器（以后会定时在后台执行这条命令），需要你的授权' : 'Agent 请求执行命令，需要你的授权')}</span>
               <span className="ml-auto text-[11px] font-normal text-mute/70">{t('120 秒内未处理将自动拒绝')}</span>
             </div>
             <div data-testid="approval-summary"

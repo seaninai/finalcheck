@@ -588,6 +588,29 @@ app.whenReady().then(async () => {
       writeLog('[wakeups] 调度器启动失败：' + (error?.message || error));
     }
   })();
+  // 0.37.0 监听器：到点查一次外部来源，有新内容就投递到绑定的会话（回合仍由持久任务队列执行）
+  void (async () => {
+    try {
+      const { startListenerScheduler } = await import(engineUrl('desktop/src/main/listener-scheduler.mjs'));
+      const { defaultCheck, githubTokenFromEnv } = await import(engineUrl('desktop/src/main/listener-sources.mjs'));
+      await startListenerScheduler({
+        getDataRoot: () => DATA_ROOT,
+        // 只读模式是用户设的闸：命令监听器在只读模式下跳过执行（切回来自己恢复）
+        check: (listener) => defaultCheck(listener, { policyMode: () => backend.getPolicyMode() }),
+        deliver: (listener, items, prompt) => backend.enqueueListenerEvent({ listener, items, prompt }),
+        onCancel: (id, knownIds) => backend.cancelListener(id, knownIds),
+        onEnable: (id) => backend.enableListener(id),
+        onNotify: (sessionId, text) => backend.listenerNotice(sessionId, text),
+        // 没有令牌时建监听器的静态额度账由调度器把关；这里只回答「现在有没有令牌」
+        githubLimited: () => !githubTokenFromEnv(),
+        // 每次检查前确认会话还在、并拿到它当前所属的项目（会话被移走时命令监听器要停用）
+        sessionProjectPath: (sessionId) => backend.sessionProjectPath(sessionId),
+        onChange: (list) => { try { win?.webContents?.send('finalcheck:listeners-changed', { items: list }); } catch { /* 窗口未就绪 */ } }
+      });
+    } catch (error) {
+      writeLog('[listeners] 调度器启动失败：' + (error?.message || error));
+    }
+  })();
 
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
@@ -599,6 +622,10 @@ app.on('before-quit', () => {
     try {
       const { stopScheduler } = await import(engineUrl('desktop/src/main/wakeup-scheduler.mjs'));
       stopScheduler();
+    } catch { /* 没启动过就没事 */ }
+    try {
+      const { stopListenerScheduler } = await import(engineUrl('desktop/src/main/listener-scheduler.mjs'));
+      stopListenerScheduler();
     } catch { /* 没启动过就没事 */ }
   })();
   // 0.33.0：关掉 MCP 子进程（Windows 上父进程退出不会顺带结束 stdio 子进程）
