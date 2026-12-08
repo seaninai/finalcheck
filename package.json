@@ -1,6 +1,6 @@
 {
   "name": "finalcheck",
-  "version": "0.37.3",
+  "version": "0.37.5",
   "description": "分级生产就绪验收：人看不懂的代码，跑之前先过闸",
   "author": "Sean (https://github.com/seaninai)",
   "type": "module",

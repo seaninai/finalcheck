@@ -1,7 +1,7 @@
 <img src="docs/assets/hero.webp" alt="FinalCheck — pre-flight check for code" width="100%">
 
 [![CI](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml)
-![tests](https://img.shields.io/badge/tests-2608%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-2618%20passing-brightgreen)
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 # FinalCheck
@@ -202,12 +202,12 @@ desktop/      Electron app (main / preload / renderer)
 playbooks/    audit playbooks
 integrations/ skill + hook wiring for coding agents
 docs/         ACCEPTANCE.md — tier SSOT; RELIABILITY.md — implemented scope and evidence limits
-tests/        node:test suites (2608 passing)
+tests/        node:test suites (2618 passing)
 ```
 
 ## Status
 
-Early but real: the engine, the desktop app, tiered gates, agent workflows (DAG + script DSL), adversarial verification and in-app updates are in place, with 2608 tests passing on every change. Development follows the project's own L3 standard — a known violation of any L2 item in this repository counts as a bug.
+Early but real: the engine, the desktop app, tiered gates, agent workflows (DAG + script DSL), adversarial verification and in-app updates are in place, with 2618 tests passing on every change. Development follows the project's own L3 standard — a known violation of any L2 item in this repository counts as a bug.
 
 ## Author
 

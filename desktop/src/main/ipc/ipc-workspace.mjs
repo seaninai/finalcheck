@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
-import { dialog, shell, clipboard } from 'electron';
+import { dialog, shell, clipboard, nativeImage } from 'electron';
 import { t } from '../../renderer/i18n/core.mjs';
 import { assertArtifactPath } from '../artifact-gate.mjs';
 import { OFFICE_EXTS, VIDEO_EXTS, officeToPdf } from '../preview-convert.mjs';
@@ -83,5 +83,19 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     return shell.openPath(gate.path);
   });
   ipcMain.handle('finalcheck:clipboard:write', (_e, text) => { clipboard.writeText(String(text || '')); return true; });
+  // 0.37.5：右栏图片右键「复制图片」。渲染层把当前预览的图先画进 canvas、统一转 PNG 再传过来
+  // （nativeImage 只认 png/jpeg，gif/webp/bmp/svg 直接按路径读会得到空图），所以这里只收 data URL。
+  ipcMain.handle('finalcheck:clipboard:write-image', (_e, dataUrl) => {
+    const s = String(dataUrl || '');
+    if (!s.startsWith('data:image/')) return { ok: false, error: t('不支持的图片数据') };
+    if (s.length > 50 * 1024 * 1024) return { ok: false, error: t('图片过大，无法复制（上限 50MB）') };
+    let img = null;
+    try { img = nativeImage.createFromDataURL(s); } catch { /* 坏 data URL：下面统一报解码失败 */ }
+    if (!img || img.isEmpty()) return { ok: false, error: t('图片解码失败') };
+    const size = img.getSize();
+    if (!size.width || !size.height) return { ok: false, error: t('图片解码失败') };
+    try { clipboard.writeImage(img); } catch (e) { return { ok: false, error: t('复制失败：{error}', { error: e?.message || String(e) }) }; }
+    return { ok: true, width: size.width, height: size.height };
+  });
   // 手动 /compact 移到 ipc-compact.mjs（0.27：桌面端与测试台共用，走统一的压缩核心）
 }

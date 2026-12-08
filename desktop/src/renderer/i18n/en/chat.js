@@ -77,6 +77,14 @@ export const EN_CHAT = {
   '外部打开': 'Open externally',
   '关闭预览': 'Close preview',
   '读取中…': 'Loading…',
+  // 图片右键复制（0.37.5）
+  '复制图片': 'Copy image',
+  '复制图片路径': 'Copy image path',
+  '已复制图片': 'Image copied',
+  '已复制图片路径': 'Image path copied',
+  '图片还没有加载完': 'The image has not finished loading',
+  '复制失败': 'Copy failed',
+  '复制失败：{error}': 'Copy failed: {error}',
 
   // 子代理面板（SubagentPanel.jsx）
   '子代理': 'Subagent',

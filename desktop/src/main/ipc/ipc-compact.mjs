@@ -63,15 +63,20 @@ export function registerCompactIpc({ ipcMain, getWin, store, sessionProjectPathO
   });
   ipcMain.handle('finalcheck:compact-session', async (_e, sessionId) => {
     const cfg = await store.loadConfig();
-    const prov = store.pickActiveProvider(cfg);
-    if (!prov) return { error: t('尚未配置模型供应商') };
     const s = await sessions.loadSession(sessionId);
     const { zone, included, prevCut, lastAt } = zoneFromSession(s);
     if (!included.length) return { error: t('没有可压缩的对话') };
+    const mc = s?.modelConfig || {};
+    // 供应商跟着**会话**走，不是全局默认（0.37.4 真机事故：会话跑在 opendesignM 上聊天正常，
+    // 全局 activeProviderId 还停在额度耗尽的 opendesignS，手动 /compact 用错 Key → HTTP 402）。
+    // 解析顺序与聊天（ipc-agent）、上下文面板（ipc-system）保持一致：会话指定且可用 → 用它；否则回落全局。
+    const wanted = mc.providerId ? (cfg.providers || []).find((p) => p.id === mc.providerId) : null;
+    const prov = (wanted && wanted.enabled && wanted.baseUrl && wanted.apiKey && wanted.models?.length)
+      ? wanted : store.pickActiveProvider(cfg);
+    if (!prov) return { error: t('尚未配置模型供应商') };
     // 切分点 = 摘要实际覆盖到的最后一条消息时间 + 1（压缩期间新到的消息不在摘要里，必须留在历史里）
     const cutAt = lastAt > 0 ? lastAt + 1 : (prevCut > 0 ? prevCut : Date.now());
     const ids = store.modelIdsOf ? store.modelIdsOf(prov) : [];
-    const mc = s.modelConfig || {};
     const model = (mc.model && ids.includes(mc.model)) ? mc.model : ((cfg.activeModel && ids.includes(cfg.activeModel)) ? cfg.activeModel : ids[0]);
     const window = effectiveWindow(resolveModel(prov, model), prov);
     const before = estimateMessagesTokens(zone);

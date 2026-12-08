@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('finalcheck', {
   artifactOpen: (p) => ipcRenderer.invoke('finalcheck:artifact:open', p),
   artifactBytes: (p) => ipcRenderer.invoke('finalcheck:artifact:bytes', p),
   copyText: (text) => ipcRenderer.invoke('finalcheck:clipboard:write', text),
+  // 0.37.5：右栏图片右键「复制图片」——渲染层传过来已转好的 PNG data URL
+  copyImage: (dataUrl) => ipcRenderer.invoke('finalcheck:clipboard:write-image', dataUrl),
   skillsList: () => ipcRenderer.invoke('finalcheck:skills:list'),
   compactSession: (id) => ipcRenderer.invoke('finalcheck:compact-session', id),
   compactCancel: (id) => ipcRenderer.invoke('finalcheck:compact-cancel', id),

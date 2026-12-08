@@ -106,6 +106,33 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
   const widthRef = useRef(width);
   useEffect(() => { widthRef.current = width; }, [width]);
 
+  // 0.37.5：图片产物右键菜单（复制图片 / 复制图片路径）。只对图片预览生效，其他类型没有这个菜单。
+  const imgRef = useRef(null);
+  const [imgMenu, setImgMenu] = useState(null); // {x, y}：右键位置（fixed 定位，避免被面板 overflow 裁掉）
+  const [imgTip, setImgTip] = useState(null);   // {text, bad}：复制结果的短暂提示
+  const tipTimer = useRef(null);
+  useEffect(() => {
+    if (!imgMenu) return;
+    const close = () => setImgMenu(null);
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    // 滚轮/窗口失焦也要收菜单（键盘滚动时菜单会滞留在原位）
+    window.addEventListener('wheel', close, { passive: true });
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('wheel', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [imgMenu]);
+  useEffect(() => { setImgMenu(null); setImgTip(null); }, [a?.path]);
+  useEffect(() => () => { if (tipTimer.current) clearTimeout(tipTimer.current); }, []);
+  const flashTip = (text, bad = false) => {
+    if (tipTimer.current) clearTimeout(tipTimer.current);
+    setImgTip({ text, bad });
+    tipTimer.current = setTimeout(() => setImgTip(null), 2200);
+  };
+
   // 宽度策略：始终并排，但右栏给正文让出位置（不再有浮层/遮罩）。
   // 旧逻辑上限是「窗口 72%」，1010px 窗口下右栏能占 727px、正文只剩 71px。
   const winW = useWindowWidth();
@@ -133,6 +160,39 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   };
+  // 复制图片：先把当前预览画进 canvas 转成 PNG 再交给主进程（gif/webp/bmp/svg 主进程的
+  // nativeImage 不一定认，canvas 能画就能复制；位图粘贴到微信/Word 得到的是同一张图）。
+  const copyImage = async () => {
+    setImgMenu(null);
+    try {
+      const el = imgRef.current;
+      if (!el) throw new Error(t('图片还没有加载完'));
+      // 解码完成前 drawImage 可能画出全透明图（“已复制”但剪贴板是空的）：先等 decode()
+      try { await el.decode?.(); } catch { throw new Error(t('图片还没有加载完')); }
+      // 无固有尺寸的 SVG：naturalWidth=0，退回渲染尺寸，别误报“没加载完”
+      const rect = el.getBoundingClientRect();
+      const srcW = el.naturalWidth || Math.round(rect.width) || 0;
+      const srcH = el.naturalHeight || Math.round(rect.height) || 0;
+      if (!srcW || !srcH) throw new Error(t('图片还没有加载完'));
+      // 解码后的 RGBA = 4 字节/像素：15MB 的压缩图也可能解出几百 MB，画进 canvas 前先按上限缩放
+      const MAX_SIDE = 4096;
+      const MAX_PIXELS = 16 * 1000 * 1000;
+      const scale = Math.min(1, MAX_SIDE / Math.max(srcW, srcH), Math.sqrt(MAX_PIXELS / (srcW * srcH)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(srcW * scale));
+      canvas.height = Math.max(1, Math.round(srcH * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error(t('图片过大，无法复制（上限 50MB）'));
+      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/png');
+      const r = await y?.copyImage?.(dataUrl);
+      if (!r?.ok) throw new Error(r?.error || t('复制失败'));
+      flashTip(t('已复制图片'));
+    } catch (e) {
+      flashTip(t('复制失败：{error}', { error: e?.message || String(e) }), true);
+    }
+  };
+
   // 0.32.0：embedded=true 时只渲染内容体（由 RightRail 的 tab 提供外壳与宽度）。
   // 这样右栏多标签与旧的独立面板共用同一份渲染逻辑，不会分叉成两套。
   const outerTag = embedded ? 'div' : 'aside';
@@ -177,7 +237,9 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
             : !a ? null
               : a.kind === 'image' ? (
                 <div className="w-full h-full flex items-center justify-center p-4 overflow-auto">
-                  <img src={a.dataUrl} alt={a.name} className="max-w-full max-h-full object-contain rounded-lg" />
+                  <img ref={imgRef} src={a.dataUrl} alt={a.name} draggable={false}
+                    onContextMenu={(e) => { e.preventDefault(); setImgMenu({ x: e.clientX, y: e.clientY }); }}
+                    className="max-w-full max-h-full object-contain rounded-lg" />
                 </div>
               ) : a.kind === 'html' ? (
                 <iframe title={a.name} srcDoc={a.content} sandbox="allow-scripts allow-forms allow-modals allow-popups"
@@ -198,6 +260,30 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
                 <pre className="w-full h-full overflow-auto p-4 text-[11px] leading-relaxed font-mono text-ink/80 whitespace-pre-wrap break-words">{a.content}</pre>
               )}
       </div>
+      {imgMenu && (
+        <div className="fixed inset-0 z-[60]" data-testid="artifact-image-menu-overlay"
+          onClick={() => setImgMenu(null)}
+          onContextMenu={(e) => { e.preventDefault(); setImgMenu(null); }}>
+          <div className="glass-pop absolute w-44 rounded-2xl py-1 text-[12px]" data-testid="artifact-image-menu"
+            style={{
+              left: Math.max(8, Math.min(imgMenu.x, (window.innerWidth || 1200) - 190)),
+              top: Math.max(8, Math.min(imgMenu.y, (window.innerHeight || 800) - 92))
+            }}
+            onClick={(e) => e.stopPropagation()}>
+            <button data-testid="artifact-copy-image" onClick={copyImage}
+              className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{t('复制图片')}</button>
+            <button data-testid="artifact-copy-image-path"
+              onClick={() => { y?.copyText?.(a?.path || ''); setImgMenu(null); flashTip(t('已复制图片路径')); }}
+              className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{t('复制图片路径')}</button>
+          </div>
+        </div>
+      )}
+      {imgTip && (
+        <div data-testid="artifact-copy-toast"
+          className={`fixed left-1/2 -translate-x-1/2 bottom-6 z-[61] glass-pop rounded-lg px-3 py-1.5 text-[11px] pointer-events-none ${imgTip.bad ? 'text-red-300' : 'text-ink/90'}`}>
+          {imgTip.text}
+        </div>
+      )}
     </outerTag>
   );
 }

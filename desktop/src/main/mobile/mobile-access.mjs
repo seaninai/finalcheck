@@ -68,6 +68,8 @@ export function phoneDenyReason(channel) {
   // 手机上仍然可以看列表、暂停、全部暂停、删除。AI 工具那条路由 ipc-agent 按「回合是不是手机发起的」另外把关。
   if (channel === 'finalcheck:listeners:add') return '监听器会定时在电脑上执行命令或定时联网，只能在电脑上创建（在输入框里用 /watch）';
   if (channel === 'finalcheck:listeners:enable') return '暂停的监听器只能在电脑上继续（手机上可以暂停和删除）';
+  // 0.37.5：图片复制写的是电脑的剪贴板，手机端没有对应操作
+  if (channel === 'finalcheck:clipboard:write-image') return '图片复制只能在电脑上操作';
   if (channel.startsWith('finalcheck:mobile:')) return '手机访问的设置只能在电脑上改';
   // 界面跟着布局自动发的（右栏位置、当前会话的浏览器、刷新标签列表）：手机上没有那个原生窗口，静默返回空
   if (PHONE_SILENT.has(channel)) return '';

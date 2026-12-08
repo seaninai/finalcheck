@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.37.5] - 2026-12-08
+
+### Added
+
+- Images in the right-side artifact preview can be copied from a context menu: right-click the image for "Copy image" / "Copy image path". "Copy image" places the picture on the system clipboard, so pasting into WeChat, Word or Paint yields a bitmap (gif / webp / bmp / svg work as well).
+
+## [0.37.4] - 2026-12-07
+
+### Fixed
+
+- `/compact` now uses the provider and model of the **current session** (previously the global default provider): when a session had been switched to another provider, compaction sent its request with the global default key — on a real machine chat kept working while compaction reported "balance or plan quota insufficient (HTTP 402)", even though the exhausted key was the other provider. Compaction and chat now share the same provider, and the provider name in error messages matches the session.
+
 ## [0.37.3] - 2026-12-07
 
 ### Fixed
