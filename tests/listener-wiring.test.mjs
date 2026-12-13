@@ -68,14 +68,18 @@ test('事件正文不走用户原话的展开通道：@ 引用 / 项目档案注
   assert.match(agent, /if \(!externalEvent && text\.includes\('@'\)\)/);
 });
 
-test('无人值守回合的工具表：没有 listener / schedule_wakeup / web_fetch / run_command（白名单 fail-closed）', () => {
+test('无人值守回合的工具表：没有 listener / schedule_wakeup / web_fetch；run_command 只给只读命令', () => {
   const agent = code('desktop/src/main/ipc/ipc-agent.mjs');
   const block = agent.match(/const DURABLE_READ_TOOLS = new Set\(\[([^\]]*)\]\)/);
   assert.ok(block, '白名单声明要能找到');
   const names = block[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')).filter(Boolean);
-  for (const banned of ['listener', 'schedule_wakeup', 'web_fetch', 'web_search', 'run_command', 'edit_file', 'mcp__anything']) {
+  // 0.37.6：run_command 从「完全不给」改为「只给只读命令」——真机里定时唤醒要 ffprobe 验收成片，
+  // 连拿三次 Unknown tool 后只能写「我做不到」。写入类、出网类、能自改配置的仍然不给。
+  for (const banned of ['listener', 'schedule_wakeup', 'web_fetch', 'web_search', 'edit_file', 'write_file', 'mcp__anything']) {
     assert.ok(!names.includes(banned), `白名单里不能有 ${banned}`);
   }
+  assert.ok(names.includes('run_command'), 'run_command 在白名单里，但由 isDurableSafeCommand 逐条限成只读命令');
+  assert.match(agent, /if \(!readOnlyCommand && !canRequestEdits\)/, '非只读命令 + 非可写持久任务 → 必须拒绝');
   assert.match(agent, /permittedDurableTool/, 'restricted 回合的 schema 必须按白名单过滤');
 });
 

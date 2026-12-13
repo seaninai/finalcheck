@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.37.6] - 2026-12-13
+
+### Fixed
+
+- "Automatic turns" (scheduled wake-ups, background-task notifications) used to expose only five read-only tools, so the AI could not verify or hand over its own output: on a real machine the video finished rendering, the AI tried three commands in the wake-up turn, got "unknown tool" each time, and ended with "I cannot run ffprobe on this file" while the right panel stayed empty. These turns can now run read-only inspection commands (ffprobe, ffmpeg -i, ls, stat, file, sha256sum and similar; commands that write, delete or use the network are still rejected), view images, and register artifacts.
+- After the AI registers an artifact (present_artifact) the right panel opens and shows it automatically (videos play, images display) instead of leaving only a file name at the bottom of the message. Something you are already viewing is not replaced, and background sessions never take over the right panel of the session you are in.
+- Read-only inspection commands in automatic turns no longer raise an approval prompt that nobody can answer and that auto-rejects after 120 seconds — that prompt was the direct cause of the "I cannot do it" message above.
+- When the AI calls a tool that does not exist, the reply now says which tool is missing, which one it probably meant, and what is available in this turn, instead of only "unknown tool" and retrying.
+- When a file previewed in the right panel has been moved or deleted, you now get "Reload / Close this tab" and a line on what to do, instead of a bare red error.
+
 ## [0.37.5] - 2026-12-08
 
 ### Added

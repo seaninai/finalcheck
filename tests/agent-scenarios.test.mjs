@@ -141,7 +141,9 @@ test('agent 容错：未知工具 / 坏 JSON 参数都不炸循环', async () =>
     tools,
     fetchImpl: mockFetch
   });
-  assert.match(out.trace[0].result.error, /未知工具/);
+  // 0.37.6：从「未知工具」改成可操作提示（真机里模型看不懂「未知工具」，连试三次就放弃）
+  assert.match(out.trace[0].result.error, /没有 ghost_tool 这个工具/);
+  assert.match(out.trace[0].result.hint, /本回合可用：/, '提示必须列出可用工具，模型才能立刻换路');
   assert.ok(out.trace[1].result.error);
   assert.equal(out.answer, '都处理完了');
 });

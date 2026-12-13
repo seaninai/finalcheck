@@ -314,6 +314,8 @@ export default function App() {
   }, [railCollapsed]);
   const railRef = useRef(rail);
   railRef.current = rail;
+  // 0.37.6：present_artifact 自动打开右栏的「本回合已打开过」记忆（同回合不反复抢）
+  const artifactAutoRef = useRef({ sid: null, path: '' });
   // 0.32.4 P0：右栏跟着会话走——切走先存档、再换成目标会话的右栏（没存过就是空）。
   // 用户两次强调过这条：以前只清子代理 tab，A 会话的网页/图片会留在 B 会话的右栏上。
   useLayoutEffect(() => {
@@ -1083,6 +1085,22 @@ export default function App() {
       if (who === 'ignore') return;
       if (ev.kind === 'run-settled') return;
       if (sid && p.runId && !acceptRunPacket(runsRef.current.get(sid), p)) return;
+      // 0.37.6：AI 登记产物（present_artifact）→ 右栏真的显示出来。
+      // 真机：定时唤醒里「视频渲染完成」，AI 说得好好的、也调了 present_artifact，但右栏一直是空的
+      // （只在消息底部留了个 chip），用户以为它没把成片发过来。
+      // 规则：后台会话不抢当前右栏；同一回合已自动打开过一个产物后，只在用户当前没在看别的产物时才再切。
+      if (ev.kind === 'artifact-present') {
+        if (!sid || activeIdRef.current !== sid || !ev.path) return;
+        if (artifactAutoRef.current.sid !== sid) artifactAutoRef.current = { sid, path: '' };
+        if (artifactAutoRef.current.path) {
+          const tab = activeRailTab(railRef.current);
+          if (tab && tab.kind !== 'launcher') return; // 用户正看着东西：不顶掉
+        }
+        artifactAutoRef.current = { sid, path: String(ev.path) };
+        setRailCollapsed(false);
+        openArtifactRef.current?.(ev.path);
+        return;
+      }
       // 0.32.0：AI 打开了网页 → 右栏自动跳出并切到浏览器 tab（用户明确要求"自动跳到右栏"）。
       // 以前页面画在从不显示的隐藏窗口上，用户只看到白框，还被告知去扫一个看不见的二维码。
       if (ev.kind === 'browser-rail-open') {

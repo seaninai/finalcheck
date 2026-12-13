@@ -233,7 +233,21 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
       <div aria-hidden className="h-px shrink-0 bg-edge/70" />
       <div className="flex-1 min-h-0 overflow-hidden bg-base">
         {loading ? <div className="p-4 text-xs text-mute animate-pulse">{t('读取中…')}</div>
-          : error ? <div className="p-4 text-xs text-red-300 whitespace-pre-wrap">{error}</div>
+          : error ? (
+            <div className="p-4 text-xs text-red-300" data-testid="artifact-error">
+              <div className="whitespace-pre-wrap">{error}</div>
+              {/* 0.37.6：产物被移动/删除时（真机右栏那块「File no longer exists」）给下一步，
+                  而不是只有一句报错、用户不知道该关还是该等 */}
+              <div className="mt-3 flex items-center gap-2">
+                <button onClick={() => onReload?.(a?.path)} data-testid="artifact-error-retry"
+                  className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.06] hover:text-goldSoft transition-colors">{t('刷新')}</button>
+                {embedded
+                  ? <button onClick={onClose} data-testid="artifact-error-close" className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.06] hover:text-goldSoft transition-colors">{t('关闭这个标签')}</button>
+                  : null}
+              </div>
+              <div className="mt-2 text-[11px] text-mute/60">{t('文件可能被移动或删除了：让 AI 重新生成一次，或在左侧对话里确认新路径。')}</div>
+            </div>
+          )
             : !a ? null
               : a.kind === 'image' ? (
                 <div className="w-full h-full flex items-center justify-center p-4 overflow-auto">

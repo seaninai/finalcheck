@@ -1612,8 +1612,22 @@ export async function runToolCall(tc, tools, onEvent, signal = null, onToolLifec
   try {
     const args = JSON.parse(argsText || '{}');
     const fn = tools?.[name];
-    if (typeof fn !== 'function') result = { error: t('未知工具: {name}', { name }) };
-    else if (signal?.aborted) result = cancelledToolResult(); // 解析参数期间被停止
+    if (typeof fn !== 'function') {
+      // 0.37.6：原来只说「未知工具: run_command」——模型看不懂，会在同一个回合里连试 3 次
+      // （真机：定时唤醒里要 ffprobe 验收成片，被这样拒了三次，最后写「我做不到」）。
+      // 现在把「可用清单」直接给模型；有相近名字时也点出来（模型常编 run_code_probe_stop 这种不存在的工具）。
+      const names = Object.keys(tools || {});
+      const similar = names.filter((n) => n.includes(String(name).split('_')[0]) || String(name).includes(n.split('_')[0])).slice(0, 4);
+      result = {
+        error: t('没有 {name} 这个工具', { name }),
+        hint: [
+          similar.length ? t('你可能是想用：{list}。', { list: similar.join('、') }) : '',
+          names.length
+            ? t('本回合可用：{list}。用它们完成当前步骤，不要重复调用不存在的工具名。', { list: names.slice(0, 24).join('、') })
+            : t('本回合没有可用工具，直接根据已有信息汇报。')
+        ].filter(Boolean).join('')
+      };
+    } else if (signal?.aborted) result = cancelledToolResult(); // 解析参数期间被停止
     else result = await awaitWithAbort(Promise.resolve().then(() => fn(args, { signal, callId, batch })), signal);
   } catch (e) {
     result = { error: e?.message || String(e) };

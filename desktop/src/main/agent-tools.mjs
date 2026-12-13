@@ -1406,7 +1406,12 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       if (!st.isFile()) return { error: '不是文件' };
       const ext = path.extname(abs).toLowerCase();
       if (!PREVIEW_EXTS.has(ext)) return { error: '不支持预览的类型：' + ext };
-      return { path: abs, name: path.basename(abs), title: String(args?.title || path.basename(abs)).slice(0, 120), size: st.size };
+      const title = String(args?.title || path.basename(abs)).slice(0, 120);
+      // 0.37.6：登记的同时让右栏真的显示出来。真机：AI 说「视频好了」、也调了 present_artifact，
+      // 但只在消息底部留一个 chip，用户以为它没发过来。渲染层自己判断该不该抢当前右栏
+      // （后台会话不抢；同一回合已打开过产物就不再抢，免得一批交付把用户正在看的图顶掉）。
+      try { onActivity?.({ kind: 'artifact-present', path: abs, title }); } catch { /* 事件失败不影响登记 */ }
+      return { path: abs, name: path.basename(abs), title, size: st.size };
     },
 
     // ---- AI 的眼睛（2026-11-18）：看图 / 截图。图片经 __images 带出，由 agent-service 作为多模态消息发给模型 ----

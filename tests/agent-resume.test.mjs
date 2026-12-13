@@ -165,7 +165,9 @@ test('headless durable wakeup finishes in a second session while an explicit lon
     assert.equal(automatic.messages.at(-1).source, 'scheduled-wakeup');
     assert.ok(automatic.tools.read_file);
     assert.equal(automatic.tools.write_file, undefined);
-    assert.equal(automatic.tools.run_command, undefined);
+    // 0.37.6：run_command 不再整个拿掉（真机：定时唤醒要 ffprobe 验收成片，拿不到就写「我做不到」），
+    // 但只允许只读命令——写命令由 isDurableSafeCommand 逐条拒（durable-turn-tools.test.mjs 覆盖）。
+    assert.ok(automatic.tools.run_command, '只读检查命令要能用');
     finishLong.resolve({ answer: 'long result', trace: [] });
     let entries;
     for (let attempt = 0; attempt < 100; attempt++) {

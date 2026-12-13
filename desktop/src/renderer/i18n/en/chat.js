@@ -320,6 +320,7 @@ export const EN_CHAT = {
   '打开': 'Open',
   '在上面输入网址，或让 AI 打开一个网页': 'Type a URL above, or let the AI open a page',
   '关闭这个标签': 'Close this tab',
+  '文件可能被移动或删除了：让 AI 重新生成一次，或在左侧对话里确认新路径。': 'The file may have been moved or deleted. Ask the AI to regenerate it, or confirm the new path in the chat.',
   '没有打开的面板': 'Nothing open',
   '收起右栏': 'Collapse the right rail',
   '浏览器': 'Browser',

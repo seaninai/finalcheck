@@ -36,7 +36,7 @@ function IconRailToggle({ collapsed }) {
   );
 }
 
-function RailArtifactPreview({ y, path, sidebarWidth }) {
+function RailArtifactPreview({ y, path, sidebarWidth, onClose = null }) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
 
@@ -65,6 +65,7 @@ function RailArtifactPreview({ y, path, sidebarWidth }) {
     error={current?.error}
     onReload={() => setRevision((value) => value + 1)}
     onOpen={(file) => y?.artifactOpen?.(file)}
+    onClose={onClose || undefined}
     sidebarWidth={sidebarWidth}
   />;
 }
@@ -247,7 +248,8 @@ export function RightRail({
         )}
         {active?.kind === 'artifact' && (
           <RailArtifactPreview key={JSON.stringify([sessionId, active.key])}
-            y={y} path={active.payload.path} sidebarWidth={sidebarWidth} />
+            y={y} path={active.payload.path} sidebarWidth={sidebarWidth}
+            onClose={() => onCloseTab?.(active.key)} />
         )}
         {active?.kind === 'subagent' && (
           <SubagentPanel

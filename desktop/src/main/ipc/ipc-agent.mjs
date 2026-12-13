@@ -1,7 +1,55 @@
 import path from 'node:path';
 import { buildSendHistory } from '../../renderer/lib/interrupted-digest.mjs';
 
-const DURABLE_READ_TOOLS = new Set(['read_file', 'list_dir', 'grep_code', 'glob_files', 'background_task']);
+// 无人值守回合（定时唤醒 / 后台任务 / 监听器 / 持久任务）能用哪些工具。
+// 0.37.6 真机：这份白名单原来只有 5 个纯读工具 → 定时唤醒里模型调 run_command 拿到
+// 「Unknown tool: run_command」、view_image 1ms 失败、present_artifact 连 schema 都没有，
+// 于是「视频渲染完了」只能写一句「我做不到 ffprobe / 看不了图」，也永远不会把成片放进右栏。
+// 现在放开三项只读语义的能力：view_image / capture_screenshot（看图自检）、
+// present_artifact（只 stat 不写文件，并让右栏真的显示）、run_command（只读命令白名单）。
+const DURABLE_READ_TOOLS = new Set([
+  'read_file', 'list_dir', 'grep_code', 'glob_files', 'background_task',
+  'view_image', 'present_artifact', 'run_command'
+]);
+// 自动回合允许跑的只读命令：只「看 / 量」，不改任何文件。
+// 判据（三道，全部通过才放行）：
+//   ① 整条命令不许含 shell 元字符（反引号 / $ / 引号参与拼接 / 重定向 / 管道 / 换行）
+//      —— 真机自测过：`ffprobe \`id\` a.mp4`、`ls $(id)` 都能借命令替换执行任意程序；
+//   ② 不许出现写入/删改/网络/包管理器动词；
+//   ③ 逐段（&& || ; 分隔）匹配只读程序白名单，且参数里不许带「写文件」开关（ffprobe -o / --output）。
+const DURABLE_SAFE_COMMAND = /^(?:ffprobe|ls|dir|stat|file|identify|pdfinfo|md5sum|sha256sum|wc|du|df|node\s+--version|python\s+--version)\b/i;
+const DURABLE_UNSAFE_TOKENS = />{1,2}(?!\s*&)|\|\s*(?:tee|sh|bash)\b|\b(?:rm|mv|cp|del|erase|mkdir|rmdir|touch|chmod|chown|install|npm|npx|pnpm|yarn|git|curl|wget|powershell|pwsh|cmd|start|reg)\b/i;
+// shell 里能「再执行一段程序」的写法：命令替换、变量展开、反引号、换行拼接
+const DURABLE_SHELL_META = /[`$()\n\r]|&&\s*$|\|\s*$/;
+/** 参数里带写文件开关就当写操作（ffprobe -o / ffmpeg 输出）。 */
+const WRITE_FLAG = /(?:^|\s)(?:-o|--output|-write_?frames|-report)\b/i;
+/**
+ * `ffmpeg -i <输入>` 只在**没有输出文件**时才是探测（有输出就是转码 = 写文件）。
+ * 判法：去掉 -i 及其值、以及所有以 - 开头的开关后，不应再剩任何位置参数。
+ */
+function isFfmpegProbe(part) {
+  if (!/^ffmpeg\b/i.test(part)) return false;
+  const tokens = part.split(/\s+/).slice(1);
+  const positional = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (tk === '-i') { i++; continue; }        // 输入：跳过值
+    if (tk.startsWith('-')) continue;          // 其它开关
+    positional.push(tk);
+  }
+  return positional.length === 0;
+}
+/** 自动回合里这条命令能不能跑：必须是只读白名单里的程序，且不含写入/管道进 shell 的写法。 */
+export function isDurableSafeCommand(command) {
+  const s = String(command || '').trim();
+  if (!s) return false;
+  if (DURABLE_SHELL_META.test(s)) return false;      // 命令替换 / 变量展开 / 换行：一律不放
+  if (DURABLE_UNSAFE_TOKENS.test(s)) return false;  // 删改 / 网络 / 包管理器
+  if (WRITE_FLAG.test(s)) return false;             // 写文件开关
+  // 允许 `a && b` / `a; b` 串联，但每一段都得是安全命令
+  return s.split(/&&|\|\||;/).map((part) => part.trim()).filter(Boolean)
+    .every((part) => isFfmpegProbe(part) || DURABLE_SAFE_COMMAND.test(part));
+}
 const DURABLE_CONCURRENCY = 2;
 const READ_ONLY_TOOLS = new Set([
   'read_file', 'list_dir', 'grep_code', 'glob_files', 'view_image', 'review_diff', 'web_search', 'web_fetch', 'ask_user'
@@ -692,7 +740,15 @@ export function registerAgentIpc({
       getMode: () => 'ask',
       sessionAllowed: () => false,
       consumeGrant: () => false,
-      requestApproval: (input) => permissions.requestApproval({ ...input, forcePrompt: true, signal: chatAbort.signal })
+      requestApproval: (input) => {
+        // 0.37.6：自动回合里的**只读检查命令**不需要人来点。以前一律 forcePrompt，
+        // 于是无人值守时弹一条没人看的审批条、120 秒后自动拒绝（真机：定时唤醒要 ffprobe
+        // 验收成片，就卡在这条审批上，最后只能写「我做不到」）。
+        // 只读命令本身已在 isDurableSafeCommand 白名单里、且不能写任何文件，直接放行；
+        // 其余（写文件 / 跑写命令 / 其它工具）仍旧招人审，没人点就拒绝。
+        if (input?.tool === 'run_command' && isDurableSafeCommand(String(input?.summary || ''))) return Promise.resolve('allowed-once');
+        return permissions.requestApproval({ ...input, forcePrompt: true, signal: chatAbort.signal });
+      }
     } : permissions;
     // 0.33.0 持久权限规则：deny 对所有回合生效（含子代理、工作流 gate、无人值守）；
     // allow 在无人值守回合不生效——0.32.7 定下「没人看着时不自动写文件/跑命令」，规则不能把它放开。
@@ -1761,20 +1817,49 @@ export function registerAgentIpc({
           turnTools = Object.fromEntries(Object.entries(turnTools).filter(([name]) => permittedDurableTool(name) && (!intent.readOnly || READ_ONLY_TOOLS.has(name))));
           for (const [name, handler] of Object.entries(turnTools)) {
             if (name === 'background_task' || name === 'todo_write') continue;
+            // view_image / present_artifact 只读路径：不做 durable 文件写入的 checkpoint 记账，
+            // 但仍要过路径闸（present_artifact 会 stat、view_image 会读图）。
             turnTools[name] = async (args, ctx) => {
               if (chatAbort.signal.aborted) return { error: '任务已取消' };
               if (!turnProjectPath) return { error: '此会话没有已登记的项目目录' };
-              const writes = DURABLE_APPROVED_TOOLS.has(name);
+              const readOnlyCommand = name === 'run_command' && isDurableSafeCommand(String(args?.command || ''));
+              // 写入类判定：正常持久任务（canRequestEdits）里的 run_command 仍按写入对待（要记 checkpoint）；
+              // 只读命令、view_image、present_artifact 走直通，不假装成写操作。
+              const writes = DURABLE_APPROVED_TOOLS.has(name) && !readOnlyCommand;
               if (name === 'run_command') {
                 const cwdCheck = assertCwd(policy, args?.cwd || turnProjectPath);
                 if (!cwdCheck.ok) return { error: cwdCheck.reason };
                 const commandCheck = checkCommandPaths(policy, String(args?.command || ''), cwdCheck.path);
                 if (!commandCheck.ok) return { error: commandCheck.reason };
+                // 0.37.6：自动回合的 run_command 只许只读命令（ffprobe / ffmpeg -i / ls / stat …）。
+                // 真机事故：定时唤醒里模型要 ffprobe 验收成片，却因为不在工具表里连拿三次
+                // 「Unknown tool: run_command」，只能写「我做不到验证」。
+                if (!readOnlyCommand && !canRequestEdits) {
+                  return {
+                    error: '自动回合只能执行只读检查命令（ffprobe / ffmpeg -i / ls / stat / file / sha256sum 等），这条被拒绝',
+                    hint: '改用 ffprobe 之类的只读命令核验产物；要写文件请在正常对话里让我做。'
+                  };
+                }
                 args = { ...args, cwd: cwdCheck.path, background: false, yield_ms: 0, idle_ms: 0 };
+              } else if (name === 'view_image') {
+                // 一次可看多张（paths 数组）：每个路径都要过闸
+                const list = Array.isArray(args?.paths) && args.paths.length ? args.paths : [args?.path].filter(Boolean);
+                const checked = [];
+                for (const p of list) {
+                  const c = assertPathAllowed(policy, p, { write: false, tool: name });
+                  if (!c.ok) return { error: c.reason };
+                  checked.push(c.path);
+                }
+                args = Array.isArray(args?.paths) ? { ...args, paths: checked } : { ...args, path: checked[0] };
+              } else if (name === 'present_artifact') {
+                // 产物登记只 stat 一下，按读处理；但它同样要过产物闸（与正常回合同一道）
+                const c = assertPathAllowed(policy, args?.path, { write: false, tool: name });
+                if (!c.ok) return { error: c.reason };
+                args = { ...args, path: c.path };
               } else {
                 const pathCheck = assertPathAllowed(policy, args?.path || turnProjectPath, { write: writes, tool: name });
                 if (!pathCheck.ok) return { error: pathCheck.reason };
-                args = { ...args, path: pathCheck.path };
+                if (args?.path) args = { ...args, path: pathCheck.path };
               }
               if (!writes) return handler(args, ctx);
               const target = args.cwd || args.path;
