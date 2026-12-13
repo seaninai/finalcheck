@@ -16,6 +16,10 @@ const SEARCHERS = /^(?:grep|egrep|fgrep|rg|ag|ack|findstr)$/;
 const VIEW_PIPES = /^(?:head|tail|nl|sed|cat|less|more|cut|grep|egrep|rg)$/;
 // 按命令段判断（不是整条）：`2>/dev/null` 到处都是，整条匹配会把同一行里的读源码一起放过（E2E 回放实测）
 const EXEMPT_PATH = /(?:\.log|\.out|\.err)\b|(?:^|[\s"'])\/tmp\/|[\\/]spill[\\/]|\.finalcheck[\\/]ledger/i;
+// 0.38.0：用脚本语言改文件的写法（node -e / node --eval / deno eval / python -c）
+const NODE_WRITE_PROG = /\b(?:node\s+(?:-e|--eval)|deno\s+eval|python3?\s+-c|pwsh\s+-c|powershell\s+-c)\b/i;
+// 里面出现「写文件」的调用（读-改-写那段循环），含 PowerShell 的写文件 cmdlet
+const FS_WRITE_CALL = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|fs\.promises\.(?:writeFile|appendFile)|open\s*\(\s*[^)]*['"](?:w|a)|Set-Content|Add-Content|Out-File|\[IO\.File\]::Write)/i;
 const stripQuoted = (s) => String(s).replace(/"[^"]*"|'[^']*'/g, '""');
 
 // 按「引号外」的分隔符切：grep 模式里的 `\|`、`"a|b"` 不能当成管道/逻辑或（E2E 回放实测漏拦）
@@ -82,7 +86,18 @@ export function shellReadRedirect(cmd) {
     return {
       kind: 'search',
       segment: text.trim(),
-      message: '批量替换请用 edit_file(path, old_string, new_string, replace_all:true)——一次改完文件里所有匹配，自带 +N/-M 与写前快照（可回滚）。shell 里的 sed -i 绕过证据账本，应用层不接受。'
+      message: '批量替换请用 edit_file 的批量模式：edit_file({ edits: [{path, old_string, new_string}, ...] })——一条调用改完多处/多文件，自带 +N/-M 与写前快照（可回滚）。shell 里的 sed -i 绕过证据账本，应用层不接受。'
+    };
+  }
+  // 0.38.0：`node -e` / 脚本里直接写文件（readFileSync → 改 → writeFileSync）也是绕开工具链。
+  // 真机数据：D:\fcloud-fc 会话里 66 次这样改文件（占改动总数 41%），结果是
+  // 没有 diff、没有写前快照（不能 repair_rollback）、不进证据账本，改动行号全靠模型复述。
+  // 现在改道到 edit_file 批量模式——它能一次改多处，正是模型当时想做的事，但更安全。
+  if (NODE_WRITE_PROG.test(text) && FS_WRITE_CALL.test(text)) {
+    return {
+      kind: 'search',
+      segment: text.trim(),
+      message: '用脚本改文件会绕过 diff / 写前快照 / 证据账本。请改用 edit_file 的批量模式：edit_file({ edits: [{path, old_string, new_string}, ...] })——一条调用即可改多处或多文件，全部校验通过才写盘，每文件有 diff 与快照（可 rollback）。要新建文件用 write_file(path, content)。'
     };
   }
   for (const seg of splitUnquoted(text, 'seg')) {

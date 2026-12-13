@@ -225,7 +225,7 @@ export const TOOLS_SCHEMA = [
   { type: 'function', function: { name: 'list_playbooks', description: '按类目和编号列出方法论库，涵盖静态验收与修复。需要查具体方法时把编号传给 read_playbook，目录可用类目以返回结果为准。', parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'read_playbook', description: '按类目读取技能入口或指定附属文件，用 offset 和 limit 续读。桌面版的 41-50 是修复技能。', parameters: { type: 'object', properties: { topic: { type: 'string', description: '类目编号或英文名，如 11 / ssrf / idor / jwt / wafbypass / vuln-report-generate' }, file: { type: 'string', description: '可选：该类目目录下的具体文件名（可先用 topic 读入口看 files 列表）' }, offset: { type: 'number', description: '可选：从第几个字符开始读，默认 0' }, limit: { type: 'number', description: '可选：本次最多读多少字符，默认 14000，上限 30000' } }, required: ['topic'] } } },
   { type: 'function', function: { name: 'read_file', description: '读取一个 UTF-8 文本文件，返回带行号的内容和分页信息。继续读用 offset。找文本出现的位置用 grep_code。', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径。' + PATH_JSON_HINT }, offset: { type: 'number', description: '可选：从第几个字符开始，默认 0' }, limit: { type: 'number', description: '可选：本次最多读多少字符，默认 20000，上限 40000' } }, required: ['path'] } } },
-  { type: 'function', function: { name: 'edit_file', description: '精确修改文件：把 old_string 替换成 new_string（默认要求 old_string 在文件中唯一；同一处文本要一次改多处时传 replace_all:true，不要用 sed）。仅编辑已有文件前需要先 read_file 看清原文（新建文件直接用 write_file，不要先读一个还不存在的路径）；改后返回 +N/-M 与 diff。需要用户审批', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径。' + PATH_JSON_HINT }, old_string: { type: 'string', description: '要替换的原文本（含缩进，默认必须唯一）' }, new_string: { type: 'string', description: '替换后的文本（可为空字符串=删除）' }, replace_all: { type: 'boolean', description: '可选：true 时把文件里所有 old_string 全部替换（用于批量改名/统一写法）' } }, required: ['path', 'old_string', 'new_string'] } } },
+  { type: 'function', function: { name: 'edit_file', description: '精确修改文件。两种用法：①单处：path + old_string + new_string（old_string 默认必须唯一，同文本要全改时传 replace_all:true）②**批量：edits:[{path,old_string,new_string,replace_all?}] 一次改多个文件/多处**（全部校验通过才写盘，每文件有 diff 与写前快照）——**改 2 处以上就用 edits 批量模式，不要用 node -e / sed 改文件**。仅编辑已有文件前需先 read_file 看清原文（新建文件用 write_file）；返回 +N/-M 与 diff。需要用户审批', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径（单处模式）。' + PATH_JSON_HINT }, old_string: { type: 'string', description: '单处模式：要替换的原文本（含缩进，默认必须唯一）' }, new_string: { type: 'string', description: '单处模式：替换后的文本（可为空=删除）' }, replace_all: { type: 'boolean', description: '可选：true 时把文件里所有 old_string 全部替换' }, edits: { type: 'array', description: '批量模式：一次改多处/多文件。每项 {path, old_string, new_string, replace_all?}。任一处失败则全部不写。', items: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径' }, old_string: { type: 'string', description: '要替换的原文本' }, new_string: { type: 'string', description: '替换后的文本' }, replace_all: { type: 'boolean', description: '可选：全部替换' } }, required: ['path', 'old_string', 'new_string'] } } }, required: [] } } },
   { type: 'function', function: { name: 'write_file', description: '新建或整体覆盖文本文件（≤2MB），返回 +N/-M 与 diff。父目录必须已存在；需要用户审批', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径。' + PATH_JSON_HINT }, content: { type: 'string', description: '完整文件内容' } }, required: ['path', 'content'] } } },
   { type: 'function', function: { name: 'present_artifact', description: '把生成/修改好的 png / html / pdf / 视频（mp4/webm/mov）/ PPT·Word（pptx/docx，右侧一页一页展示）/ 文本文件登记为右侧可预览产物（用户点一下就在右侧打开）。生成了网页/图片/视频/幻灯片后调用它', parameters: { type: 'object', properties: { path: { type: 'string', description: '文件绝对路径。' + PATH_JSON_HINT }, title: { type: 'string', description: '可选：展示标题' } }, required: ['path'] } } },
   {
@@ -1101,8 +1101,23 @@ export function classifyTool(name) {
   return PARALLEL_TOOLS.has(String(name ?? '')) ? 'parallel' : 'serial';
 }
 
-// 0.34.7 run_command 默认串行（同一次回复里的命令常有先后：mkdir 再 cd、装完再跑）。
+// run_command 默认串行（同一次回复里的命令常有先后：mkdir 再 cd、装完再跑）。
 // 模型明确标了 parallel:true 的（「各跑各的、不读彼此的输出」）和别的 parallel 调用合成一批同时跑。
+//
+// 0.38.0：edit_file / write_file 改为「跨文件并行、同文件串行」。
+// 真机数据（D:\fcloud-fc 会话）：161 个模型往返 / 171 次工具，22 次 edit_file 各占一个往返。
+// 但不能简单加进 PARALLEL_TOOLS——两个并行 edit_file 改同一文件会互相覆盖（各自 read→改→write）。
+// 所以这里返回 {mode, target}：target 是它写哪个文件，分组时同 target 的必须串行。
+export function callTarget(tc) {
+  const name = String(tc?.function?.name ?? '');
+  if (name !== 'edit_file' && name !== 'write_file') return null;
+  try {
+    const a = JSON.parse(String(tc?.function?.arguments || '{}'));
+    if (Array.isArray(a?.edits) && a.edits.length) return a.edits.map((e) => path.resolve(String(e?.path || ''))).sort().join('|');
+    return a?.path ? path.resolve(String(a.path)) : null;
+  } catch { return null; }
+}
+
 function callMode(tc) {
   const name = String(tc?.function?.name ?? '');
   if (name === 'run_command') {
@@ -1112,6 +1127,8 @@ function callMode(tc) {
     } catch { /* 参数坏了按串行走，由后面的参数校验报错 */ }
     return 'serial';
   }
+  // 写文件类：有 target 且互不相同的才允许并行（分组逻辑见 runToolBatch）
+  if (name === 'edit_file' || name === 'write_file') return callTarget(tc) ? 'parallel-write' : 'serial';
   return classifyTool(name);
 }
 
@@ -1773,15 +1790,34 @@ async function runToolCalls(toolCalls, { tools, onEvent, toolConcurrency, signal
   const results = [];
   let i = 0;
   while (i < toolCalls.length) {
-    if (callMode(toolCalls[i]) === 'parallel') {
+    const mode = callMode(toolCalls[i]);
+    if (mode === 'parallel') {
       let j = i + 1;
       while (j < toolCalls.length && callMode(toolCalls[j]) === 'parallel') j++;
       const start = i;
       const batch = await mapLimited(toolCalls.slice(start, j), limit, (tc, offset) => run(tc, start + offset));
       results.push(...batch);
       i = j;
+    } else if (mode === 'parallel-write') {
+      // 跨文件并行、同文件串行：连续的一批写文件调用里，按 target 分组；
+      // 首次出现的 target 并行跑，重复出现的 target 等前一个完成后单独跑（避免 read→改→write 互相覆盖）。
+      let j = i + 1;
+      while (j < toolCalls.length && callMode(toolCalls[j]) === 'parallel-write') j++;
+      const slice = toolCalls.slice(i, j);
+      const firstByTarget = new Map();
+      const later = [];
+      slice.forEach((tc, k) => {
+        const target = callTarget(tc);
+        if (target && !firstByTarget.has(target)) firstByTarget.set(target, { tc, idx: i + k });
+        else later.push({ tc, idx: i + k });
+      });
+      const firsts = [...firstByTarget.values()];
+      const firstResults = await mapLimited(firsts, limit, (item) => run(item.tc, item.idx));
+      firsts.forEach((item, k) => { results[item.idx] = firstResults[k]; });
+      for (const item of later) results[item.idx] = await run(item.tc, item.idx);
+      i = j;
     } else {
-      results.push(await run(toolCalls[i], i));
+      results[i] = await run(toolCalls[i], i);
       i++;
     }
   }

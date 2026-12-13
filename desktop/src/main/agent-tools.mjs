@@ -1357,11 +1357,43 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
 
     edit_file: async (args, ctx) => {
       let a = args || {};
+      // 0.38.0 批量模式：edits:[{path,old_string,new_string,replace_all}] 一次改多个文件。
+      // 每个目标文件都要过同一套闸（路径白名单 + 文件名合法性 + 项目规则 + 审批），
+      // 但审批按「批」问一次（摘要里列出所有文件），否则 5 个文件要弹 5 次。
+      if (Array.isArray(a.edits) && a.edits.length) {
+        if (a.edits.length > 200) return { error: `一次最多改 200 处（收到 ${a.edits.length}）` };
+        const gated = [];
+        const seen = new Set();
+        for (let i = 0; i < a.edits.length; i++) {
+          const e = a.edits[i] || {};
+          if (typeof e.path !== 'string' || !e.path.trim()) return { error: `第 ${i + 1} 处缺少 path`, index: i };
+          let abs = path.resolve(e.path);
+          if (policy) {
+            const check = await gatePath(abs, { write: true, tool: 'edit_file' }, ctx);
+            if (!check.ok) return { ...check.result, index: i };
+            abs = check.path;
+            const nameCheck = checkFileName(abs);
+            if (!nameCheck.ok) return { ...policyDenyResult(nameCheck), index: i };
+          }
+          const rules = await requireProjectRules(abs, ctx);
+          if (rules) return rules;
+          gated.push({ ...e, path: abs });
+          seen.add(abs);
+        }
+        const files = [...seen];
+        const summary = files.length === 1 ? files[0] : `${files.length} 个文件：${files.slice(0, 6).join('、')}${files.length > 6 ? ` 等 ${files.length} 个` : ''}`;
+        const needApprove = files.some((f) => !preApproved('edit_file', f) && !permissions?.sessionAllowed?.('edit_file', f, approvalScope));
+        if (needApprove) {
+          const decision = await permissions?.requestApproval?.({ tool: 'edit_file', summary, target: files.join(',').slice(0, 500), ...approvalScope });
+          if (decision !== 'allowed-once' && decision !== 'always-session') return { error: '用户拒绝了本次文件修改' };
+        }
+        return editFileTool({ edits: gated });
+      }
       if (policy) {
         const check = await gatePath(a.path, { write: true, tool: 'edit_file' }, ctx);
         if (!check.ok) return check.result;
         a = { ...a, path: check.path };
-        // 2026-11-17（规格 §3.3）：文件名合法性。D:inalcheck 里出现过名叫
+        // 2026-11-17（规格 §3.3）：文件名合法性。D:inalcheck 里出现过名叫
         // `ids.indexOf(v)!` 的 0 字节文件——模型把代码片段当 path 传进来的结果。
         const nameCheck = checkFileName(a.path);
         if (!nameCheck.ok) return policyDenyResult(nameCheck);

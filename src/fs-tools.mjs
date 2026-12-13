@@ -102,8 +102,43 @@ export async function readFileTool({ path: p, offset = 0, limit = 20000 } = {}) 
   }
 }
 
-export async function editFileTool({ path: p, old_string, new_string, replace_all = false } = {}) {
-  if (!p || typeof p !== 'string') return { error: 'path 必填' };
+/**
+ * 0.38.0：把一组 {old_string,new_string,replace_all} 应用到一段文本上（纯函数，可单测）。
+ * 语义：按顺序依次应用；每处仍要求「唯一」除非 replace_all；任一处失败 → 整体失败、不改任何东西。
+ * @returns {{ok:true, text:string, applied:number} | {ok:false, error:string, index:number, count?:number}}
+ */
+export function applyEditsToText(source, edits = []) {
+  let text = String(source ?? '');
+  if (!Array.isArray(edits) || !edits.length) return { ok: false, error: 'edits 不能为空', index: -1 };
+  for (let i = 0; i < edits.length; i++) {
+    let { old_string: oldS, new_string: newS, replace_all: all } = edits[i] || {};
+    if (typeof oldS !== 'string' || oldS === '') return { ok: false, error: `第 ${i + 1} 处：old_string 必填且不能为空`, index: i };
+    if (typeof newS !== 'string') return { ok: false, error: `第 ${i + 1} 处：new_string 必填（可以是空字符串）`, index: i };
+    if (oldS === newS) return { ok: false, error: `第 ${i + 1} 处：old_string 与 new_string 相同，没有改动`, index: i };
+    // CRLF：与单处编辑同一套兼容（文件是 CRLF 且原样匹配不到时，把两边换行都换成 CRLF 再试）
+    if (text.includes('\r\n') && !oldS.includes('\r') && countOccurrences(text, oldS) === 0) {
+      oldS = oldS.replace(/\n/g, '\r\n');
+      newS = newS.replace(/\r?\n/g, '\r\n');
+    }
+    const count = countOccurrences(text, oldS);
+    if (count === 0) return { ok: false, error: `第 ${i + 1} 处：未找到 old_string（必须与文件内容完全一致，含缩进/换行）`, index: i };
+    if (count > 1 && all !== true) {
+      return { ok: false, error: `第 ${i + 1} 处：old_string 出现 ${count} 次，必须唯一；确认全替换时这一处加 replace_all:true`, index: i, count };
+    }
+    const idx = text.indexOf(oldS);
+    text = all === true ? text.split(oldS).join(newS) : text.slice(0, idx) + newS + text.slice(idx + oldS.length);
+  }
+  return { ok: true, text, applied: edits.length };
+}
+
+export async function editFileTool({ path: p, old_string, new_string, replace_all = false, edits = null, paths = null } = {}) {
+  // 0.38.0 批量模式：edits:[{path, old_string, new_string, replace_all}] —— 一次调用改多个文件。
+  // 动因（真机数据）：D:\fcloud-fc 会话里 161 个模型往返 / 171 次工具，22 次 edit_file 各占一个往返；
+  // 模型为了少跑往返，改用 `node -e` + readFileSync/writeFileSync 一次改多处，绕过了快照/diff/证据账本。
+  // 批量模式让「一次改多处」留在工具链里：全部校验通过才写盘，每文件一次快照 + 一次 diff。
+  if (Array.isArray(edits) && edits.length) return editFilesBatch(edits);
+  if (Array.isArray(paths) && paths.length) return editFilesBatch(paths);
+  if (!p || typeof p !== 'string') return { error: 'path 必填（或用 edits:[{path,old_string,new_string}] 一次改多个文件）' };
   if (typeof old_string !== 'string' || old_string === '') return { error: 'old_string 必填且不能为空' };
   if (typeof new_string !== 'string') return { error: 'new_string 必填（可以是空字符串）' };
   if (old_string === new_string) return { error: 'old_string 与 new_string 相同，没有改动' };
@@ -157,6 +192,76 @@ export async function editFileTool({ path: p, old_string, new_string, replace_al
     diffTruncated: d.truncated,
     totalLines: toLines(after).length,
     ...(snapshotId ? { snapshotId, rollbackHint: '改坏了可调 repair_rollback({ path, snapshotId }) 回滚到本次改动前' } : {})
+  };
+}
+
+/**
+ * 0.38.0：批量编辑多个文件（一次工具调用）。
+ * 语义：**全部校验通过才写盘**——先把每个文件读到内存、算出 after 文本，任一失败则整体放弃
+ * （返回 error + 失败位置），不留半成品。写入阶段按文件分组（同一文件的多个 edits 合并成一次写）。
+ * @param {Array<{path:string, old_string:string, new_string:string, replace_all?:boolean}>} edits
+ */
+async function editFilesBatch(edits) {
+  const list = (Array.isArray(edits) ? edits : []).filter((e) => e && typeof e === 'object');
+  if (!list.length) return { error: 'edits 不能为空' };
+  if (list.length > 200) return { error: `一次最多改 200 处（收到 ${list.length}）` };
+  // 按文件分组，保持首次出现顺序
+  const byFile = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (typeof e.path !== 'string' || !e.path.trim()) return { error: `第 ${i + 1} 处缺少 path`, index: i };
+    const abs = path.resolve(e.path);
+    if (!byFile.has(abs)) byFile.set(abs, []);
+    byFile.get(abs).push({ ...e, __i: i });
+  }
+  const planned = [];
+  // ① 全部先算出来，任一失败即整体放弃（不留半成品）
+  for (const [abs, group] of byFile) {
+    let before;
+    try {
+      before = await readText(abs);
+    } catch (err) {
+      return { error: `读取失败（${path.basename(abs)}）：${err.message}`, path: abs, index: group[0].__i };
+    }
+    const r = applyEditsToText(before, group.map((g) => ({ old_string: g.old_string, new_string: g.new_string, replace_all: g.replace_all })));
+    if (!r.ok) {
+      const gi = typeof r.index === 'number' && r.index >= 0 ? group[r.index].__i : group[0].__i;
+      return { error: `${path.basename(abs)} ${r.error}`, path: abs, index: gi };
+    }
+    planned.push({ abs, before, after: r.text, count: group.length });
+  }
+  // ② 写入（每文件一次快照 + 一次 diff）
+  const files = [];
+  for (const item of planned) {
+    let snapshotId = null;
+    try {
+      const snap = await snapshotBeforeWrite(item.abs);
+      if (snap && snap.snapId) snapshotId = snap.snapId;
+    } catch { /* 快照失败不阻断（回滚尽力而为） */ }
+    try {
+      await atomicWrite(item.abs, item.after);
+    } catch (e) {
+      return {
+        error: `写入失败（${path.basename(item.abs)}）：${e.message}；已写入的文件：${files.map((f) => f.file).join('、') || '无'}`,
+        path: item.abs, files
+      };
+    }
+    const d = computeDiff(item.before, item.after);
+    files.push({
+      file: path.basename(item.abs), path: item.abs, edits: item.count,
+      added: d.added, removed: d.removed, diff: d.lines, diffTruncated: d.truncated,
+      totalLines: toLines(item.after).length,
+      ...(snapshotId ? { snapshotId } : {})
+    });
+  }
+  const added = files.reduce((a, f) => a + f.added, 0);
+  const removed = files.reduce((a, f) => a + f.removed, 0);
+  return {
+    ok: true, mode: 'batch',
+    filesChanged: files.length, editsApplied: list.length,
+    added, removed,
+    files,
+    note: `一次改了 ${files.length} 个文件 / ${list.length} 处；每个文件都有 diff 与写前快照`
   };
 }
 

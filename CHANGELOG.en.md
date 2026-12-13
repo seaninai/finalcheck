@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.38.0] - 2026-12-13
+
+### Improved
+
+- Editing code is faster: one call can now change several files and several places at once. Changing five files used to take five round trips; a single batch request now covers them. Nothing is written unless every part validates, so a mismatch anywhere leaves all files untouched.
+- Different files can be edited in parallel (edits to the same file still queue, so they cannot overwrite each other).
+- Scripted file edits (`node -e` / `python -c` doing read → replace → write) are now intercepted and pointed at that batch tool — that pattern bypassed "roll back a bad edit" and "list the real changed lines in the report".
+
 ## [0.37.7] - 2026-12-13
 
 ### Fixed
