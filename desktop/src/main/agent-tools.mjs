@@ -1651,7 +1651,9 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         : (typeof permissions?.commandPrefix === 'function' ? permissions.commandPrefix(cmd) : cmd);
       if (!policyApproved && !preApproved('run_command', pattern) && !permissions?.sessionAllowed?.('run_command', pattern, approvalScope)) {
         if (toolSignal?.aborted) return CANCELLED_RESULT();
-        const decision = await permissions?.requestApproval?.({ tool: 'run_command', summary: cmd.slice(0, 300), target: pattern, ...approvalScope });
+        // 0.37.7：多带一个完整的 command（未截断）。自动回合用它判「是不是只读命令」——
+        // 以前那里只能拿到 summary（截断到 300 字），长命令就能「前 300 字像 ffprobe、后面挂 rm」逃过审批。
+        const decision = await permissions?.requestApproval?.({ tool: 'run_command', summary: cmd.slice(0, 300), command: cmd, target: pattern, ...approvalScope });
         if (toolSignal?.aborted) return CANCELLED_RESULT(); // 审批期间被停止：命令不执行
         if (decision !== 'allowed-once' && decision !== 'always-session') {
           return { error: '用户拒绝了本次命令执行' };

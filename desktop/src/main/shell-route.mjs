@@ -75,6 +75,16 @@ function classifyStage(stage) {
 export function shellReadRedirect(cmd) {
   const text = String(cmd || '');
   if (!text.trim()) return null;
+  // 0.37.7：`sed -i 's/a/b/g' file` 是「批量替换」，不是读/搜。真机会话里 AI 要批量改名，
+  // edit_file 当时只认唯一匹配、又没有别的批量工具，它只能去跑 sed -i（被改道到「请用 grep_code」，
+  // 提示答非所问），然后就卡住了。现在直接告诉它该用 edit_file 的 replace_all。
+  if (/\bsed\s+(?:-i\b|-[a-zA-Z]*i[a-zA-Z]*\s)/.test(text)) {
+    return {
+      kind: 'search',
+      segment: text.trim(),
+      message: '批量替换请用 edit_file(path, old_string, new_string, replace_all:true)——一次改完文件里所有匹配，自带 +N/-M 与写前快照（可回滚）。shell 里的 sed -i 绕过证据账本，应用层不接受。'
+    };
+  }
   for (const seg of splitUnquoted(text, 'seg')) {
     const s = seg.trim();
     // `cd .../spill && grep …`：先进到工具结果落盘目录再检索，正是系统提示要求的用法，后续段一律放行

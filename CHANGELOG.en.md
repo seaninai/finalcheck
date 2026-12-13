@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.37.7] - 2026-12-13
+
+### Fixed
+
+- Inspection commands in scheduled wake-ups were being rejected as unsafe: `cd <dir> && ffprobe …`, `ls <dir> | wc -l`, and commands ending with `2>/dev/null` or `|| echo` were all refused, so the AI could not read the video's duration and could only say "I cannot do it". Those common forms now run, while genuinely dangerous ones (`ls & program`, `ls | sort -o file`, `node --version -r script`, command substitution) are still rejected.
+- The AI had no way to do a bulk rename, so it tried `sed -i`, got blocked, and was told to "use grep_code" — an answer to a different question, leaving the task stuck. `edit_file` now supports `replace_all:true` to change every match at once, and the block message points to it.
+
 ## [0.37.6] - 2026-12-13
 
 ### Fixed

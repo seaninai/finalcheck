@@ -12,17 +12,51 @@ const DURABLE_READ_TOOLS = new Set([
   'view_image', 'present_artifact', 'run_command'
 ]);
 // 自动回合允许跑的只读命令：只「看 / 量」，不改任何文件。
-// 判据（三道，全部通过才放行）：
-//   ① 整条命令不许含 shell 元字符（反引号 / $ / 引号参与拼接 / 重定向 / 管道 / 换行）
-//      —— 真机自测过：`ffprobe \`id\` a.mp4`、`ls $(id)` 都能借命令替换执行任意程序；
-//   ② 不许出现写入/删改/网络/包管理器动词；
-//   ③ 逐段（&& || ; 分隔）匹配只读程序白名单，且参数里不许带「写文件」开关（ffprobe -o / --output）。
-const DURABLE_SAFE_COMMAND = /^(?:ffprobe|ls|dir|stat|file|identify|pdfinfo|md5sum|sha256sum|wc|du|df|node\s+--version|python\s+--version)\b/i;
-const DURABLE_UNSAFE_TOKENS = />{1,2}(?!\s*&)|\|\s*(?:tee|sh|bash)\b|\b(?:rm|mv|cp|del|erase|mkdir|rmdir|touch|chmod|chown|install|npm|npx|pnpm|yarn|git|curl|wget|powershell|pwsh|cmd|start|reg)\b/i;
-// shell 里能「再执行一段程序」的写法：命令替换、变量展开、反引号、换行拼接
-const DURABLE_SHELL_META = /[`$()\n\r]|&&\s*$|\|\s*$/;
+// 判据（逐段验证，全部通过才放行）：
+//   ① 不许有命令替换（反引号 / `$(` / `$VAR`）、换行、**单个 `&`**（后台起任意程序）；
+//   ② 不许写入/删改/网络/包管理器动词，也不许 `xargs`；
+//   ③ 只允许一层管道，右侧必须是白名单里的统计/取行程序；
+//   ④ 每段是 `cd <dir>` 或「白名单程序 + 受控参数」（参数形态逐项校验，见 safeArgv）。
+// 逐个反复修过的绕过（都是真跑出来的）：`ffprobe \`id\``、`ls $(id)`、`ls & calc`、
+// `ls | sort -oout.txt`（-o 粘连）、`node --version -r pwn.js`（白名单前缀后挂参数）。
+// 关键设计：**白名单程序后不许出现「像脚本/模块/输出」的参数**，只允许路径与查询开关。
+const DURABLE_PROGRAMS = /^(ffprobe|ffmpeg|ls|dir|stat|file|identify|pdfinfo|md5sum|sha256sum|wc|echo|du|df|grep|findstr|head|tail|sort|uniq|more)$/i;
+// 只允许这些「纯版本查询」形式（后面不许再跟任何参数）
+const VERSION_ONLY = /^(?:node|python|python3)\s+--version$/i;
+// 参数里出现这些就当写操作/执行代码，直接拒。
+// `-of`（ffprobe 输出格式）必须放行；危险的是 `-o=<file>` 与 `-o<file>` 粘连写法（-of/-oX 之外都算写）。
+const BAD_ARG = /^(?:-o=|--output|-o(?!f$)[^\s]*\.\w+$|-write_?frames|-report|-exec|-execdir|-fprint.*|-fprintf.*|-delete|-r|--require|-e|-c|--open|-load-extension|--html)$/i;
+// 重定向：只放行「丢弃 stderr」的两种写法（2>/dev/null、2>&1）；其余一律拒（含 > /dev/null——
+// 虽然无害，但没有必要留，严格一点更好审计）。
+const DURABLE_UNSAFE_TOKENS = /(?<!2)>{1,2}(?!\s*&)/i;
+// 删改 / 网络 / 包管理器 / xargs / 管道进 shell
+const DURABLE_UNSAFE_WORDS = /\|\s*(?:tee|sh|bash|cmd|powershell|pwsh)\b|\bxargs\b|\b(?:rm|mv|cp|del|erase|mkdir|rmdir|touch|chmod|chown|install|npm|npx|pnpm|yarn|git|curl|wget|powershell|pwsh|cmd|start|reg)\b/i;
+// 命令替换 / 变量展开 / 换行 / 单个 & 后台符
+const DURABLE_SHELL_META = /[`\n\r]|\$\(|\$\{|\$[A-Za-z_]|(?<!&)&(?!&)/;
 /** 参数里带写文件开关就当写操作（ffprobe -o / ffmpeg 输出）。 */
-const WRITE_FLAG = /(?:^|\s)(?:-o|--output|-write_?frames|-report)\b/i;
+const WRITE_FLAG = /(?:^|\s)(?:-o|--output|-write_?frames|-report|sed\s+-i)\b/i;
+/**
+ * 判断一段命令（已去掉 cd / 已按 && ; 切开）是不是受控的只读调用。
+ * 返回 true 当且仅当：程序在白名单里，且每个参数都不像「执行代码 / 写文件」。
+ */
+function safeArgv(part) {
+  const tokens = part.trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return false;
+  const prog = tokens[0].toLowerCase();
+  // node/python --version：只允许这一个形态（后面再多一个参数都不行）
+  if (/^(?:node|python|python3)$/i.test(tokens[0])) return VERSION_ONLY.test(part.trim());
+  if (!DURABLE_PROGRAMS.test(prog)) return false;
+  const args = tokens.slice(1);
+  // ffmpeg：只允许 `-i <输入>` 探测（无输出位置参数）；其它 ffmpeg 形态一律走 isFfmpegProbe 拒绝
+  if (prog === 'ffmpeg') return isFfmpegProbe(part.trim());
+  for (const a of args) {
+    if (BAD_ARG.test(a)) return false;
+    // 参数里不允许出现第二个程序名（`ls && calc` 已被分段拦住，这里兜「-exec calc」这类）
+    if (/^-/.test(a)) continue;            // 普通开关（-v / -show_entries / -of / -la …）
+    if (/^[`$]/.test(a)) return false;     // 参数内命令替换
+  }
+  return true;
+}
 /**
  * `ffmpeg -i <输入>` 只在**没有输出文件**时才是探测（有输出就是转码 = 写文件）。
  * 判法：去掉 -i 及其值、以及所有以 - 开头的开关后，不应再剩任何位置参数。
@@ -43,12 +77,21 @@ function isFfmpegProbe(part) {
 export function isDurableSafeCommand(command) {
   const s = String(command || '').trim();
   if (!s) return false;
-  if (DURABLE_SHELL_META.test(s)) return false;      // 命令替换 / 变量展开 / 换行：一律不放
-  if (DURABLE_UNSAFE_TOKENS.test(s)) return false;  // 删改 / 网络 / 包管理器
-  if (WRITE_FLAG.test(s)) return false;             // 写文件开关
-  // 允许 `a && b` / `a; b` 串联，但每一段都得是安全命令
-  return s.split(/&&|\|\||;/).map((part) => part.trim()).filter(Boolean)
-    .every((part) => isFfmpegProbe(part) || DURABLE_SAFE_COMMAND.test(part));
+  if (DURABLE_SHELL_META.test(s)) return false;      // 命令替换 / 变量展开 / 换行 / 单个 &：一律不放
+  if (DURABLE_UNSAFE_TOKENS.test(s)) return false;   // 写重定向
+  if (DURABLE_UNSAFE_WORDS.test(s)) return false;    // 删改 / 网络 / 包管理器 / xargs
+  if (WRITE_FLAG.test(s)) return false;              // 写文件开关 / sed -i
+  // 管道只允许一层，右侧必须是统计/取行类。
+  // 注意 `||` 是逻辑或、不是管道：先按单竖线切，但排除 `||`。
+  const pipes = s.split(/(?<!\|)\|(?!\|)/);
+  if (pipes.length > 2) return false;
+  if (pipes.length === 2 && !safeArgv(pipes[1].trim())) return false;
+  if (pipes.length === 2 && !DURABLE_PROGRAMS.test(pipes[1].trim().split(/\s+/)[0] || '')) return false;
+  // 允许 `a && b` / `a; b` 串联，但每一段都得是安全命令。
+  // `cd <dir>` 单独放行：AI 高频写法是 `cd D:/proj && ffprobe out/x.mp4`，
+  // 只改当前 shell 的工作目录、不写任何文件（且后面那几段仍要各自过白名单）。
+  return pipes[0].split(/&&|\|\||;/).map((part) => part.trim()).filter(Boolean)
+    .every((part) => /^cd\s+\S+$/i.test(part) || safeArgv(part));
 }
 const DURABLE_CONCURRENCY = 2;
 const READ_ONLY_TOOLS = new Set([
@@ -746,7 +789,8 @@ export function registerAgentIpc({
         // 验收成片，就卡在这条审批上，最后只能写「我做不到」）。
         // 只读命令本身已在 isDurableSafeCommand 白名单里、且不能写任何文件，直接放行；
         // 其余（写文件 / 跑写命令 / 其它工具）仍旧招人审，没人点就拒绝。
-        if (input?.tool === 'run_command' && isDurableSafeCommand(String(input?.summary || ''))) return Promise.resolve('allowed-once');
+        // 用完整 command 判定，不能用 summary：summary 只截 300 字，长命令能「前段像只读、后面挂写命令」。
+        if (input?.tool === 'run_command' && isDurableSafeCommand(String(input?.command || input?.summary || ''))) return Promise.resolve('allowed-once');
         return permissions.requestApproval({ ...input, forcePrompt: true, signal: chatAbort.signal });
       }
     } : permissions;

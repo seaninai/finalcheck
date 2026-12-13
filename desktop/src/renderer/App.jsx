@@ -315,7 +315,7 @@ export default function App() {
   const railRef = useRef(rail);
   railRef.current = rail;
   // 0.37.6：present_artifact 自动打开右栏的「本回合已打开过」记忆（同回合不反复抢）
-  const artifactAutoRef = useRef({ sid: null, path: '' });
+  const artifactAutoRef = useRef({ runKey: '', path: '' });
   // 0.32.4 P0：右栏跟着会话走——切走先存档、再换成目标会话的右栏（没存过就是空）。
   // 用户两次强调过这条：以前只清子代理 tab，A 会话的网页/图片会留在 B 会话的右栏上。
   useLayoutEffect(() => {
@@ -1091,14 +1091,18 @@ export default function App() {
       // 规则：后台会话不抢当前右栏；同一回合已自动打开过一个产物后，只在用户当前没在看别的产物时才再切。
       if (ev.kind === 'artifact-present') {
         if (!sid || activeIdRef.current !== sid || !ev.path) return;
-        if (artifactAutoRef.current.sid !== sid) artifactAutoRef.current = { sid, path: '' };
+        // 按「回合」重置：同一会话的第二次定时唤醒也该自动打开，不能因为上一回合开过一次就再也不开。
+        // runId 由主进程每回合生成；没有 runId 的老数据退化按会话记。
+        const runKey = `${sid}:${p.runId || ''}`;
+        if (artifactAutoRef.current.runKey !== runKey) artifactAutoRef.current = { runKey, path: '' };
         if (artifactAutoRef.current.path) {
           const tab = activeRailTab(railRef.current);
           if (tab && tab.kind !== 'launcher') return; // 用户正看着东西：不顶掉
         }
-        artifactAutoRef.current = { sid, path: String(ev.path) };
         setRailCollapsed(false);
-        openArtifactRef.current?.(ev.path);
+        // 先真的开出去再记账：artifactRead 没接好时不要把它标成「已自动开过」
+        if (openArtifactRef.current?.(ev.path) === false) return;
+        artifactAutoRef.current = { runKey, path: String(ev.path) };
         return;
       }
       // 0.32.0：AI 打开了网页 → 右栏自动跳出并切到浏览器 tab（用户明确要求"自动跳到右栏"）。
@@ -1386,10 +1390,11 @@ export default function App() {
   };
 
   const openArtifact = (path) => {
-    if (!y?.artifactRead || !path) return;
+    if (!y?.artifactRead || !path) return false;
     setRail((cur) => openRailTab(cur, {
       kind: 'artifact', artifactPath: path, title: baseName(path), payload: { path }
     }).rail);
+    return true;
   };
 
   const updateBrowserTitle = useCallback((pageTitle, sessionId) => {

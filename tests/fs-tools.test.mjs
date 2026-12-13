@@ -52,6 +52,21 @@ test('fs: edit_file 拒绝 0 次/多次匹配，且不改文件', async (t) => {
   assert.equal(await readFile(file, 'utf8'), before);
 });
 
+test('fs: edit_file replace_all 一次改多处（批量改名不再需要 sed）', async (t) => {
+  // 真机会话：AI 要把 window.__MOCKS. 全部改成 MOCKS.，edit_file 只认唯一匹配、又没有批量工具，
+  // 它只能去跑 `sed -i`，被 shell 改道拦死 → 卡住。replace_all 补上这个能力。
+  const dir = await tmp();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'a.js');
+  await writeFile(file, 'const a = window.__MOCKS.x;\nconst b = window.__MOCKS.y;\n');
+  const r = await editFileTool({ path: file, old_string: 'window.__MOCKS.', new_string: 'MOCKS.', replace_all: true });
+  assert.equal(r.error, undefined, r.error);
+  assert.equal(await readFile(file, 'utf8'), 'const a = MOCKS.x;\nconst b = MOCKS.y;\n');
+  // 默认仍要求唯一：同样的调用不带 replace_all 必须报错，不能悄悄改多处
+  const again = await editFileTool({ path: file, old_string: 'MOCKS.', new_string: 'X.' });
+  assert.match(again.error, /出现 2 次/);
+});
+
 test('fs: write_file 新建/覆盖都返回 diff，父目录不存在则拒绝', async (t) => {
   const dir = await tmp();
   t.after(() => rm(dir, { recursive: true, force: true }));

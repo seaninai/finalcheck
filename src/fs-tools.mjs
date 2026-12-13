@@ -102,7 +102,7 @@ export async function readFileTool({ path: p, offset = 0, limit = 20000 } = {}) 
   }
 }
 
-export async function editFileTool({ path: p, old_string, new_string } = {}) {
+export async function editFileTool({ path: p, old_string, new_string, replace_all = false } = {}) {
   if (!p || typeof p !== 'string') return { error: 'path 必填' };
   if (typeof old_string !== 'string' || old_string === '') return { error: 'old_string 必填且不能为空' };
   if (typeof new_string !== 'string') return { error: 'new_string 必填（可以是空字符串）' };
@@ -123,9 +123,16 @@ export async function editFileTool({ path: p, old_string, new_string } = {}) {
   }
   const count = countOccurrences(before, old_string);
   if (count === 0) return { error: '未找到 old_string：必须与文件内容完全一致（含缩进/换行）', path: abs };
-  if (count > 1) return { error: `old_string 在文件中出现 ${count} 次，必须唯一；请带上更多上下文再改`, path: abs };
+  // 0.37.7：replace_all=true 时允许一次改多处（真实需求：AI 要把 window.__MOCKS. 全部改成 MOCKS.，
+  // 以前 edit_file 只认唯一匹配、又没有别的批量工具，它只能去跑 `sed -i`，结果被 shell 改道拦死）。
+  // 默认仍是「必须唯一」——误改多处的风险比省一次调用更重要。
+  if (count > 1 && replace_all !== true) {
+    return { error: `old_string 在文件中出现 ${count} 次，必须唯一；确认要全部替换时传 replace_all:true`, path: abs, count };
+  }
   const idx = before.indexOf(old_string);
-  const after = before.slice(0, idx) + new_string + before.slice(idx + old_string.length);
+  const after = replace_all === true
+    ? before.split(old_string).join(new_string)
+    : before.slice(0, idx) + new_string + before.slice(idx + old_string.length);
   // 修复回路（③）：写盘前自动快照——失败可用 repair_rollback 回滚到本次改动前
   let snapshotId = null;
   try {
