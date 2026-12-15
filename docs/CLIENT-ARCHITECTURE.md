@@ -11,20 +11,25 @@
 **引擎是一个可嵌入的库，桌面端只是它的一个宿主。**
 
 ```
-┌──────────────────── renderer（React 19）────────────────────┐
+┌──────────────────── renderer（React 18）────────────────────┐
 │ 聊天 / 工具时间线 / 右栏（产物·浏览器·子代理）/ 设置 / 斜杠菜单 │
 └──────────────────────────▲──────────────────────────────────┘
                            │ preload（contextBridge，最小面）
 ┌──────────────────────────┴──── desktop main（Electron 33）───┐
 │ IPC handlers / backend / 浏览器宿主 / 托盘 / 更新 / 打包缝     │
 └──────────────────────────▲──────────────────────────────────┘
-                           │ engineUrl：运行时从仓库根加载
-┌──────────────────────────┴──── engine（仓库根 src/）─────────┐
-│ 验收规则 / Agent 回合 / 工具 / 文件系统 / 沙箱 / 压缩          │
+                           │ engineUrl：运行时从仓库根（安装包里是 resources 下的源码副本）加载
+┌──────────────────────────┴───────────────────────────────────┐
+│ Agent 运行时（desktop/src/main/*.mjs）：回合循环 agent-service、│
+│ 工具 agent-tools、权限、压缩 compact/context、浏览器、子代理     │
+├───────────────────────────────────────────────────────────────┤
+│ 验收引擎（仓库根 src/）：audit / checks / dynamic / playbooks    │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-同一个引擎还被另外三个宿主复用：**无头测试台**（`scripts/sim/client.mjs`）、**手机远控插件**（外挂仓库）、**终端 CLI**。这条边界是客户端最重要的设计决定，后面很多坑也都来自「越过这条边界」。
+> 注意：Agent 回合循环和工具**不在**仓库根 `src/`，而在 `desktop/src/main/`；它们同样经 `engineUrl` 在运行时加载，所以「不在 bundle 里」对它们同样成立。
+
+同一套后端还被另外几个宿主复用：**无头测试台**（`scripts/sim/client.mjs`）、**命令行 agent**（`bin/fc-agent.mjs`，对齐 `claude -p`，走同一个 `backend.mjs`）、**MCP 服务**（`bin/finalcheck-mcp.js`）、**验收 CLI**（`bin/finalcheck.js`）。手机远控在本仓库里（`desktop/src/main/mobile/`），是桌面端的一个出口，不是另一个宿主。这条边界是客户端最重要的设计决定，后面很多坑也都来自「越过这条边界」。
 
 ---
 
@@ -36,14 +41,15 @@
 
 ```js
 const engineUrl = (rel) => pathToFileURL(path.join(REPO_ROOT, rel)).href;
-const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
+const { runAgentTurn } = await import(engineUrl('desktop/src/main/agent-service.mjs'));
+const { runAudit } = await import(engineUrl('src/audit.mjs'));
 ```
 
 **不是**静态 `import`。
 
 原因有三条，按重要性排序：
 
-1. **同一份代码要被四个宿主用**。桌面端、sim 测试台、手机插件、CLI 不应该各自维护一份 Agent 循环。
+1. **同一份代码要被多个宿主用**。桌面端、sim 测试台、命令行 agent、MCP 服务不应该各自维护一份 Agent 循环。
 2. **electron-vite 会摇树**。静态 import 的模块如果只被运行时逻辑使用，构建器会把「看起来没用」的副作用删掉。真机上踩过两次：CU 的金色遮罩在 0.29.2–0.29.5 的安装包里从未显示；截图通道的 `setSnapshotRenderer` 在 0.38.0 安装包里被摇成空函数（详见 §3.1）。
 3. **开发时改引擎不用重建主进程**。`engineUrl` 直接指向源码文件，桌面端重启即生效；渲染层仍然需要 `electron-vite build`。
 
@@ -54,6 +60,7 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 - 主进程不要静态 import 引擎模块；用 `engineUrl`。
 - 如果某个模块必须跨实例共享状态，把状态挂到 `globalThis` 的 `Symbol.for(...)` 上（`capture.mjs` 已这么做），不要指望模块级变量。
 - 构建后必须验证「函数体还在」：`grep` 打包产物里的关键函数，而不是只看它被 import 了。
+- **跑 A/B 基线要用旧 tag 的独立 worktree**：开发机上正在跑的桌面端也是经 `engineUrl` 读活的源码，你一边改 `desktop/src/main` 一边跑「旧版」基准，旧版其实已经吃到了新代码（0.36.x 踩过，整轮基线作废重跑）。worktree 里用目录联接借 `node_modules`，删 worktree 前先 `rmdir` 掉联接（见 §3.5）。
 
 ### 1.2 为什么有 `createBackend`
 
@@ -180,7 +187,7 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 
 ### 2.7 浏览器：BU / 真 Edge / CU，三条腿
 
-- **BU（内嵌浏览器）**：隐藏的 offscreen 窗口 + 独立 cookie 罐，可登录、可后台并行（不碰鼠标）。AI 的 `browser_*` 工具走这条。
+- **BU（内嵌浏览器）**：0.32 起是挂在主窗口上的 `WebContentsView`（`browser-view-host.mjs`），显示在右栏里，按会话独立 cookie 罐，可登录、可后台并行（不碰鼠标）。AI 的 `browser_*` 工具走这条。0.31 以前是 `offscreen:true` + `show:false` 的隐藏窗口——页面加载了但从不上屏，用户只看到「No content under offscreen mode」白框，AI 还让他扫一个看不见的二维码；这是换成 `WebContentsView` 的直接原因。
 - **真 Edge**：需要用户真实浏览器环境（插件、企业登录）时用；会启动可见窗口。
 - **CU（桌面操作）**：需要点原生应用（微信、资源管理器）时用。Windows 全局输入，不能和用户同时操作鼠标。
 
@@ -261,7 +268,7 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 | 改 5 个文件要 5 个往返 | `edit_file` 一次只能改一处 | `edits[]` 批量、`replace_all`、跨文件并行 | 多文件基准 12→3 |
 | 脚本绕开编辑工具 | `node -e` 读→改→写回 | 检测并改道到 `edit_file` | 脚本改文件探针 |
 | 视频任务「疯狂看图」 | 逐帧抽图 + 隐藏窗口 20s/帧 + 无去重 | ffmpeg 直出（0.5s/帧）+ 同像素去重 + 每回合上限 | 真网关 A/B 132s→92s；探针 9/9 |
-| 并行 tool_calls 粘成一条 | 流式拼接 | JSON 修复 + 位置提示 | `ARGS_INVALID_JSON` 回归 |
+| 并行 tool_calls 粘成一条（`run_commandrun_command` + 两段 JSON 首尾相接） | 有网关把多个并行调用的 `index` 都写成 0，旧实现只按 index 累加 | `mergeStreamingToolCall`：id 为权威键；同 index 上出现新 id 或已有 name 又来 name 就拆成新调用 | 用户 12 个项目回放：只出现在修复前的 4 天（38 次），之后 0 次 |
 
 ### 3.4 UI/右栏
 
@@ -282,7 +289,27 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 | 改前端后一半生效一半不生效 | 主进程读 src、渲染层读 out | 改 renderer 必须 `electron-vite build` | 自检脚本按内容特征取 DOM |
 | Edit 工具在 CRLF 文件里拼行 | `old_string` 跨行 + CRLF | 不以前导换行开头；替换后看 `git diff` 与行数 | 代码审查纪律 |
 | 只拷 `.db` 读到旧会话 | WAL | 同时拷 `-wal`/`-shm` | 取证配方 |
+| `node -e` 里写的正则 `\b` 变成退格符 | bash 引号 + JS 字符串双重转义 | 改动脚本写成文件再运行，不在 `node -e` 里拼正则 / 反引号 | 改完 `git diff` 看实际字节 |
 | 提交被密钥扫描拦 | 测试夹具是故意写坏的漏洞样本 | 用户终端提交 / 经 codex 通道；不绕过扫描 | 发布清单 |
+
+### 3.6 Agent 行为（回合在哪停、往哪走）
+
+这类问题单测很难发现：代码没「错」，是模型在某个分叉上走偏了。每条都用真实会话回放或真模型 A/B 证明过。
+
+| 现象 | 根因 | 修法 | 证据 |
+|---|---|---|---|
+| 做到一半回一句「推送完成。现在去试装依赖：」就停了，要用户说「继续」 | ReAct 循环的唯一出口是「这次回复没有 tool_calls」；模型只是在播报下一步，循环却当它是最终答案 | `isExecutionProgressReply`：动手任务 + 回复只说下一步（冒号收尾 / 「现在…」/ 最后一句是计划句）且不含完成词、不是在问用户 → 注入一条系统提示继续，单回合最多 3 次 | 用户 12 个项目 464 个回合回放：用户手动说「继续」的 7 处，旧规则接住 2 → 5，0 误判（剩 2 处一处是真完成、一处是在问用户） |
+| 「验收一下这个功能，有问题直接修」被路由去问 L1/L2/L3 档位、跑安全审计 | 意图判断把「验收」一律当安全审计 | 功能验收词命中且不含安全范围词 → 走开发轨（对照需求实测 + 补边界用例 + 修） | 真模型 10 次：绕去审计 5/10 → 0/10 |
+| 改了网页交付前只截一张图，没点按钮，交互 bug 漏掉 | 提示词只要求「看一眼」；截图看不出点了没反应 | 开发轨规则：改了前端交互就用内置浏览器像用户一样点一遍、看控制台；自测本地页面直接 `mode:"oneshot"`，不先问用户 | 4 个埋 bug 页面 + 对照页，各 16 次：自己点过 9/16 → 16/16，对照页 4/4 未被改坏 |
+| `browser_evaluate` 报「An object could not be cloned」，同一会话重试 20 多次 | 模型按 Playwright 习惯传 `() => {...}`，旧实现把函数本身当返回值；DOM 节点 / NodeList 也不可克隆 | 值是函数就调用；结果在页面里先序列化成 JSON 文本（DOM → 标签摘要、循环 → `[circular]`） | 真 Edge 0/6 → 6/6；Electron 里复现原报错 → 3/3 |
+| 任务在跑时编辑一条旧消息（尤其带图），改后的内容被接到最后当新消息 | 「忙」分支直接排队，没走回退 | 编辑 + 回合在跑 → 先停、等回合真正落定，再按编辑走回退重发；没停下来就把内容留在输入框并提示 | 真 Electron 探针 0/3 → 5/5 |
+| 长任务跑着跑着电脑睡眠，回合断在半路 | 没有阻止系统睡眠 | 有回合在跑时引用计数持有 `powerSaveBlocker('prevent-app-suspension')`（只防睡眠，不防关屏/锁屏） | 探针 0/3 → 5/5 |
+
+**心得**：
+
+- 「模型为什么停了」先分清是**机制**还是**模型**：机制上只有「没 tool_calls」这一个出口；模型只是恰好写了一句播报。所以修在机制侧（识别播报并续跑），而不是去「劝」模型别停。
+- 这种启发式规则必须拿**用户真实会话**校准：先把用户项目的 `finalcheck.db` 只读拷出来（连同 `-wal`/`-shm`），回放每个回合的最终回复 + 下一条用户消息，统计「用户手动说继续」的命中和「本该停却续跑」的误判。只看自己编的样例，误判率是看不出来的。
+- 同样的回放也能挖 bug：把所有工具调用的报错按「工具名 + 归一化后的错误」聚类，排在前面的往往是一个真实缺陷（`browser_evaluate` 那条就是这么找到的），也能顺手确认某个老问题已经不再出现。
 
 ---
 
@@ -294,6 +321,9 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 2. **sim 测试台**（`scripts/sim/client.mjs`）：假 ipcMain + 假窗口，走真实 backend/IPC；可配假网关或真网关。
 3. **真机探针**（`scripts/probe-*.mjs`）：真 Electron、真鼠标/键盘、真文件、真剪贴板、真 WebContentsView；用 CDP 驱动，必要时用桌面位图（原生层 CDP 拍不到）。
 4. **真网关 A/B**：同一提示词、同一项目，改前/改后各跑，比往返/工具数/墙钟/通过率。没有对比数据就不算优化。
+   - 判卷要和被测模型隔离：例如 `scripts/bench-verify.mjs --suite=frontend` 在页面里埋 bug，交付后用 Playwright 驱动真 Edge 点击做**隐藏验收**，模型看不到判卷脚本；同时放一个「对照页」确认新规则没把正常页面改坏。
+   - 判断「回合结束」要连续多次空闲才算：渲染层的忙碌占位会闪一下，单次空闲就判结束会把一次正常任务记成漏检（实测踩过，改成连续 3 次空闲）。
+   - 样本量：单轮每边 8 次太少，至少两轮；结论里如实写打平的指标，不要只挑赢的。
 5. **安装形态冒烟**：打包后的 exe 在仓库外启动；探针传 `--exe` 再跑一遍。
 
 ### 4.2 「测试全绿但真人一用就崩」的六类成因
@@ -361,7 +391,12 @@ const { runAgentTurn } = await import(engineUrl('src/agent.mjs'));
 
 | 位置 | 职责 |
 |---|---|
-| `src/agent.mjs` / `src/tools/` | 引擎：回合循环、工具、策略 |
+| `desktop/src/main/agent-service.mjs` | Agent 回合循环（ReAct）、流式解析、进度话兜底、提示词 |
+| `desktop/src/main/agent-tools.mjs` | 工具实现、并行分组、审批 |
+| `desktop/src/main/desktop-intent.mjs` | 回合意图判断（动手 / 验收 / 安全审计 / 只问）与「只报下一步」检测 |
+| `desktop/src/main/compact.mjs` / `context.mjs` | 一次性压缩、重读现场、上下文视图 |
+| `desktop/src/main/mobile/` | 手机远控：隧道、配对、精简会话 |
+| `src/audit.mjs` / `src/checks/` | 验收引擎：静态检查、规则、报告 |
 | `desktop/src/main/backend.mjs` | 不依赖 Electron 的 IPC 接线 |
 | `desktop/src/main/index.mjs` | Electron 入口：窗口、托盘、协议、生命周期 |
 | `desktop/src/main/ipc/` | 会话 / agent / 工作区 / 移动端 IPC |
