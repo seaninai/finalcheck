@@ -184,7 +184,7 @@ src/          体检引擎（各检查项、探测/压测、MCP 接口）
 desktop/      Electron 桌面端（main / preload / renderer）
 playbooks/    体检 playbook
 integrations/ 编码 agent 的 skill + hook 接线
-docs/         ACCEPTANCE.md（分级验收的唯一事实源）、RELIABILITY.md（已实现范围与边界）
+docs/         ACCEPTANCE.md（分级验收的唯一事实源）、RELIABILITY.md（已实现范围与边界）、CLIENT-ARCHITECTURE.md（客户端架构决策与踩坑）
 tests/        node:test 测试（当前 2668 项全绿）
 ```
 

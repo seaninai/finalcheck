@@ -201,7 +201,7 @@ src/          audit engine (checks, probe/stress, MCP surface)
 desktop/      Electron app (main / preload / renderer)
 playbooks/    audit playbooks
 integrations/ skill + hook wiring for coding agents
-docs/         ACCEPTANCE.md — tier SSOT; RELIABILITY.md — implemented scope and evidence limits
+docs/         ACCEPTANCE.md — tier SSOT; RELIABILITY.md — scope/evidence; CLIENT-ARCHITECTURE.md — client design decisions and lessons
 tests/        node:test suites (2668 passing)
 ```
 
