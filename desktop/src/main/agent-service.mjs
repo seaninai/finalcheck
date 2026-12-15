@@ -282,8 +282,9 @@ export const TOOLS_SCHEMA = [
       }
     }
   },
-  {type: 'function',function: {name: 'view_image',description: '看图：把本地图片（png/jpg/gif/webp/bmp）直接给你看。用于检查自己生成的图、用户/项目里的截图与设计稿。大图会自动缩到 1600px 宽。最多一次 4 张（paths）。',parameters: {type: 'object',properties: {path: {type: 'string',description: '图片绝对路径'},paths: {type: 'array',items: {type: 'string'},description: '可选：一次看多张（≤4）'}}}}},
-  {type: 'function',function: {name: 'capture_screenshot',description: '把网页或本地 HTML、SVG、PDF、Office 文档、视频渲染成图。用 page 指定文档页，用 time 指定视频时间点。验收时检查实际渲染结果。同一产物的自检最多 3 轮，优先修复溢出、白屏、重叠和错位等问题，像素级微调不要反复截图复查。',parameters: {type: 'object',properties: {target: {type: 'string',description: '本地文件绝对路径或 http(s) 网址'},page: {type: 'number',description: 'pdf / pptx / docx 的页码（从 1 开始）'},time: {type: 'number',description: '视频的时间点（秒）'},width: {type: 'number',description: '视口/输出宽度，默认 1280（PPT 16:9 建议 1600）'},height: {type: 'number',description: '网页视口高度，默认 800'},full_page: {type: 'boolean',description: '网页截整页（长页面）'},wait_ms: {type: 'number',description: '网页加载后再等多少毫秒再截（动画/字体），默认 800-1200'}},required: ['target']}}},
+  {type: 'function',function: {name: 'view_image',description: '看图：把本地图片（png/jpg/gif/webp/bmp）直接给你看。用于检查自己生成的图、用户/项目里的截图与设计稿。大图会自动缩到 1600px 宽。最多一次 4 张（paths）；同一张图（像素一致）本轮只会附上一次，重复看不给新信息——确实要重看未变化的图才传 force:true。视频不要逐帧看，先用 capture_screenshot 的 times 生成联系图。',parameters: {type: 'object',properties: {path: {type: 'string',description: '图片绝对路径'},paths: {type: 'array',items: {type: 'string'},description: '可选：一次看多张（≤4）'},force: {type: 'boolean',description: '可选：绕过去重，重新附上一张本轮已看过、且像素完全相同的图（一般不需要）'}}}}},
+
+  {type: 'function',function: {name: 'capture_screenshot',description: '把网页或本地 HTML、SVG、PDF、Office 文档、视频渲染成图。用 page 指定文档页。视频：整体看节奏/构图时可一次传 times（如 [0.5,1.5,2.5]，最多 9 个），会拼成一张带时间标签的联系图；需要读每帧文字或细节时用 time 看单帧（或一次 view_image 最多 4 张）。验收时检查实际渲染结果。同一产物的自检最多 3 轮，优先修复溢出、白屏、重叠和错位等问题，像素级微调不要反复截图复查。',parameters: {type: 'object',properties: {target: {type: 'string',description: '本地文件绝对路径或 http(s) 网址'},page: {type: 'number',description: 'pdf / pptx / docx 的页码（从 1 开始）'},time: {type: 'number',description: '视频单帧（读文字/细节时用）'},times: {type: 'array',items: {type: 'number'},description: '视频联系图：2–9 个时间点（秒），拼成一张带时间标签的图（整体看节奏/构图）'},cols: {type: 'number',description: '联系图列数（默认 2-3 列）'},width: {type: 'number',description: '视口/输出宽度，默认 1280（PPT 16:9 建议 1600）'},height: {type: 'number',description: '网页视口高度，默认 800'},full_page: {type: 'boolean',description: '网页截整页（长页面）'},wait_ms: {type: 'number',description: '网页加载后再等多少毫秒再截（动画/字体），默认 800-1200'}},required: ['target']}}},
   {type: 'function',function: {name: 'remember_project',description: '用户明确要求记住长期约定时写入项目 AGENTS.md。每条 ≤220 字。用 replace 精确更新已有条目。返回 visible 和 truncated，说明能否在自动注入内容里看到。',parameters: {type: 'object',properties: {fact: {type: 'string',description: '一个长期成立的事实，一句话（≤220 字），带可核对的目录/命令/配置名'},kind: {type: 'string',enum: ['overview','commands','layout','rules','acceptance'],description: '写进哪一节（默认 rules）'},replace: {type: 'string',description: '可选：要更新的旧条目里的一段原文（从 AGENTS.md 复制）；传了就替换那一条而不是追加'},dir: {type: 'string',description: '要记住的项目根绝对路径（可选）。跨目录场景必传：用户让你改 A 项目、但当前会话绑的是 B，就传 A 的路径，记忆写进 A 的 AGENTS.md'}},required: ['fact']}}},
   { type: 'function', function: { name: 'run_command', description: '在本机用 Git Bash 运行构建、测试和其他命令。直接读文本或搜源码分别用 read_file、grep_code。返回退出码和输出，转后台时返回任务 ID 或 PID，需等任务结束后再汇报结果。命令和工作目录受权限约束。', parameters: { type: 'object', properties: { command: { type: 'string', description: '要执行的命令（Git Bash 语法）' }, cwd: { type: 'string', description: '工作目录（可选）。' + PATH_JSON_HINT }, timeout_ms: { type: 'number', description: '执行超时（毫秒）。省略时不设置总时限。' }, background: { type: 'boolean', description: 'true=立刻在后台启动并返回 PID（起常驻服务用），不等待输出' }, parallel: { type: 'boolean', description: 'true 时与同批标记 parallel 的独立命令并行。' }, label: { type: 'string', maxLength: 80, description: '每条命令都传 label（一句操作目的）。时间线、后台任务面板、完成通知都显示它。' }, idle_ms: { type: 'number', description: '无输出多久后转后台（毫秒），默认 120000。0 关闭。' }, yield_ms: { type: 'number', description: '主会话多久后让命令转后台（毫秒），默认 30000。0 原地等待。' } }, required: ['command', 'label'] } } }
 ];
@@ -417,7 +418,7 @@ const SYSTEM_BASE = [
   '- 写 depends_on 前先问「它真的需要上一个节点的结果吗」——不需要就写 depends_on: []，多路同时跑；只有确实要消费上游产出才写依赖。例：nodes: [{id:"s1",prompt:"查 A 的证据",depends_on:[]},{id:"s2",prompt:"查 B 的证据",depends_on:[]},{id:"s3",prompt:"汇总 s1 与 s2 的结论",depends_on:["s1","s2"]}]。数量要等上游结果才知道时（逐个处理清单、循环、条件分支、纯计算汇总），用 type=fanout / loop / if / aggregate 节点。',
   '',
   '# 视觉产物',
-  '- 做 PPT / 网页 / 视频 / 海报 / 图表这类视觉产物时，生成后用 capture_screenshot 逐页（或关键帧）看实际效果，文字溢出、重叠、错位就改，改完再截一次确认；不要只看代码就说「应该没问题」。用户或项目里的图片用 view_image 直接看。',
+  '- 做 PPT / 网页 / 视频 / 海报 / 图表这类视觉产物时，生成后用 capture_screenshot 逐页（或关键帧）看实际效果，文字溢出、重叠、错位就改，改完再截一次确认；不要只看代码就说「应该没问题」。用户或项目里的图片用 view_image 直接看。做视频检查时，整体看节奏/构图可以一次传 `times:[0.5,1.5,2.5]`（最多 9 个）拼一张带时间标签的联系图；需要读每帧文字或细节时直接看单帧（或一次 view_image 最多 4 张）。不要反复看同一帧：同一张图最多看两次（判断一次、改完复看一次），像素没变化就不要再调 view_image。',
   '- 自检有止损线：先把产物做完再集中看一轮；同一产物最多 3 轮，只修严重问题（内容截断、元素重叠、白屏、错位），之后交付并列出已知未修的细节。视觉迭代成批看（一次 view_image 最多 4 张）。',
   '',
   '# 动手与边界',
@@ -492,7 +493,7 @@ const SYSTEM_DEV_BASE = [
   '- 用与用户提问相同的语言作答（用户写中文就用中文，写英文就用英文）。用 markdown，但不要为了排版把短答案拆成小标题和表格。',
   '',
   '# 视觉产物',
-  '- 你自己做出来的视觉产物（网页 / PPT / 视频 / 海报 / 图表）交付前用 capture_screenshot 看一遍：文字溢出、重叠、错位、白屏就改，改完再截一次确认；不要只看代码就说「应该没问题」。视觉迭代成批看（一次 view_image 最多 4 张），问题列全一次改完。',
+  '- 你自己做出来的视觉产物（网页 / PPT / 视频 / 海报 / 图表）交付前用 capture_screenshot 看一遍：文字溢出、重叠、错位、白屏就改，改完再截一次确认；不要只看代码就说「应该没问题」。视觉迭代成批看（一次 view_image 最多 4 张），问题列全一次改完。视频整体看节奏用 times，读每帧文字/细节用单帧；同一帧最多看两次，像素没变就不要重看。',
   '- 自检有止损线：同一产物最多 3 轮，只修严重问题（内容截断、元素重叠、白屏、错位），像素级微调改一次就过。',
   '- 改了网页 / 前端（按钮、弹窗、表单、标签页、菜单、路由等交互），交付前用内置浏览器像用户一样把改动涉及的流程走一遍：browser_navigate 打开本地页面或 dev server（自测传 mode:"oneshot"，不用问用户选模式）→ browser_click / browser_type 点按钮、填表单、开关弹窗、切标签 → 看结果对不对、browser_console 有没有报错；同一页面上和改动相邻的已有交互也顺手点一下。点出问题就修，修完再走一遍。只截图或只读代码不算验证过交互。',
   '- 当前模型看不了图时（截图后系统提示没有开启视觉能力），视觉自检只做一次：页面能打开、控制台无报错、关键区块都在，然后 present_artifact 交给用户看——不要写像素分析、颜色对比度计算、多宽度几何检测脚本来代替眼睛。',
@@ -1701,30 +1702,68 @@ export async function runToolCall(tc, tools, onEvent, signal = null, onToolLifec
 
 const MAX_LIVE_IMAGE_MESSAGES = 4; // 带图消息最多同时 4 条；超了一次收回到 IMAGE_TRIM_TO 条（成批改，保护前缀缓存）
 const IMAGE_TRIM_TO = 2;
+// 0.38.1：一条消息里最多附 8 张图（4 张图 × 2 个 view_image 就够）。真机上出现过一次工具批返回
+// 几十张图、整条消息变成十几万 token 的情况；超出部分只列文件名，下一批再看。
+const MAX_IMAGES_PER_MESSAGE = 8;
+const SEEN_IMAGES = Symbol('fc.seenImages'); // hash → 次数：本轮已经附给模型看过的图
 /**
  * 把一批工具返回的图片变成一条给模型看的消息（OpenAI 多模态 content parts）。
  * 模型未开视觉（config.vision === false）→ 只给文字说明，不发图（网关会直接拒绝整个请求）。
  * 老的图片消息只保留最近 MAX_LIVE_IMAGE_MESSAGES 条，更早的换成文字占位，避免每轮重复计费、撑爆上下文。
+ *
+ * 0.38.1 去重：按内容 hash 记住「本轮已经附过哪些图」。同一张图（重抽帧、重新下载的同一帧）
+ * 再被 view_image 时不再附上，只回一句「像素完全一致，没有新信息」——真机 fcloud 视频任务里
+ * 同一张 stills/t24_40.png 一回合被看了 17 次，每次都要重新上传和计费。view_image 传 force:true 可绕过。
  */
 export function appendToolImages(convo, toolResults, { vision } = {}) {
   const imgs = toolResults.flatMap((r) => (r.images || []).map((im) => ({ ...im, tool: r.trace?.tool })));
   if (!imgs.length) return false;
-  const label = imgs.map((im, i) => `${i + 1}. ${im.label || im.tool}`).join('；');
   if (vision === false) {
+    const label = imgs.map((im, i) => `${i + 1}. ${im.label || im.tool}`).join('；');
     convo.push({ role: 'user', content: `[系统] 工具返回了 ${imgs.length} 张图片（${label}），但当前模型没有开启视觉能力，无法查看。视觉自检到此为止：页面能打开、控制台无报错、关键区块都在就交付，不要写像素 / 几何 / 多宽度检测脚本代替眼睛；在回答里说明「图片未经肉眼核对」；用户可在「设置 → 模型」给支持看图的模型勾选 vision。` });
+    return true;
+  }
+  const seen = convo[SEEN_IMAGES] || (convo[SEEN_IMAGES] = new Map());
+  const batchKeys = new Set();
+  const fresh = [];
+  const repeated = [];
+  for (const im of imgs) {
+    const key = String(im?.hash || '');
+    if (key && !im.force && (seen.has(key) || batchKeys.has(key))) { repeated.push(im); continue; }
+    fresh.push(im);
+    if (key) batchKeys.add(key);
+  }
+  const attach = fresh.slice(0, MAX_IMAGES_PER_MESSAGE);
+  const overflow = fresh.slice(MAX_IMAGES_PER_MESSAGE);
+  for (const im of attach) {
+    const key = String(im?.hash || '');
+    if (key) seen.set(key, (seen.get(key) || 0) + 1);
+  }
+  const notes = [];
+  if (repeated.length) {
+    const names = repeated.slice(0, 6).map((im) => im.label || '图片').join('、');
+    notes.push(`其中 ${repeated.length} 张与本轮已经看过的像素完全相同（文件没有变化，重复看不会得到新信息），不再重复附上：${names}${repeated.length > 6 ? ' 等' : ''}。请直接基于上次看到的图下结论或去改代码。`);
+  }
+  if (overflow.length) {
+    const names = overflow.slice(0, 6).map((im) => im.label || '图片').join('、');
+    notes.push(`另有 ${overflow.length} 张本次未附上（一条消息最多 ${MAX_IMAGES_PER_MESSAGE} 张）：${names}${overflow.length > 6 ? ' 等' : ''}。下一批再看，或先用 capture_screenshot 的 times 拼成联系图。`);
+  }
+  if (!attach.length) {
+    convo.push({ role: 'user', content: `[系统] ${notes.join('')}（本次没有新图片）` });
     return true;
   }
   const live = convo.filter((m) => m.__fcImages);
   const trim = live.length >= MAX_LIVE_IMAGE_MESSAGES ? live.length - (IMAGE_TRIM_TO - 1) : 0;
   for (const m of live.slice(0, Math.max(0, trim))) {
-    m.content = m.content.map((p) => (p.type === 'image_url' ? { type: 'text', text: '[较早的图片已从上下文移除；需要再看就重新调用 view_image / capture_screenshot]' } : p));
+    m.content = m.content.map((p) => (p.type === 'image_url' ? { type: 'text', text: '[较早的图片已从上下文移除；同一张图本轮不再重复附上，请直接依据已经看到的结论。只有产物改了、出现了新版本，才重新调用 view_image / capture_screenshot]' } : p));
     delete m.__fcImages;
   }
+  const label = attach.map((im, i) => `${i + 1}. ${im.label || im.tool}`).join('；');
   const msg = {
     role: 'user',
     content: [
-      { type: 'text', text: `[系统] 以下是工具返回的 ${imgs.length} 张图片（${label}）。请仔细看图本身（排版、文字是否溢出/重叠、配色、对齐、内容是否正确），不要只复述文件名；发现问题就指出具体位置并修。` },
-      ...imgs.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.base64}` } })),
+      { type: 'text', text: `[系统] 以下是工具返回的 ${attach.length} 张图片（${label}）。请仔细看图本身（排版、文字是否溢出/重叠、配色、对齐、内容是否正确），不要只复述文件名；发现问题就指出具体位置并修。${notes.join('')}` },
+      ...attach.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.base64}` } })),
     ],
   };
   Object.defineProperty(msg, '__fcImages', { value: true, enumerable: false, writable: true, configurable: true });

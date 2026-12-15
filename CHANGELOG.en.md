@@ -6,6 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.38.1] - 2026-12-13
+
+### Improved
+
+- Video frames now come straight from ffmpeg when it is installed: extracting six frames and tiling a contact sheet takes about 1.7 seconds, a single frame about 0.5 seconds, versus roughly 20 seconds per frame through the hidden-window renderer. On the same real video task (6-second clip, six timestamps), 0.38.0 took 132 seconds and 8 round trips; 0.38.1 takes 92 seconds and 3–4 round trips, with all six timestamps still answered correctly. Machines without ffmpeg fall back to the original capture path automatically.
+
+### Added
+
+- `capture_screenshot` accepts `times`: up to nine timestamps are combined into one contact sheet with time labels, useful for checking pacing and composition at a glance. Single frames remain available for reading text or fine detail (in testing the model uses the contact sheet first and returns to single frames when needed).
+- The same image (identical pixels) is sent only once per turn: viewing it again adds no information, so the reply says the file has not changed. A genuinely re-rendered version is attached as usual; pass `force:true` to see an unchanged image again.
+- One tool result attaches at most eight images, and one turn views at most 24, so dozens of images cannot flood the context and request body at once.
+- Video frames are captured as JPEG, roughly a quarter of the previous PNG size.
+
+### Fixed
+
+- Fixed "video/PDF screenshots in the installed app always failed with 'snapshot channel not initialized'": the packaged main process inlined one copy of the snapshot module while the tools loaded another at runtime, each keeping its own state, and the inlined assignment was tree-shaken away. The state is now shared globally, so video-frame and PDF-page screenshots (including the new contact sheet) actually work in installed builds. Measured on 0.38.0: all four video screenshot attempts failed, and the model had to fall back to ffmpeg frame extraction plus one-by-one image viewing.
+- Snapshot pages now time out after 30 seconds: a stuck hidden window used to wait forever (the probe waited 90 seconds without returning); it now fails with an explanation.
+
 ## [0.38.0] - 2026-12-13
 
 ### Improved

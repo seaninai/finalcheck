@@ -867,6 +867,11 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
   // 换模型后（flash 类）对长上下文里的软提示不敏感，一次任务曾拍 33 张图、21 次 run_command 查窗口。
   const cuWorkflowBudget = workflowBudgetFromEnv();
   const cuWorkflowUsed = { ...WORKFLOW_BUDGET_INITIAL };
+  // 0.38.1：每回合看图预算。真机视频任务一回合调了 31 次 view_image / 68 张图，其中同一张被看 17 次——
+  // 每张都要重新上传、重新计费、挤占上下文。按「张」计数（不是次数）：24 张仍够逐页验收 20 页 PPT。
+  // 到顶不是静默丢弃，而是明确告诉模型剩下的怎么一次看完（联系图 / tile）。
+  const VIEW_IMAGES_PER_TURN = 24;
+  let viewImagesUsed = 0;
   if (!repoRoot) throw new Error('createAgentTools 需要 repoRoot');
   const engineUrl = (rel) => pathToFileURL(path.join(repoRoot, rel)).href;
   // 验收前置闸：只有「能向用户提问」的主 agent 才强制先问档位/维度。
@@ -1450,23 +1455,37 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     view_image: async (args) => {
       const list = (Array.isArray(args?.paths) ? args.paths : [args?.path]).filter(Boolean).slice(0, 4);
       if (!list.length) return { error: '缺少 path（要看的图片绝对路径；最多 4 张可用 paths 数组）' };
+      const room = VIEW_IMAGES_PER_TURN - viewImagesUsed;
+      if (room <= 0) {
+        return {
+          error: `本轮看图已达上限（${VIEW_IMAGES_PER_TURN} 张），这张不再附上`,
+          hint: '同一产物的图不要反复看：视频先用 capture_screenshot 传 times（最多 9 个时间点）一次生成联系图看整体，只在定位到问题处看单帧；也可以直接基于已经看到的图下结论、去改代码。'
+        };
+      }
       const { loadImageForModel } = await import('./capture.mjs');
       const images = [];
       const meta = [];
-      for (const p of list) {
+      for (const p of list.slice(0, room)) {
         const gate = assertArtifactPath(p, { policy });
         if (!gate.ok) return { error: gate.reason, path: gate.path };
         const ext = path.extname(gate.path).toLowerCase();
         if (ext === '.svg') return { error: 'SVG 是矢量文本：用 capture_screenshot(target=该 svg 路径) 渲染成图再看' };
         try {
           const im = await loadImageForModel(gate.path);
-          images.push({ mime: im.mime, base64: im.buf.toString('base64'), label: path.basename(gate.path) });
+          // 按内容 hash 去重：重抽帧/重新下载的同像素图不再重复附上（见 appendToolImages）。
+          const hash = createHash('sha1').update(im.buf).digest('hex').slice(0, 16);
+          const st = await stat(gate.path).catch(() => null);
+          images.push({ mime: im.mime, base64: im.buf.toString('base64'), label: path.basename(gate.path), hash, path: gate.path, mtimeMs: st?.mtimeMs || 0, force: !!args?.force });
           meta.push({ path: gate.path, width: im.width, height: im.height, ...(im.original && im.original.width !== im.width ? { scaledFrom: im.original } : {}) });
         } catch (e) {
           return { error: `读不了图片 ${gate.path}：${e.message}` };
         }
       }
-      return { ok: true, images: meta, note: '图片已附在下一条消息里，请直接看图下结论', __images: images };
+      viewImagesUsed += images.length;
+      const clipped = list.length > images.length
+        ? `本轮已达 ${VIEW_IMAGES_PER_TURN} 张上限，本次只附上 ${images.length}/${list.length} 张；剩下的拼成联系图或下轮再看。`
+        : '';
+      return { ok: true, images: meta, note: ['图片已附在下一条消息里，请直接看图下结论', clipped].filter(Boolean).join('；'), __images: images };
     },
 
     capture_screenshot: async (args) => {
@@ -1523,9 +1542,30 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
             what = `${path.basename(abs)} 第 ${n}/${total} 页`;
           } else if (VIDEO_EXTS.has(ext)) {
             const url = `fc-media://local/${encodeURIComponent(abs)}`;
-            shot = await cap.captureSnapshot({ kind: 'video', url, time: String(Number(args?.time) || 0), width: String(width) }, { outDir });
-            const [t0, dur] = String(shot.info).split('/');
-            what = `${path.basename(abs)} @ ${t0}s / 共 ${dur}s`;
+            const num = (x) => { const s = String(x).trim(); return s ? Number(s) : NaN; };
+            const times = (Array.isArray(args?.times) ? args.times : String(args?.times ?? '').split(','))
+              .map(num).filter((n) => Number.isFinite(n) && n >= 0).slice(0, 9);
+            const wanted = times.length ? times : [Number(args?.time) || 0];
+            // 0.38.1：有 ffmpeg 就直出（抽帧/拼图亚秒级），没有或失败再回退隐藏窗口渲染。
+            const fast = await cap.captureVideoFrames({ file: abs, times: wanted, width, outDir });
+            if (fast) {
+              shot = fast;
+              const [nframes, dur] = String(shot.info).split('/');
+              if (fast.grid) {
+                what = `${path.basename(abs)} 联系图 ${nframes}（${fast.grid.cols} 列 × ${fast.grid.rows} 行，按行依次 ${fast.grid.times.join('/')}s）/ 共 ${dur}s`;
+              } else {
+                what = `${path.basename(abs)} @ ${wanted[0]}s / 共 ${dur}s`;
+              }
+            } else if (times.length > 1) {
+              // 一次多帧拼一张联系图：先整体看节奏/构图，定位到问题再单独看那一帧。
+              shot = await cap.captureSnapshot({ kind: 'video', url, times: times.join(','), cols: String(Number(args?.cols) || 0), width: String(width) }, { outDir });
+              const [nframes, dur] = String(shot.info).split('/');
+              what = `${path.basename(abs)} 联系图 ${nframes}（${times.join('/')}s）/ 共 ${dur}s`;
+            } else {
+              shot = await cap.captureSnapshot({ kind: 'video', url, time: String(wanted[0]), width: String(width) }, { outDir });
+              const [t0, dur] = String(shot.info).split('/');
+              what = `${path.basename(abs)} @ ${t0}s / 共 ${dur}s`;
+            }
           } else {
             return { error: `不支持截图的类型：${ext}（支持 html/svg/pdf/pptx/docx/mp4/webm/mov/图片 与 http(s) 网址）` };
           }
