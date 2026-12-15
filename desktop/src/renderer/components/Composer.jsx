@@ -75,6 +75,7 @@ function IconPlanMode() {
 
 export default function Composer({
   y, input, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks, editing, dragging, busy, stopping, steering, compacting,
+  comments = [], onRemoveComment = null,
   approval, queueItems, menu, providerMenu, permMode, ctxStats, skills, cfg, sessCfg, effortPos, activeId, onNotice,
   slashIndex, setSlashIndex,
   inputRef, modelMenuRef,
@@ -365,6 +366,20 @@ export default function Composer({
               <input type="checkbox" checked={!!editing.restoreFiles} onChange={(e) => onToggleEditRestore?.(e.target.checked)} className="accent-[rgb(var(--fc-gold))]" />
               {t('同时把 AI 之后改过的 {n} 个文件恢复到这条消息之前', { n: editing.restorable })}
             </label>
+          )}
+          {comments.length > 0 && (
+            <div data-testid="composer-comments" className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {comments.map((c) => (
+                <span key={c.id} data-testid="composer-comment-chip" title={c.text}
+                  className="inline-flex max-w-[300px] items-center gap-1.5 rounded-lg border border-gold/35 bg-gold/[0.10] px-2 py-1 text-[11px] text-goldSoft">
+                  <span className="shrink-0 font-mono text-[10px] text-goldDeep">{t('点评')}</span>
+                  <span className="truncate">{c.label || t('产物')}</span>
+                  <button type="button" data-testid="composer-comment-remove" onClick={() => onRemoveComment?.(c.id)}
+                    title={t('移除这条点评')}
+                    className="shrink-0 rounded text-mute/60 hover:text-red-300">✕</button>
+                </span>
+              ))}
+            </div>
           )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
@@ -659,7 +674,7 @@ export default function Composer({
                 </button>
               </>
             ) : (
-              <button onClick={() => send()} disabled={!y || (!input.trim() && !pastedBlocks.length)} title={t('发送')}
+              <button onClick={() => send()} data-testid="composer-send" disabled={!y || (!input.trim() && !pastedBlocks.length && !comments.length)} title={t('发送')}
                 className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center bg-gold text-[rgb(var(--fc-on-gold))] hover:bg-goldSoft disabled:opacity-60 transition-colors duration-200">
                 <IconSend />
               </button>

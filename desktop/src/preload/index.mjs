@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('finalcheck', {
   saveAttachment: (payload) => ipcRenderer.invoke('finalcheck:attachment:save', payload),
   artifactRead: (p) => ipcRenderer.invoke('finalcheck:artifact:read', p),
   artifactOpen: (p) => ipcRenderer.invoke('finalcheck:artifact:open', p),
+  artifactReveal: (p) => ipcRenderer.invoke('finalcheck:artifact:reveal', p),
   artifactBytes: (p) => ipcRenderer.invoke('finalcheck:artifact:bytes', p),
   copyText: (text) => ipcRenderer.invoke('finalcheck:clipboard:write', text),
   // 0.37.5：右栏图片右键「复制图片」——渲染层传过来已转好的 PNG data URL
@@ -137,6 +138,7 @@ contextBridge.exposeInMainWorld('finalcheck', {
   browserPanelSession: (sessionId) => ipcRenderer.invoke('finalcheck:browser-panel-session', sessionId),
   browserPanelClose: (sessionId, release) => ipcRenderer.invoke('finalcheck:browser-panel-close', sessionId, release),
   browserTabs: (sessionId) => ipcRenderer.invoke('finalcheck:browser-tabs', sessionId),
+  browserPick: (sessionId) => ipcRenderer.invoke('finalcheck:browser-pick', sessionId),
   browserTabOpen: (url, sessionId) => ipcRenderer.invoke('finalcheck:browser-tab-open', url, sessionId),
   browserTabSwitch: (id, sessionId) => ipcRenderer.invoke('finalcheck:browser-tab-switch', id, sessionId),
   browserTabClose: (id, sessionId) => ipcRenderer.invoke('finalcheck:browser-tab-close', id, sessionId),

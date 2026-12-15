@@ -20,7 +20,7 @@ function normalizeUrl(input) {
   return raw;
 }
 
-export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
+export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = null }) {
   const boxRef = useRef(null);
   const addrRef = useRef(null);
   const refreshSequence = useRef(0);
@@ -29,6 +29,11 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
   const [focusId, setFocusId] = useState(null);
   const [addrBusy, setAddrBusy] = useState(false);
   const [note, setNote] = useState('');
+  // 网页点评：主进程在页面里点选一个元素 → 返回整页截图 + 元素信息；原生视图会盖住 DOM，
+  // 所以选中后先把它藏起来、用截图当画布，再在 DOM 里画框和输入框。
+  const [pick, setPick] = useState(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [pickBusy, setPickBusy] = useState(false);
   const { tabs, activeId } = view;
   const current = tabs.find((tab) => tab.id === activeId);
   const addr = draft?.tabId === activeId ? draft.text : current?.url || '';
@@ -37,6 +42,11 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
   useEffect(() => {
     const box = boxRef.current;
     if (!visible || !box || !y?.railRect) {
+      void y?.railVisible?.(false, sessionId);
+      return undefined;
+    }
+    if (pick) {
+      // 冻结点评：原生视图必须藏起来，否则会盖住截图上的框和输入框
       void y?.railVisible?.(false, sessionId);
       return undefined;
     }
@@ -71,7 +81,18 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
       window.removeEventListener('resize', reportRect);
       void y.railVisible?.(false, sessionId);
     };
-  }, [visible, y, sessionId]);
+  }, [visible, y, sessionId, pick]);
+
+  useEffect(() => {
+    if (!visible) { setPick(null); setCommentDraft(''); }
+  }, [visible]);
+  useEffect(() => { setPick(null); setCommentDraft(''); }, [activeId]);
+  useEffect(() => {
+    if (!pick) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') { setPick(null); setCommentDraft(''); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pick]);
 
   const refreshTabs = useCallback(async () => {
     if (!y?.browserTabs) return;
@@ -186,6 +207,48 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
     } catch (e) { setNote(String(e?.message || e)); }
   };
 
+  const startPick = async () => {
+    if (!current) return setNote(t('先打开一个网页'));
+    setPickBusy(true);
+    setNote(t('在页面上点一下要改的元素…'));
+    try {
+      const r = await y?.browserPick?.(sessionId);
+      if (!r || r.ok === false) {
+        if (!r?.cancelled) setNote(String(r?.error || t('没有选中元素')));
+        return;
+      }
+      setCommentDraft('');
+      setPick(r);
+    } catch (e) {
+      setNote(String(e?.message || e));
+    } finally {
+      setPickBusy(false);
+      setNote('');
+    }
+  };
+
+  const sendPick = async () => {
+    const text = commentDraft.trim();
+    if (!pick || !text || !onComment) return;
+    const msg = [
+      `[点评] 页面：${pick.url}`,
+      `元素：${pick.selector}（<${pick.tag}>）`,
+      pick.text ? `元素文字：「${pick.text}」` : '',
+      `位置截图：${pick.shotPath}（已作为附件发给你）`,
+      `修改要求：${text}`,
+      '只改这个元素对应的代码；改完请刷新页面并截图确认。'
+    ].filter(Boolean).join('\n');
+    try {
+      // 不立刻发送：先攒到主输入框上方，和正文/其它点评一起发。
+      const pending = onComment({ text: msg, label: `${pick.tag} · ${pick.selector}`, previews: [{ path: pick.shotPath, name: pick.shotName, size: pick.shotSize }] });
+      if (pending?.catch) pending.catch(() => {});
+      setPick(null);
+      setCommentDraft('');
+    } catch (e) {
+      setNote(String(e?.message || e));
+    }
+  };
+
   if (!visible) return null;
 
   return (
@@ -262,6 +325,12 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
             {current.persistent ? t('长期保留') : t('无痕')}
           </span>
         )}
+        <button onClick={() => { void startPick(); }} disabled={!current || pickBusy || !!pick}
+          data-browser-comment
+          title={t('点评：在页面上点一下要改的元素，只改这一处')}
+          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none text-mute/80 hover:bg-lift/[0.06] hover:text-goldSoft disabled:opacity-40">
+          {pickBusy ? t('选元素…') : t('点评')}
+        </button>
         <button onClick={() => { void openExternal(); }} title={t('在默认浏览器打开（当前网页）')}
           data-browser-external
           className="shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/60 hover:bg-lift/[0.06] hover:text-goldSoft">⧉</button>
@@ -275,6 +344,52 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle }) {
             {t('在上面输入网址，或让 AI 打开一个网页')}
           </div>
         )}
+        {pick ? (
+          <div className="absolute inset-0 z-20 overflow-hidden" data-testid="browser-pick-frozen">
+            <img src={pick.image} alt="" draggable={false} className="absolute inset-0 h-full w-full select-none" />
+            <div data-testid="browser-pick-box"
+              className="pointer-events-none absolute border-2 border-gold bg-gold/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.22)]"
+              style={{
+                left: `${(pick.rect.x / Math.max(1, pick.viewport.width)) * 100}%`,
+                top: `${(pick.rect.y / Math.max(1, pick.viewport.height)) * 100}%`,
+                width: `${(pick.rect.width / Math.max(1, pick.viewport.width)) * 100}%`,
+                height: `${(pick.rect.height / Math.max(1, pick.viewport.height)) * 100}%`
+              }} />
+            <div className="pointer-events-none absolute left-2 top-2 max-w-[70%] truncate rounded bg-black/70 px-2 py-1 font-mono text-[10px] text-[#fff]">
+              {pick.selector}
+            </div>
+            <div data-testid="browser-pick-composer"
+              className="glass-pop absolute left-3 right-3 bottom-3 rounded-2xl p-2.5" style={{ zIndex: 31 }}>
+              <div className="mb-1.5 flex items-center justify-between text-[11px] text-mute">
+                <span className="truncate">{t('告诉 AI 要改这个元素什么')}</span>
+                <button onClick={() => { setPick(null); setCommentDraft(''); }} title={t('取消')}
+                  className="rounded px-1 text-mute/60 hover:text-ink">✕</button>
+              </div>
+              <textarea
+                data-testid="browser-pick-input"
+                autoFocus
+                rows={2}
+                value={commentDraft}
+                onChange={(e) => setCommentDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void sendPick(); }
+                }}
+                placeholder={t('例如：这个按钮颜色不对，改成品牌金 / 这段文案太长了，缩短到一行')}
+                className="w-full resize-none rounded-lg bg-lift/[0.06] px-2 py-1.5 text-[12px] text-ink/90 outline-none focus:ring-1 focus:ring-gold/40"
+              />
+              <div className="mt-1.5 flex items-center justify-between">
+                <span className="text-[10px] text-mute/50">Ctrl+Enter · {t('Esc 取消')}</span>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => { setPick(null); setCommentDraft(''); }}
+                    className="rounded-lg px-2.5 py-1 text-[11px] text-mute hover:bg-lift/[0.06] hover:text-ink">{t('取消')}</button>
+                  <button data-testid="browser-pick-send" disabled={!commentDraft.trim()} onClick={() => void sendPick()}
+                    className="rounded-lg bg-gold px-3 py-1 text-[11px] font-medium text-black disabled:opacity-40">{t('加入对话')}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
       {note && <div className="shrink-0 px-3 py-1 text-[11px] text-red-400/90">{note}</div>}
     </div>

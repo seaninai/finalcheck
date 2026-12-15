@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { renderMarkdown } from './md.jsx';
 import { PdfPager } from './PdfPager.jsx';
+import { RegionComment } from './RegionComment.jsx';
 import { planPanelLayout, clampPanelWidth, shouldClosePanel } from '../lib/panel-layout.mjs';
 import { useWindowWidth } from '../lib/use-window-width.mjs';
 import { partitionArtifacts, shotGroupView, SHOT_GROUP_DEFAULT_EXPANDED } from '../lib/artifact-groups.mjs';
@@ -96,8 +97,10 @@ export function ArtifactChips({ artifacts, activePath, onOpen }) {
   );
 }
 
-export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, onOpen, sidebarWidth = 212, embedded = false }) {
+export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, onOpen, onComment = null, sidebarWidth = 212, embedded = false }) {
   const a = artifact;
+  // 点评：框选文档/图片上的一处 → 写一句要改什么 → 带位置截图发给 AI，让它只改这里。
+  const [commenting, setCommenting] = useState(false);
   // 拖左边缘调宽度；拖到头（<220px）直接关闭。宽度记在本机。
   const [width, setWidth] = useState(() => {
     const v = Number(localStorage.getItem('fc.artifactWidth'));
@@ -126,6 +129,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
     };
   }, [imgMenu]);
   useEffect(() => { setImgMenu(null); setImgTip(null); }, [a?.path]);
+  useEffect(() => { setCommenting(false); }, [a?.path]);
   useEffect(() => () => { if (tipTimer.current) clearTimeout(tipTimer.current); }, []);
   const flashTip = (text, bad = false) => {
     if (tipTimer.current) clearTimeout(tipTimer.current);
@@ -193,6 +197,34 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
     }
   };
 
+  // 点评发送：把框选区域裁成 PNG 存成附件（附件目录 agent 可读），再把「文件 + 页码 + 区域 + 截图路径 + 要求」
+  // 作为一条普通用户消息发出去。AI 只需要改这一处，不需要重新读整份文档。
+  const sendRegionComment = async ({ page, text, dataUrl, box }) => {
+    try {
+      if (!onComment) throw new Error(t('当前窗口不能发送点评'));
+      const saved = await y?.saveAttachment?.({ name: `comment-${Date.now()}.png`, dataBase64: dataUrl });
+      if (!saved?.path) throw new Error(t('保存点评截图失败'));
+      const where = page
+        ? `${a.path}（第 ${page} 页；区域 x=${box.x}, y=${box.y}, w=${box.w}, h=${box.h}）`
+        : a.path;
+      const msg = [
+        `[点评] 文件：${where}`,
+        `位置截图：${saved.path}（已作为附件发给你）`,
+        `修改要求：${text}`,
+        '只改这一处；改完请重新生成/刷新预览，并告诉我改了哪一段。'
+      ].join('\n');
+      const label = `${a.name || t('产物')}${page ? t(' · 第 {n} 页', { n: page }) : ''}`;
+      // 不立刻发送：先攒到主输入框上方，用户可以继续点评多处、删掉某条、再加正文，最后一起发。
+      const pending = onComment({ text: msg, label, previews: [{ path: saved.path, name: saved.name, size: saved.size }] });
+      if (pending?.catch) pending.catch(() => {});
+      // 不退出点评模式：可以接着拖第二个框，攒够了一起发。
+      flashTip(t('已加入对话，可继续点评或直接发送'));
+    } catch (e) {
+      flashTip(t('发送点评失败：{error}', { error: e?.message || String(e) }), true);
+      throw e;
+    }
+  };
+
   // 0.32.0：embedded=true 时只渲染内容体（由 RightRail 的 tab 提供外壳与宽度）。
   // 这样右栏多标签与旧的独立面板共用同一份渲染逻辑，不会分叉成两套。
   const outerTag = embedded ? 'div' : 'aside';
@@ -223,6 +255,18 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
               className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.04] hover:text-goldSoft transition-colors">{t('刷新')}</button>
             <button onClick={() => onOpen?.(a.path)} title={t('用系统程序打开')}
               className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.04] hover:text-goldSoft transition-colors">{t('外部打开')}</button>
+            <button data-testid="artifact-reveal" onClick={async () => {
+              const r = await y?.artifactReveal?.(a.path);
+              if (r && r.ok === false) flashTip(t('打开资源管理器失败：{error}', { error: r.error }), true);
+            }} title={t('在资源管理器中显示这个文件')}
+              className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.04] hover:text-goldSoft transition-colors">{t('资源管理器')}</button>
+            {(a?.kind === 'pdf' || a?.kind === 'image') ? (
+              <button data-testid="artifact-comment-toggle" onClick={() => setCommenting((v) => !v)}
+                title={t('点评：框选一处，让 AI 只改这里')}
+                className={`rounded-md px-2 py-1 text-[11px] transition-colors ${commenting ? 'bg-gold/15 text-goldSoft' : 'text-mute hover:bg-lift/[0.04] hover:text-goldSoft'}`}>
+                {commenting ? t('退出点评') : t('点评')}
+              </button>
+            ) : null}
           </>
         ) : null}
         {!embedded && (
@@ -251,9 +295,19 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
             : !a ? null
               : a.kind === 'image' ? (
                 <div className="w-full h-full flex items-center justify-center p-4 overflow-auto">
-                  <img ref={imgRef} src={a.dataUrl} alt={a.name} draggable={false}
-                    onContextMenu={(e) => { e.preventDefault(); setImgMenu({ x: e.clientX, y: e.clientY }); }}
-                    className="max-w-full max-h-full object-contain rounded-lg" />
+                  <div className="relative inline-block max-w-full max-h-full">
+                    <img ref={imgRef} src={a.dataUrl} alt={a.name} draggable={false}
+                      onContextMenu={(e) => { e.preventDefault(); setImgMenu({ x: e.clientX, y: e.clientY }); }}
+                      className="block max-w-full max-h-full object-contain rounded-lg" />
+                    <RegionComment
+                      targetRef={imgRef}
+                      active={commenting}
+                      resetKey={a.path}
+                      hint={t('在图片上拖一个框，选中要改的地方（Esc 退出）')}
+                      onSend={sendRegionComment}
+                      onCancel={() => setCommenting(false)}
+                    />
+                  </div>
                 </div>
               ) : a.kind === 'html' ? (
                 <iframe title={a.name} srcDoc={a.content} sandbox="allow-scripts allow-forms allow-modals allow-popups"
@@ -263,7 +317,10 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
                   <video key={a.path} src={a.url} controls preload="metadata" className="max-w-full max-h-full rounded-lg" />
                 </div>
               ) : a.kind === 'pdf' && a.pdfPath ? (
-                <PdfPager key={a.pdfPath} y={y} artifact={a} />
+                <PdfPager key={a.pdfPath} y={y} artifact={a}
+                  commenting={commenting}
+                  onComment={sendRegionComment}
+                  onExitComment={() => setCommenting(false)} />
               ) : isMarkdownArtifact(a.path || a.name) ? (
                 <div
                   title={t('Markdown 渲染（原文本可外部打开查看）')}
@@ -281,7 +338,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
           <div className="glass-pop absolute w-44 rounded-2xl py-1 text-[12px]" data-testid="artifact-image-menu"
             style={{
               left: Math.max(8, Math.min(imgMenu.x, (window.innerWidth || 1200) - 190)),
-              top: Math.max(8, Math.min(imgMenu.y, (window.innerHeight || 800) - 92))
+              top: Math.max(8, Math.min(imgMenu.y, (window.innerHeight || 800) - 128))
             }}
             onClick={(e) => e.stopPropagation()}>
             <button data-testid="artifact-copy-image" onClick={copyImage}
@@ -289,6 +346,9 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
             <button data-testid="artifact-copy-image-path"
               onClick={() => { y?.copyText?.(a?.path || ''); setImgMenu(null); flashTip(t('已复制图片路径')); }}
               className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{t('复制图片路径')}</button>
+            <button data-testid="artifact-reveal-image"
+              onClick={() => { setImgMenu(null); void y?.artifactReveal?.(a?.path); }}
+              className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{t('在资源管理器中显示')}</button>
           </div>
         </div>
       )}

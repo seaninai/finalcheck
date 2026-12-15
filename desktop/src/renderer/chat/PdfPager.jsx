@@ -2,6 +2,7 @@
 // 主画面按面板宽度渲染当前页；底部缩略图条可点选跳页；← → / PageUp PageDown 翻页。
 import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
+import { RegionComment } from './RegionComment.jsx';
 
 let pdfjsPromise = null;
 function loadPdfjs() {
@@ -19,7 +20,7 @@ function loadPdfjs() {
 
 const THUMB_W = 96;
 
-function PageCanvas({ doc, pageNo, width, className, onRendered }) {
+function PageCanvas({ doc, pageNo, width, className, onRendered, canvasRef = null }) {
   const ref = useRef(null);
   useEffect(() => {
     let cancelled = false;
@@ -42,16 +43,17 @@ function PageCanvas({ doc, pageNo, width, className, onRendered }) {
     })();
     return () => { cancelled = true; try { task?.cancel(); } catch { /* ignore */ } };
   }, [doc, pageNo, width]);
-  return <canvas ref={ref} className={className} />;
+  return <canvas ref={(el) => { ref.current = el; if (canvasRef) canvasRef.current = el; }} className={className} />;
 }
 
-export function PdfPager({ y, artifact }) {
+export function PdfPager({ y, artifact, commenting = false, onComment = null, onExitComment = null }) {
   const [doc, setDoc] = useState(null);
   const [err, setErr] = useState('');
   const [page, setPage] = useState(1);
   const [width, setWidth] = useState(0);
   const boxRef = useRef(null);
   const stripRef = useRef(null);
+  const pageCanvasRef = useRef(null);
   const total = doc?.numPages || 0;
 
   useEffect(() => {
@@ -101,8 +103,19 @@ export function PdfPager({ y, artifact }) {
     <div className="w-full h-full flex flex-col">
       {/* 居中用子元素 my-auto，不用 items-center：后者在竖版长页超出面板高度时会把页顶裁掉、滚不上去 */}
       <div ref={boxRef} className="flex-1 min-h-0 overflow-auto flex justify-center p-4">
-        {doc ? <PageCanvas doc={doc} pageNo={page} width={width} className="my-auto rounded shadow-lg bg-white" />
-          : <div className="text-xs text-mute animate-pulse">{artifact.converted ? t('正在加载转换后的页面…') : t('读取中…')}</div>}
+        {doc ? (
+          <div className="relative inline-block my-auto">
+            <PageCanvas doc={doc} pageNo={page} width={width} canvasRef={pageCanvasRef} className="block rounded shadow-lg bg-white" />
+            <RegionComment
+              targetRef={pageCanvasRef}
+              active={commenting}
+              resetKey={`${artifact.pdfPath}:${page}`}
+              hint={t('在页面上拖一个框，选中要改的地方（Esc 退出）')}
+              onSend={({ text, dataUrl, box }) => onComment?.({ page, text, dataUrl, box })}
+              onCancel={onExitComment}
+            />
+          </div>
+        ) : <div className="text-xs text-mute animate-pulse">{artifact.converted ? t('正在加载转换后的页面…') : t('读取中…')}</div>}
       </div>
       {doc ? (
         <div className="shrink-0 border-t border-edge/70">

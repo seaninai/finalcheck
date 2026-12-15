@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.38.2] - 2026-12-15
+
+### Added
+
+- Artifact previews now support comments: on Word/PPT (shown as converted PDF), PDF and images, click "Comment" in the toolbar, drag a box around the spot to change, and type the request in the box that appears next to it. Clicking "Add to chat" turns the comment into a chip above the main input; you can comment on several spots, remove individual chips, add more text, and send everything together from the main input. The AI receives each comment's file, page number, region coordinates, screenshot of that region (as an attachment) and request, so it changes only that spot without re-reading the whole document.
+- Embedded web pages can be commented on too: click "Comment" in the browser toolbar, then click an element on the page (hovering highlights it); the page freezes as a screenshot with the element boxed, and a composer appears at the bottom. "Add to chat" turns it into a chip above the main input, sent together with the typed text and other comments. The message carries the page URL, CSS selector, element text and element screenshot, so the AI changes only that element's code.
+- The artifact toolbar and the image right-click menu gained "Show in folder": locate the file in the file manager instead of opening it with the default app.
+
+### Improved
+
+- The comment box supports Esc to cancel and Ctrl+Enter to send; boxes smaller than 6px are ignored; screenshots are capped at 1600px on the long side so the whole page is not pushed into the context.
+
 ## [0.38.1] - 2026-12-13
 
 ### Improved

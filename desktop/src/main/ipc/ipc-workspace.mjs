@@ -82,6 +82,17 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     if (!gate.ok) return gate.reason;
     return shell.openPath(gate.path);
   });
+  // 在资源管理器里定位文件（不是用默认程序打开）：产物是 docx/pptx 时用户常要看同目录素材
+  ipcMain.handle('finalcheck:artifact:reveal', async (_e, p) => {
+    const gate = assertArtifactPath(p);
+    if (!gate.ok) return { ok: false, error: gate.reason };
+    try {
+      shell.showItemInFolder(gate.path);
+      return { ok: true, path: gate.path };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
   ipcMain.handle('finalcheck:clipboard:write', (_e, text) => { clipboard.writeText(String(text || '')); return true; });
   // 0.37.5：右栏图片右键「复制图片」。渲染层把当前预览的图先画进 canvas、统一转 PNG 再传过来
   // （nativeImage 只认 png/jpeg，gif/webp/bmp/svg 直接按路径读会得到空图），所以这里只收 data URL。

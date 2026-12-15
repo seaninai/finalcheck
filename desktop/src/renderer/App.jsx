@@ -266,6 +266,10 @@ export default function App() {
   const [demoBusy, setDemoBusy] = useState(false);
   const [ctxStats, setCtxStats] = useState(null);
   const [attachments, setAttachments] = useState([]); // [{path,name,size,preview}]
+  // 点评：先攒在输入框上方（带各自的截图附件），最后和正文一起发；按会话分开存，切会话不串。
+  const [commentsBySession, setCommentsBySession] = useState({});
+  const commentsKey = activeId || 'draft';
+  const activeComments = commentsBySession[commentsKey] || [];
   const [pastedBlocks, setPastedBlocks] = useState([]); // 长粘贴文本块：[{id,text,lines,expanded}]（发送时并入正文）
   // 0.36.3 用户实测：在会话 A 输入框打了字没发，点会话 B，字还在 B 的输入框里（输入框只有一份全局状态）。
   // 每个会话各存一份草稿（正文 / 附件 / 粘贴块）：切走时存下，切回来恢复；没建会话的草稿页用 key=draft。
@@ -1522,17 +1526,30 @@ export default function App() {
   }, [menu, providerMenu, rowMenu]);
 
   // 手动入队：把当前输入（含粘贴块 / 附件）压进当前会话的队列，不打断正在跑的回合
+  const addComment = (payload) => {
+    if (!payload?.text) return;
+    const key = activeIdRef.current || 'draft';
+    const item = { id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ...payload };
+    setCommentsBySession((prev) => ({ ...prev, [key]: [...(prev[key] || []), item] }));
+  };
+  const removeComment = (id) => {
+    const key = activeIdRef.current || 'draft';
+    setCommentsBySession((prev) => ({ ...prev, [key]: (prev[key] || []).filter((c) => c.id !== id) }));
+  };
+
   const enqueueCurrent = () => {
     const key = activeId || 'draft';
     const typed = input.trim();
     const previews = attachments.map((a) => ({ ...a }));
+    const comments = commentsBySession[key] || [];
     setQueueBySession((prev) => ({
       ...prev,
-      [key]: enqueue(prev[key], { id: nextQueueId(), text: typed, pasted: pastedBlocks.map((b) => b.text), previews })
+      [key]: enqueue(prev[key], { id: nextQueueId(), text: typed, pasted: pastedBlocks.map((b) => b.text), previews, comments })
     }));
     setInput('');
     setPastedBlocks([]);
     setAttachments([]);
+    if (comments.length) setCommentsBySession((prev) => ({ ...prev, [key]: [] }));
     setEditing(null); // 排队按「新消息」发送（编辑/回退意图不能跨回合保留，避免下一条手动消息误回退）
   };
 
@@ -1578,11 +1595,13 @@ export default function App() {
   const sendOnce = async (override = null, opts = {}) => {
     const sendProjectId = activeProjectIdRef.current; // 本轮新建会话的归属：之后切项目也不串桶
     const queued = !!override;
+    const sendKey = activeId || 'draft';
+    const comments = queued ? (override.comments || []) : (commentsBySession[sendKey] || []);
     const typedRaw = String(queued ? (override.text || '') : input).trim();
     const pastedTexts = queued ? (override.pasted || []) : pastedBlocks.map((b) => b.text);
-    const raw = [typedRaw, ...pastedTexts].filter((x) => String(x || '').trim()).join('\n\n').trim();
+    const raw = [typedRaw, ...pastedTexts, ...comments.map((c) => c.text)].filter((x) => String(x || '').trim()).join('\n\n').trim();
     if (!raw || !y) { pumpingRef.current = false; return; }
-    const longCommand = !pastedTexts.length && /^\/long(?:\s|$)/i.test(typedRaw);
+    const longCommand = !comments.length && !pastedTexts.length && /^\/long(?:\s|$)/i.test(typedRaw);
     if (longCommand) {
       let sid = activeIdRef.current;
       const report = (content) => {
@@ -1636,7 +1655,7 @@ export default function App() {
       return;
     }
     // 整条消息恰好是 /compact 才触发压缩；`/compact 保留结论` 这类带后续文字的按普通消息交给模型
-    if (!pastedTexts.length && /^\/compact$/i.test(typedRaw)) {
+    if (!comments.length && !pastedTexts.length && /^\/compact$/i.test(typedRaw)) {
       if (!queued) {
         setInput('');
         setPastedBlocks([]);
@@ -1657,7 +1676,7 @@ export default function App() {
     // 0.32.7：`/wake 25m 看一下网课进度` → 建一条定时唤醒，不立即发给模型。
     // 之所以做成命令：用户真实用法就是「一句话定」，比去设置页填表单少几步，
     // 而且天然带着当前会话的上下文（唤醒时就回到这个会话继续）。
-    if (!pastedTexts.length && /^\/?wake\s/i.test(typedRaw)) {
+    if (!comments.length && !pastedTexts.length && /^\/?wake\s/i.test(typedRaw)) {
       if (!queued) {
         setInput('');
         setPastedBlocks([]);
@@ -1810,10 +1829,10 @@ export default function App() {
       }
       setEditing(null);
     }
-    // 技能展开只作用于手输文本；粘贴块原样进入上下文（避免误把粘贴内容里的 /token 当技能）
+    // 技能展开只作用于手输文本；粘贴块与点评原样进入上下文（避免误把内容里的 /token 当技能）
     const typedText = expandSkill(typedRaw, skills);
-    const text = [typedText, ...pastedTexts].filter((x) => String(x || '').trim()).join('\n\n');
-    const files = queued ? (override.previews || []) : attachments;
+    const text = [typedText, ...pastedTexts, ...comments.map((c) => c.text)].filter((x) => String(x || '').trim()).join('\n\n---\n\n');
+    const files = queued ? (override.previews || []) : [...attachments, ...comments.map((c) => c.preview).filter(Boolean)];
     const attachBlock = files.length
       ? '\n\n[附件]\n' + files.map((a) => `- ${a.path}`).join('\n')
       : '';
@@ -1822,6 +1841,7 @@ export default function App() {
       setInput('');
       setPastedBlocks([]);
       setAttachments([]);
+      if (comments.length) setCommentsBySession((prev) => ({ ...prev, [sendKey]: [] }));
     }
 
     let sid = activeId;
@@ -2446,6 +2466,7 @@ export default function App() {
             {/* 输入区（与消息区同宽） */}
             <Composer
               y={y} input={input} setInput={setInput} attachments={attachments} setAttachments={setAttachments}
+              comments={activeComments} onRemoveComment={removeComment}
               pastedBlocks={pastedBlocks} setPastedBlocks={setPastedBlocks}
               editing={editing} dragging={dragging} busy={busy} stopping={stopping} compacting={compacting}
               onToggleEditRestore={(on) => setEditing((e) => (e ? { ...e, restoreFiles: on } : e))}
@@ -2491,6 +2512,7 @@ export default function App() {
           subagentTarget={subagentTargetForRail}
           onActivate={(key) => setRail((cur) => activateRailTab(cur, key).rail)}
           onBrowserTitle={updateBrowserTitle}
+          onComment={addComment}
           onCloseTab={closeRailPanel}
           onClose={() => closeRailPanel()}
           onNewTab={() => setRail((cur) => openLauncherTab(cur))}

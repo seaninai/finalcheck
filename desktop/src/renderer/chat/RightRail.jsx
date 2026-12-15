@@ -36,7 +36,7 @@ function IconRailToggle({ collapsed }) {
   );
 }
 
-function RailArtifactPreview({ y, path, sidebarWidth, onClose = null }) {
+function RailArtifactPreview({ y, path, sidebarWidth, onClose = null, onComment = null }) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
 
@@ -65,6 +65,7 @@ function RailArtifactPreview({ y, path, sidebarWidth, onClose = null }) {
     error={current?.error}
     onReload={() => setRevision((value) => value + 1)}
     onOpen={(file) => y?.artifactOpen?.(file)}
+    onComment={onComment}
     onClose={onClose || undefined}
     sidebarWidth={sidebarWidth}
   />;
@@ -72,7 +73,7 @@ function RailArtifactPreview({ y, path, sidebarWidth, onClose = null }) {
 
 export function RightRail({
   rail, onActivate, onCloseTab, onClose, collapsed = false, onToggleCollapsed, sidebarWidth = 212,
-  y, sessionId, onBrowserTitle, subagentTarget,
+  y, sessionId, onBrowserTitle, subagentTarget, onComment = null,
   // 0.33.9：用户自己开的标签（+ / 新标签页 / 文件 / 后台任务）
   onNewTab = null, onChooseLaunch = null, onOpenFile = null, onOpenStep = null, bgCount = 0
 }) {
@@ -244,11 +245,11 @@ export function RightRail({
       {/* 内容区 */}
       <div className="flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={active?.kind || ''}>
         {hasBrowser && (
-          <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible} onPageTitle={onBrowserTitle} />
+          <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible} onPageTitle={onBrowserTitle} onComment={onComment} />
         )}
         {active?.kind === 'artifact' && (
           <RailArtifactPreview key={JSON.stringify([sessionId, active.key])}
-            y={y} path={active.payload.path} sidebarWidth={sidebarWidth}
+            y={y} path={active.payload.path} sidebarWidth={sidebarWidth} onComment={onComment}
             onClose={() => onCloseTab?.(active.key)} />
         )}
         {active?.kind === 'subagent' && (

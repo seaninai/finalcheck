@@ -70,6 +70,8 @@ export function phoneDenyReason(channel) {
   if (channel === 'finalcheck:listeners:enable') return '暂停的监听器只能在电脑上继续（手机上可以暂停和删除）';
   // 0.37.5：图片复制写的是电脑的剪贴板，手机端没有对应操作
   if (channel === 'finalcheck:clipboard:write-image') return '图片复制只能在电脑上操作';
+  // 0.38.2：在电脑的资源管理器里定位文件——手机端没有这个窗口
+  if (channel === 'finalcheck:artifact:reveal') return '资源管理器只能在电脑上打开';
   if (channel.startsWith('finalcheck:mobile:')) return '手机访问的设置只能在电脑上改';
   // 界面跟着布局自动发的（右栏位置、当前会话的浏览器、刷新标签列表）：手机上没有那个原生窗口，静默返回空
   if (PHONE_SILENT.has(channel)) return '';

@@ -595,6 +595,113 @@ export function registerAgentIpc({
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
 
+  // 用户点评网页：在页面里开一个「点选元素」模式，点完把元素信息 + 整页截图 + 元素截图带回来。
+  // 之后渲染层把原生视图藏起来、用截图当画布，在 DOM 里画框和输入框（WebContentsView 会盖住 DOM）。
+  ipcMain.handle('finalcheck:browser-pick', async (_e, sessionId) => {
+    const owner = resolvePanelSession(sessionId);
+    try {
+      const host = viewHostProvider(owner);
+      const wc = host?.contentsOf?.();
+      if (!wc) return { ok: false, error: t('右栏没有正在显示的网页') };
+      const picker = function () {
+        return new Promise((resolve) => {
+          const cssPath = (el) => {
+            if (!(el instanceof Element)) return '';
+            if (el.id) return '#' + CSS.escape(el.id);
+            const parts = [];
+            let node = el;
+            while (node && node.nodeType === 1 && parts.length < 6) {
+              let sel = node.tagName.toLowerCase();
+              if (node.classList && node.classList.length) {
+                sel += '.' + Array.from(node.classList).filter((c) => c.indexOf('__fc') !== 0).slice(0, 2).map((c) => CSS.escape(c)).join('.');
+              }
+              const parent = node.parentElement;
+              if (parent) sel += ':nth-child(' + (Array.from(parent.children).indexOf(node) + 1) + ')';
+              parts.unshift(sel);
+              node = parent;
+              if (node && node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
+            }
+            return parts.join(' > ');
+          };
+          const style = document.createElement('style');
+          style.id = '__fc_pick_style';
+          style.textContent = '.__fc_pick_hover{outline:2px solid #d4a24c !important;outline-offset:2px !important;cursor:crosshair !important;}';
+          document.documentElement.appendChild(style);
+          let hovered = null;
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMove, true);
+            window.removeEventListener('click', onClick, true);
+            window.removeEventListener('keydown', onKey, true);
+            if (hovered) hovered.classList.remove('__fc_pick_hover');
+            style.remove();
+            if (window.__fcPickCancel) delete window.__fcPickCancel;
+          };
+          const onMove = (e) => {
+            const el = document.elementFromPoint(e.clientX, e.clientY);
+            if (!el || el === hovered) return;
+            if (hovered) hovered.classList.remove('__fc_pick_hover');
+            hovered = el;
+            hovered.classList.add('__fc_pick_hover');
+          };
+          const onKey = (e) => {
+            if (e.key === 'Escape') { cleanup(); resolve({ cancelled: true }); }
+          };
+          const onClick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const el = e.target;
+            if (!(el instanceof Element)) { cleanup(); resolve({ cancelled: true }); return; }
+            const r = el.getBoundingClientRect();
+            const out = {
+              url: location.href,
+              selector: cssPath(el),
+              tag: el.tagName.toLowerCase(),
+              text: String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+              rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+              viewport: { width: window.innerWidth, height: window.innerHeight }
+            };
+            cleanup();
+            resolve(out);
+          };
+          window.__fcPickCancel = () => { cleanup(); resolve({ cancelled: true }); };
+          window.addEventListener('mousemove', onMove, true);
+          window.addEventListener('click', onClick, true);
+          window.addEventListener('keydown', onKey, true);
+        });
+      };
+      const picked = await Promise.race([
+        wc.executeJavaScript('(' + picker.toString() + ')()', true),
+        new Promise((res) => setTimeout(() => res({ cancelled: true, timeout: true }), 120000))
+      ]);
+      if (!picked || picked.cancelled) {
+        try { await wc.executeJavaScript('window.__fcPickCancel && window.__fcPickCancel()', true); } catch { /* 页面已跳走 */ }
+        return { ok: false, cancelled: true, ...(picked?.timeout ? { timeout: true } : {}) };
+      }
+      // 整页截图（给渲染层冻结显示；缩到 1600 宽以内，避免 IPC 传几 MB）
+      const full = await wc.capturePage();
+      const fs = full.getSize();
+      const fullImg = fs.width > 1600 ? full.resize({ width: 1600, quality: 'best' }) : full;
+      const image = 'data:image/png;base64,' + fullImg.toPNG().toString('base64');
+      // 元素截图（带 8px 边距）存成附件；坐标是 DIP，与 getBoundingClientRect 一致
+      const pad = 8;
+      const x = Math.max(0, Math.floor(picked.rect.x - pad));
+      const y = Math.max(0, Math.floor(picked.rect.y - pad));
+      const width = Math.max(1, Math.min(Math.ceil(picked.rect.width + pad * 2), Math.max(1, picked.viewport.width - x)));
+      const height = Math.max(1, Math.min(Math.ceil(picked.rect.height + pad * 2), Math.max(1, picked.viewport.height - y)));
+      const shot = await wc.capturePage({ x, y, width, height });
+      const png = shot.toPNG();
+      const { mkdir, writeFile } = await import('node:fs/promises');
+      const dir = path.join(getDataRoot(), 'attachments');
+      await mkdir(dir, { recursive: true });
+      const name = 'comment-element-' + Date.now() + '.png';
+      const file = path.join(dir, name);
+      await writeFile(file, png);
+      return { ok: true, ...picked, image, shotPath: file, shotName: name, shotSize: png.length };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
   ipcMain.handle('finalcheck:agent-steer', (_e, sessionId = null, text = '') => {
     const steerText = String(text ?? '').trim();
     if (!steerText) return { error: t('Steer 内容为空') };
