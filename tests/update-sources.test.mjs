@@ -265,8 +265,8 @@ test('resolveDownloadUrl：相对路径拼成官网绝对地址，其他主机 /
 });
 
 test('SITE_* 常量固定为官网 HTTPS 地址', () => {
-  assert.equal(SITE_HOST, 'finalcheck.cncloud.uk');
-  assert.equal(SITE_RELEASE_URL, 'https://finalcheck.cncloud.uk/api/release');
+  assert.equal(SITE_HOST, 'finalcheck.app');
+  assert.equal(SITE_RELEASE_URL, 'https://finalcheck.app/api/release');
 });
 
 // ---------------- 源码钉：主进程必须真的这么接 ----------------

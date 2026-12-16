@@ -1,7 +1,7 @@
 // 「更新从哪来」的纯函数层（不联网、不依赖 Node/Electron，tests/ 直测）。
 //
 // 为什么要这一层：electron-updater 只认 GitHub Release 的 latest.yml，国内访问 GitHub 常常
-// 超时，用户就永远收不到新版本提示。官网 finalcheck.cncloud.uk 有 AUTO_SYNC，会把最新 Release
+// 超时，用户就永远收不到新版本提示。官网 finalcheck.app（旧地址 finalcheck.cncloud.uk 已 301 到这里）有 AUTO_SYNC，会把最新 Release
 // 镜像到本地并暴露 GET /api/release（JSON）。所以这里只回答「有没有新版本、优先从哪拿」，
 // 下载与安装仍然走 electron-updater 原来那条链路，一条都不改。
 //
@@ -11,7 +11,7 @@
 // 安全：官网域名写死成常量，不从任何外部输入拼；下载地址必须是 http(s)、必须是官网本身、
 // 且不得落在本机 / 环回 / 私有网段 / 链路本地 / 保留地址上（SSRF 兜底）。
 
-export const SITE_HOST = 'finalcheck.cncloud.uk';
+export const SITE_HOST = 'finalcheck.app';
 export const SITE_ORIGIN = `https://${SITE_HOST}`;
 export const SITE_RELEASE_PATH = '/api/release';
 export const SITE_RELEASE_URL = `${SITE_ORIGIN}${SITE_RELEASE_PATH}`;
