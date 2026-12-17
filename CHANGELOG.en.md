@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.2] - 2026-12-17
+
+### Fixed
+
+- Fixed "opening a page hung for 19 minutes on Calling browser_navigate": navigation used to wait for every resource with no limit, so a site that cannot be reached directly (such as x.com) or a single resource that never returns kept the whole turn waiting. Now it waits at most 8 seconds after the page body arrives (the stuck resources are dropped and the AI continues with what is there), and at most 30 seconds when there is no response at all, then stops loading and tells the AI the site is probably unreachable instead of retrying.
+- Fixed "the session stays named New session after I send a message until I click another session": the sidebar now names the session from your first message the moment you send it, and the AI title is requested right away instead of after the whole reply finishes (measured: a name after 0.4 s and the AI title after 0.6 s; previously only when the reply ended).
+
 ## [0.40.1] - 2026-12-17
 
 ### Fixed

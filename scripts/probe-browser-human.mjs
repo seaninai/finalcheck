@@ -29,6 +29,14 @@ mkdirSync(userData, { recursive: true });
 mkdirSync(path.join(projectDir, '.finalcheck', 'sessions'), { recursive: true });
 
 const lms = await startLms();
+// 0.40.1：永远加载不完的页面（x.com 直连那种）——主体出来但有个脚本永不返回 / 整个地址都没响应
+const { createServer } = await import('node:http');
+const hangSrv = createServer((req, res) => {
+  if (req.url === '/hang-sub') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end('<title>半加载</title><h1>主体出来了</h1><script src="/never"></script>'); }
+  /* /never：不回应，挂着 */
+});
+await new Promise((r) => hangSrv.listen(0, '127.0.0.1', r));
+const HANG = 'http://127.0.0.1:' + hangSrv.address().port;
 const SITE = lms.base;
 const results = [];
 const record = (n, ok, d) => { results.push({ n, ok, d: String(d ?? '').slice(0, 600) }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}  ${String(d ?? '').slice(0, 260)}`); };
@@ -101,6 +109,15 @@ const gw = await startGateway({
     if (step === 10) {
       const t = (await targets()).find((x) => x.type === 'page' && String(x.url).includes('workId=41003'));
       if (t) { const c = connect(t.webSocketDebuggerUrl); await c.ready; seen.afterShot = await c.ev(`(() => { const h = document.querySelector('fc-ai-cursor'); return h ? h.style.display : 'none-element'; })()`); c.close(); }
+      seen.t11 = Date.now();
+      return { toolCalls: [{ name: 'browser_navigate', args: { url: HANG + '/hang-sub' } }] };
+    }
+    if (step === 11) {
+      seen.hangSub = last; seen.hangSubMs = Date.now() - seen.t11; seen.t12 = Date.now();
+      return { toolCalls: [{ name: 'browser_navigate', args: { url: HANG + '/never' } }] };
+    }
+    if (step === 12) {
+      seen.never = last; seen.neverMs = Date.now() - seen.t12;
       return { content: '作业都看完了：PROBE-DONE' };
     }
     return { content: 'PROBE-DONE' };
@@ -146,7 +163,7 @@ try {
   record('H0 用户在右栏自己开了作业页（新标签）', !!opened?.ok, JSON.stringify(opened).slice(0, 200));
   await sleep(800);
   await send('我登录好了，作业页面也打开好了，你看一下');
-  const finished = await waitText('PROBE-DONE', 90000);
+  const finished = await waitText('PROBE-DONE', 180000);
   record('H1 AI 不 navigate，直接读到用户开好的作业页（自动跟随用户正看着的标签）',
     seen.read?.ok && seen.read.title === '作业' && /第二章作业/.test(seen.read.text || ''), `title=${seen.read?.title} followed=${seen.read?.followed}`);
   record('H2 点作业 → 自动切到新标签，并附上新页面正文（题眼在 160 字之后）',
@@ -162,6 +179,8 @@ try {
   record('H7 browser_scroll / browser_press 正常', seen.scroll?.ok === true && seen.press?.ok === true, `scroll=${JSON.stringify(seen.scroll)?.slice(0, 120)} press=${JSON.stringify(seen.press)?.slice(0, 80)}`);
   record('H8 点击时页面里出现给人看的鼠标（截图：cursor-click-list.png / cursor-newtab.png）', seen.cursorDisplay === 'block' && seen.cursorList === 'block', `newTab=${seen.cursorDisplay} list=${seen.cursorList}`);
   record('H9 截图前鼠标自动藏起来（不干扰 AI 判断页面）', seen.afterShot === 'none', `display=${seen.afterShot}`);
+  record('H11 有资源永远不返回的页面：主体出来后不再死等（约 8 秒内返回并说明）', seen.hangSub?.ok === true && seen.hangSubMs < 20000 && /资源 8 秒还没加载完/.test(seen.hangSub?.note || ''), `${seen.hangSubMs}ms ${JSON.stringify(seen.hangSub)?.slice(0, 160)}`);
+  record('H12 完全没响应的地址：约 30 秒报超时，不再卡住整个回合', seen.never?.ok === false && seen.neverMs < 45000 && /没有任何响应/.test(seen.never?.error || ''), `${seen.neverMs}ms ${JSON.stringify(seen.never)?.slice(0, 160)}`);
   record('H10 整个剧本跑完', finished, '');
   writeFileSync(path.join(out, 'result.json'), JSON.stringify({ results, seen, badParam: lms.stats.badParam }, null, 2));
   const failed = results.filter((r) => !r.ok);
@@ -177,6 +196,7 @@ try {
   try { (await import('node:child_process')).execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 已退 */ }
   try { await gw.close(); } catch { /* 已关 */ }
   await lms.close();
+  hangSrv.closeAllConnections?.(); hangSrv.close();
   await sleep(500);
   process.exit(process.exitCode || 0);
 }

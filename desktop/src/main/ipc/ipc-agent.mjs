@@ -1564,9 +1564,31 @@ export function registerAgentIpc({
     };
     // 发送即落盘：用户消息先写进会话（AI 回答失败/中断/关窗都不丢），回答结束再补 assistant
     if (sessionId && userMsg) {
-      if (job) await sessions.appendUserMessage(sessionId, userMsg, messages.findLast((message) => message.role === 'user')?.source);
+      let saved = null;
+      let firstTurn = false;
+      try { firstTurn = ((await sessions.loadSession(sessionId))?.messages || []).every((m) => m.role !== 'user'); } catch { /* 读不到就按非首轮 */ }
+      if (job) saved = await sessions.appendUserMessage(sessionId, userMsg, messages.findLast((message) => message.role === 'user')?.source);
       else {
-        try { await sessions.appendUserMessage(sessionId, userMsg); } catch { /* 落盘失败不阻断对话 */ }
+        try { saved = await sessions.appendUserMessage(sessionId, userMsg); } catch { /* 落盘失败不阻断对话 */ }
+      }
+      // 0.40.2 用户反馈「发出去还叫 New session，点别的会话才刷新」：第一条消息落盘时主进程已经拿它当了临时标题，
+      // 但没告诉界面；AI 起的正式标题又要等整轮回答（常常十几分钟）跑完才开始。现在：发出即推临时标题，
+      // 同时马上并行让 AI 起名（只看用户这句话），不等回答。
+      if (firstTurn && saved?.title) {
+        const provisional = saved.title;
+        getWin()?.webContents.send('finalcheck:session-title', { sessionId, title: provisional });
+        if (!job) {
+          (async () => {
+            try {
+              const title = await store.generateSessionTitle(liveModels.current()?.provider || prov, { user: userMsg, assistant: '' });
+              if (!title || title === provisional) return;
+              const now = await sessions.loadSession(sessionId);
+              if (now?.title && now.title !== provisional) return; // 用户已经手动改过名，不覆盖
+              await sessions.renameSession(sessionId, title);
+              getWin()?.webContents.send('finalcheck:session-title', { sessionId, title });
+            } catch { /* 命名失败保留临时标题 */ }
+          })();
+        }
       }
     }
     if (chatAbort.signal.aborted) return { cancelled: true };
@@ -2154,6 +2176,7 @@ export function registerAgentIpc({
             const s = await sessions.loadSession(sessionId);
             const userCount = (s.messages || []).filter((m) => m.role === 'user').length;
             if (userCount !== 1) return; // 只在第一轮命名，之后（含手动改名）不覆盖
+            if (!job) return; // 0.40.2：交互回合在发出时已并行起过名；这里只兜底后台任务（job）
             const title = await store.generateSessionTitle(liveModels.current()?.provider || prov, { user: userMsg, assistant: out.answer || '' });
             if (!title) return;
             await sessions.renameSession(sessionId, title);

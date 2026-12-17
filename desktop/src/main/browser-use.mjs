@@ -1080,12 +1080,23 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
     if (!contents) return { ok: false, error: NO_BROWSER };
     // 旧路径的 show 语义保持不变（隐藏窗口才有 show 可谈）；内嵌路径由 revealTab 负责可见性
     if (show && state.window && !state.window.isDestroyed()) state.window.show();
-    if (state.host && state.tabId) {
+    let loadNote = '';
+    {
       // 复用同一个标签导航（不每跳都开新标签——那会让右栏堆满）
-      const nav = await state.host.navigateTab(state.tabId, target, { activate: false });
-      if (!nav.ok) return { ok: false, error: nav.error || '导航失败' };
-    } else {
-      await contents.loadURL(target);
+      const nav = state.host && state.tabId
+        ? state.host.navigateTab(state.tabId, target, { activate: false })
+        : contents.loadURL(target).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message || e) }));
+      const loaded = await raceLoad(nav, contents);
+      if (loaded.timeout) {
+        try { contents.stop(); } catch { /* 已关 */ }
+        return { ok: false, error: `打开 ${target} 超过 ${Math.round(LOAD_MAX_MS / 1000)} 秒没有任何响应，已停止加载。多半是网络连不上这个站（比如需要代理才能访问的网站），或者站点暂时打不开。请告诉用户这一点，不要反复重试同一个地址。` };
+      }
+      if (loaded.partial) {
+        // 像人按一下 Esc：挂着的资源放弃掉。不停的话页面一直算「在加载」，读页面的脚本也会跟着干等
+        try { contents.stop(); } catch { /* 已关 */ }
+        loadNote = '页面主体已经出来了，但有资源 8 秒还没加载完（常见于需要代理的站或被拦的第三方脚本），已停止继续加载；先按当前页面内容继续，内容不全可以 browser_navigate 再开一次。';
+      }
+      else if (!loaded.ok) return { ok: false, error: loaded.error || '导航失败' };
     }
     if (waitMs > 0) await setTimeout(waitMs);
     await waitSettled(state);
@@ -1102,6 +1113,7 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
       return { ok: false, error: NAVIGATING };
     }
     markSeen();
+    if (loadNote) result.note = loadNote;
     const looksBroken = await runInPage(state, 'readText', { limit: 600 }).catch(() => null);
     if (looksBroken?.ok && looksBroken.total < 200 && /无效|参数错误|非法|没有.{0,6}权限|no access|invalid|not found|404|forbidden|denied/i.test(looksBroken.text)) {
       result.hint = '这一页像是报错页（参数无效 / 没权限 / 找不到）。如果地址是你自己拼的或从截图里抄的，多半是少了参数：回到上一页（browser_back）用 browser_click 点页面上的入口进去，不要据此判断用户没登录。';
@@ -1112,6 +1124,29 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
     throw error;
   } finally {
     if (state.request === request) state.navigating = false;
+  }
+}
+
+// 0.40.1 用户真机：打开 x.com 卡了 19 分钟——loadURL 要等「全部资源加载完」才返回，没有上限；
+// 直连连不上 / 有一个资源永远挂着，整个 AI 回合就一直停在「Calling browser_navigate」。
+// 现在：服务器回了页面（did-navigate，主文档开始到达；同步脚本挂住时 dom-ready 根本不会来）后最多再等 LOAD_GRACE_MS；完全没响应最多等 LOAD_MAX_MS，然后停止加载并说清楚原因。
+const LOAD_MAX_MS = 30000;
+const LOAD_GRACE_MS = 8000;
+async function raceLoad(nav, contents, { maxMs = LOAD_MAX_MS, graceMs = LOAD_GRACE_MS } = {}) {
+  let onDom = null;
+  const domReady = new Promise((resolve) => { onDom = resolve; try { contents.once('did-navigate', onDom); } catch { /* 拿不到事件就只靠总上限 */ } });
+  const ac = new AbortController();
+  try {
+    return await Promise.race([
+      Promise.resolve(nav).then((r) => r || { ok: true }),
+      domReady.then(() => setTimeout(graceMs, { ok: true, partial: true }, { signal: ac.signal })),
+      setTimeout(maxMs, { timeout: true }, { signal: ac.signal })
+    ]);
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  } finally {
+    ac.abort();
+    try { contents.removeListener('did-navigate', onDom); } catch { /* 已关 */ }
   }
 }
 
