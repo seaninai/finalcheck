@@ -141,20 +141,66 @@ export function applyEdgeIdentityToSession(ses, identity = edgeIdentity()) {
  * Electron 没有现成接口，只能走 CDP 的 Emulation.setUserAgentOverride（右栏内嵌宿主本来就用 debugger 发可信点击）。
  * 必须在第一次 loadURL 之前做，否则首个请求的 Sec-CH-UA 还是 Chromium。
  */
+export function uaOverrideParams(identity) {
+  return { userAgent: identity.userAgent, acceptLanguage: identity.acceptLanguage, platform: 'Win32', userAgentMetadata: identity.metadata };
+}
+
+const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+const followedContents = new WeakSet();
+
+/**
+ * 0.40.4：跨站 iframe / worker 也要同一套身份。
+ * 站点隔离把跨站 iframe（Cloudflare 验证框 challenges.cloudflare.com、各种登录框）放进独立渲染进程，
+ * 页面级的 Emulation.setUserAgentOverride 管不到它们：实测验证框里 navigator.userAgent 是
+ * 「… Electron/33.4.11 …」、userAgentData 只有 Chromium、languages 也和主页面不同——主页面说 Edge、
+ * 验证框说 Electron，Cloudflare 判成自动程序，用户点了勾选框也一直「陷入循环」。
+ * 做法：Target.setAutoAttach（flatten + waitForDebuggerOnStart）让每个子 frame / worker 启动前先停住，
+ * 给它的会话下同一份覆盖，再放行；子会话里也开自动附着，iframe 里再嵌 iframe 同样覆盖。
+ * 放行在 finally 里，覆盖失败也绝不让子页面挂住。
+ */
+function followChildTargets(dbg, identity, send) {
+  dbg.on('message', (_event, method, params) => {
+    if (method !== 'Target.attachedToTarget') return;
+    const sid = params?.sessionId;
+    if (!sid) return;
+    const type = params?.targetInfo?.type || '';
+    (async () => {
+      try {
+        if (type === 'iframe' || type === 'page') {
+          await send('Emulation.setUserAgentOverride', uaOverrideParams(identity), sid);
+          await send('Target.setAutoAttach', AUTO_ATTACH, sid);
+        } else {
+          // worker / service_worker 没有 Emulation 域：Network 域的同名命令同样改 navigator.userAgent(Data)
+          await send('Network.setUserAgentOverride', uaOverrideParams(identity), sid);
+        }
+      } catch { /* 目标已经没了 / 不支持：照样放行 */ } finally {
+        try { await send('Runtime.runIfWaitingForDebugger', {}, sid); } catch { /* 已放行或已销毁 */ }
+      }
+    })();
+  });
+}
+
 export async function applyEdgeIdentityToContents(wc, identity = edgeIdentity()) {
   const dbg = wc?.debugger;
   if (!dbg || wc.isDestroyed?.()) return false;
+  const send = (method, params, sid) => Promise.race([
+    sid ? dbg.sendCommand(method, params, sid) : dbg.sendCommand(method, params),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('CDP 超时')), 2000))
+  ]);
   try {
+    // 整个 webContents（含所有 frame）的 navigator.userAgent 基线；CDP 覆盖之外再兜一层
+    try { wc.setUserAgent?.(identity.userAgent); } catch { /* 测试替身 */ }
     if (!dbg.isAttached()) dbg.attach('1.3');
-    await Promise.race([
-      dbg.sendCommand('Emulation.setUserAgentOverride', {
-        userAgent: identity.userAgent,
-        acceptLanguage: identity.acceptLanguage,
-        platform: 'Win32',
-        userAgentMetadata: identity.metadata
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('CDP 超时')), 2000))
-    ]);
+    // 先开自动附着：它在浏览器进程里处理，空白新标签上也立即返回。
+    // Emulation.* 要等渲染进程起来，新建还没加载过页面的标签上会一直挂着——以前先 await 它，2 秒超时后
+    // 抛错，自动附着就从来没开过（这也是验证框里一直是 Electron 标识的原因）。
+    if (!followedContents.has(wc)) {
+      followedContents.add(wc);
+      followChildTargets(dbg, identity, send);
+      try { await send('Target.setAutoAttach', AUTO_ATTACH); } catch { followedContents.delete(wc); }
+    }
+    // 页面级覆盖：命令排在 CDP 队列里，渲染进程一起来就生效（在首个请求之前）；这里等不到也不算失败
+    await send('Emulation.setUserAgentOverride', uaOverrideParams(identity)).catch(() => {});
     return true;
   } catch { return false; }
 }

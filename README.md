@@ -1,7 +1,7 @@
 <img src="docs/assets/hero.webp" alt="FinalCheck — pre-flight check for code" width="100%">
 
 [![CI](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml)
-![tests](https://img.shields.io/badge/tests-2689%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-2693%20passing-brightgreen)
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 # FinalCheck
@@ -202,7 +202,7 @@ desktop/      Electron app (main / preload / renderer)
 playbooks/    audit playbooks
 integrations/ skill + hook wiring for coding agents
 docs/         ACCEPTANCE.md — tier SSOT; RELIABILITY.md — scope/evidence; CLIENT-ARCHITECTURE.md — client design decisions and lessons
-tests/        node:test suites (2689 passing)
+tests/        node:test suites (2693 passing)
 ```
 
 ## Status

@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.4] - 2026-12-17
+
+### Fixed
+
+- Fixed Cloudflare bot checks in the built-in browser looping forever even after you tick the box (x.com and others): the check widget is a cross-site frame running in its own process, and the browser disguise only covered the main page — the page said "Edge" while the widget exposed "Electron", so Cloudflare flagged it as automation. Every cross-site frame and worker now gets the same Edge identity (user agent, brands, languages) before it starts.
+- Fixed the browser disguise sometimes not applying on a fresh tab: the first disguise command hangs until a page loads, and the old code skipped the remaining steps after that timeout.
+
 ## [0.40.3] - 2026-12-17
 
 ### Fixed

@@ -1,7 +1,7 @@
 <img src="docs/assets/hero.webp" alt="FinalCheck 终检" width="100%">
 
 [![CI](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/seaninai/finalcheck/actions/workflows/ci.yml)
-![tests](https://img.shields.io/badge/tests-2689%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-2693%20passing-brightgreen)
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 # FinalCheck · 终检
@@ -185,7 +185,7 @@ desktop/      Electron 桌面端（main / preload / renderer）
 playbooks/    体检 playbook
 integrations/ 编码 agent 的 skill + hook 接线
 docs/         ACCEPTANCE.md（分级验收的唯一事实源）、RELIABILITY.md（已实现范围与边界）、CLIENT-ARCHITECTURE.md（客户端架构决策与踩坑）
-tests/        node:test 测试（当前 2689 项全绿）
+tests/        node:test 测试（当前 2693 项全绿）
 ```
 
 ## 状态

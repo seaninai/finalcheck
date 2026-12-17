@@ -77,6 +77,14 @@ try {
   }
   console.log('navigate =>', navResult);
   console.log(timeline.join('\n'));
+  // 验证框是跨站 iframe（challenges.cloudflare.com，独立进程）：主页面上的伪装管不到它，单独取一份指纹对比
+  const SIG = `JSON.stringify({ url: location.href.slice(0, 60), ua: navigator.userAgent.slice(-45), brands: navigator.userAgentData?.brands?.map(b => b.brand), chromeKeys: window.chrome ? Object.keys(window.chrome) : null, webdriver: navigator.webdriver, langs: navigator.languages, plugins: navigator.plugins.length })`;
+  for (const t of (await targets()).filter((x) => /challenges\.cloudflare\.com/.test(String(x.url)))) {
+    const fr = connect(t.webSocketDebuggerUrl); await fr.ready;
+    const r = await fr.call('Runtime.evaluate', { returnByValue: true, expression: SIG });
+    console.log(`[${t.type}] =>`, r?.result?.result?.value || JSON.stringify(r).slice(0, 200)); fr.close();
+  }
+  console.log('all targets:', (await targets()).map((t) => t.type + ':' + String(t.url).slice(0, 50)).join(' | '));
   const pageT = (await targets()).find((t) => t.type === 'page' && String(t.url).includes(host.replace(/^www\./, '')));
   if (pageT) {
     const p = connect(pageT.webSocketDebuggerUrl); await p.ready;
