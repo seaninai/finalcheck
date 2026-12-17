@@ -203,6 +203,7 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - **给人看的鼠标**：页面里一个 `fc-ai-cursor` 元素（closed shadow root、`pointer-events:none`、挂在 `<html>` 下，不进快照和正文），每个动作移过去并显示 `action_summary`；截图前自动藏起来。
 - **不动真实键鼠**：网页一律走 BU；run_command 里的键鼠脚本即使有桌面授权，前台是 FinalCheck 自己时也拒绝（见 3.7）。
 - **加载有上限**：导航不等「全部资源加载完」——服务器回了页面后最多再等 8 秒，完全无响应 30 秒停止并说明。
+- **身份要一致，不要更「新」**：内核就是 Chromium 130，只能把「Electron」换成「Edge 130」，不能冒充更新的版本（网站一测新 API 就穿帮）。但同一个页面里所有地方——主页面、跨站 iframe、worker——都必须说同一套话（UA、Client Hints 品牌、语言）。0.40.4 起用 CDP 自动附着给每个子 frame / worker 在启动前下同一份覆盖（见 3.7）。
 
 ### 2.8 自动回合：定时唤醒/后台任务只给只读能力
 
@@ -334,6 +335,9 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 | 0.40.2 | 打开 x.com 卡在「Calling browser_navigate」19 分钟 | `loadURL` 要等页面所有资源加载完才返回，没有上限；直连连不上 / 某个资源永不返回就一直挂 | `raceLoad`：服务器回了页面（`did-navigate`）后最多再等 8 秒，然后 `stop()` 放弃挂住的资源；完全无响应 30 秒停止并告诉 AI「多半是网络连不上」 | 探针：旧版两种情况都卡死；新版 8.3s / 30s 返回 |
 | 0.40.2 | 发出消息后会话还叫「New session」，点别的会话才刷新 | 第一条消息落盘时主进程已拿它当临时标题但没通知界面；AI 起名要等整轮回答（常十几分钟）跑完 | 落盘即推送临时标题，并行让 AI 起名，不等回答 | 探针（回答拖 15 秒）：旧版 15.7s 才有标题；新版 0.4s 临时名、0.6s AI 标题 |
 
+| 0.40.3 | 打开 x.com 一直卡在 Cloudflare「正在进行安全验证」 | 两层叠加：① 用户当时的网络 + 德国机房节点极慢（每个请求首包 2.6–10 秒、带宽 100–340 KB/s），验证脚本十几个请求串起来超时；② 0.40.2 的「主体出来 8 秒后 `stop()`」可能把还没下完的验证脚本掐断 | 页面脚本还能跑就不 `stop()`，让验证 / 懒加载在后台继续；导航结果写明实际存储方式（AI 曾把长期保留说成无痕） | 对照：同网络下本机真 Edge 159 新配置也卡 50 秒 → 当时确实是网络；换网络后带宽 ×4 |
+| 0.40.4 | 网络好了以后：真 Edge 能过，FC 内置浏览器点了勾选框仍「陷入循环」 | 验证框是跨站 iframe（`challenges.cloudflare.com`），站点隔离让它跑在独立进程，页面级 `Emulation.setUserAgentOverride` 管不到：主页面报 Edge 130，验证框里 `navigator.userAgent` 是「… Electron/33.4.11 …」、品牌只有 Chromium、`languages` 也不同 → 判成自动程序。另一个藏着的 bug：空白新标签上 Emulation 命令会挂住，旧代码先 await 它，2 秒超时抛错后后面的步骤全跳过（一直静默失败） | `Target.setAutoAttach({autoAttach, waitForDebuggerOnStart, flatten})`：每个子 frame 启动前停住 → 下 Emulation 覆盖 + 子会话再开自动附着；worker 下 `Network.setUserAgentOverride`；`finally` 里 `Runtime.runIfWaitingForDebugger` 放行。先开自动附着、再发页面覆盖（覆盖等不到不算失败）；`webContents.setUserAgent` 兜底 | `scripts/probe-cloudflare.mjs` 读验证框指纹：修前 Electron → 修后 Edge 且与主页面一致；单测 4 项（旧代码 4/4 失败）；**用户真机：点勾后「验证成功，正在等待 x.com 响应」** |
+
 **这一轮的心得**：
 
 - **「掌控力不强」往往是信息给少了，不是模型笨**。80 字截断的链接、看不见的用户标签、没有 ref 的 div——每一处都逼模型去「绕」（拼网址、evaluate、写脚本），绕的结果就是慢、错、抢鼠标。先查工具给了模型什么，再怀疑模型。
@@ -341,6 +345,10 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - **判卷要看「是不是真实操作」，不只看答案对不对**。模拟站点记录事件的 `isTrusted`：用 evaluate 改 value / 派发 click 都是 false。0.40.0 在闲鱼场景 3/3 答对，但搜索 0/3 是真实输入——只看答案会以为没问题。
 - **任何「等页面」都要有上限**：`loadURL`、`executeJavaScript` 在页面加载中都可能永不返回。外部网络（需要代理的站）是用户环境里的常态，不是边缘情况。
 - **两个 FinalCheck 不能同时跑**（第二个起不来，CDP 报「没起来」）：基准和探针必须串行，后台跑着基准时别再起探针。
+- **反爬 / 人机验证问题先做对照实验，再下结论**。同一网络下：① 本机真浏览器（新配置）能不能过；② 内置浏览器能不能过；③ 测代理的首包时间和带宽（`curl -w %{time_starttransfer} %{speed_download}`）。① 也过不了 → 网络；① 过、② 不过 → 内置浏览器的指纹。这次两个原因先后都出现过：网络差的时候指纹问题被盖住了，网络一好才暴露。
+- **「伪装」要查到每一个执行环境**：主页面看着对，不代表 iframe / worker 也对。查法：远程调试端口的 `/json/list` 里找 `type: iframe` 的目标，分别连上去读 `navigator.userAgent / userAgentData / languages`，和主页面逐项比。
+- **静默吞掉的超时会藏 bug**：`catch { return false }` 让「空白标签上 Emulation 挂住」藏了好几个版本——主页面的覆盖后来自己生效了，看起来一切正常。关键步骤失败至少要能在探针里看到。
+- **人机验证的勾选框不由 AI 点**：测试只能做到「指纹一致、验证框出来」，最后一步必须用户自己点。所以这类修复要让用户装上安装包实测后再发布。
 - **发版命令别跨行串**：`fetch && commit` 失败后，下一行的 `push && tag` 照样执行，会把标签打在旧提交上。提交一次调用、核对 `git log -1`、再单独推送和打标签。
 
 ---
@@ -385,6 +393,8 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - `WebContentsView` 的画面不在主窗口的 CDP 里；要连它自己的 target（`/json/list` 按 URL 找），或者用桌面位图。
 - `browserGoto(url, null, sid)` 走 openTab 分支，**不会**发 `browser-rail-open`；要传 `undefined` 才走 navigate 分支。
 - 页面刷新后 `executeJavaScript` 可能永不返回；所有页面脚本都要有超时。
+- **空白的 webContents 上 `Emulation.*` 命令会一直挂着**，直到渲染进程起来（加载了第一个页面）；`Target.*` 命令在浏览器进程处理，立即返回。新建标签时先发 `Target.*`，Emulation 不要阻塞后续步骤。
+- **页面级 CDP 覆盖不管跨站 iframe**（站点隔离 → 独立进程 → 独立 CDP 目标）。要覆盖必须 `Target.setAutoAttach` + `flatten`，用 `sendCommand(method, params, sessionId)` 发给子会话。
 
 ---
 
@@ -397,6 +407,7 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - **不要为网页任务给桌面操作授权**：网页任务不需要动真实鼠标键盘。桌面授权（`computer_*`）只给微信这类原生应用。0.40.1 起 AI 即使有授权也不能用脚本去点 FinalCheck 自己。
 - **想录演示视频**：让 AI 照常用浏览器工具操作，录屏右栏就能拍到金色鼠标；不需要、也不应该让它动真实鼠标。
 - **需要代理才能打开的网站**（x.com、Google 等）：电脑上的代理要开着。打不开时 0.40.2 起 30 秒内会报「网络连不上这个站」，而不是一直卡住。
+- **Cloudflare「正在进行安全验证」**：出现「请验证您是真人」勾选框就自己点一下（AI 不会替你点）。一直转圈不出勾选框，多半是代理太慢——每个请求首包要好几秒时验证会超时，换个延迟低的节点。点了勾还「陷入循环」，在 0.40.4 之前是内置浏览器的问题，更新即可。登录用「长期保留」标签，验证一次后就不用再过。
 - **看自己装的是哪一版**：设置页或安装目录 `resources/app/package.json` 的 `version`。修复只有更新后才生效（例如 0.40.1 的修复，停在 0.40.0 就用不上）。
 - **遇到怪事最有用的材料**：截图 + 会话名 + 大概时间。项目目录下 `.finalcheck/finalcheck.db` 里有完整的工具调用记录，能精确还原 AI 每一步做了什么、哪一步失败。
 
