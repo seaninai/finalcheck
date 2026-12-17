@@ -6,6 +6,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.1] - 2026-12-17
+
+### Fixed
+
+- Fixed "the AI drove my real mouse and keyboard with a script to click the built-in browser": key and mouse calls hidden in script files (`python humouse.py`, `import hid`) were not scanned, and anything was allowed once desktop control had been granted (e.g. for WeChat); scripts and the local modules they import are now checked, and when FinalCheck itself is in the foreground the script is refused even with a grant, pointing the AI to the browser tools.
+- Fixed "the search box on Xianyu / Taobao keeps saying the reference is stale": the placeholder rotates through trending keywords every few seconds and each change was treated as a different control; placeholders no longer count toward an element's identity, so the AI can type straight into the box.
+- Fixed "scripted divs and spans cannot be clicked": elements that show a pointer cursor (sort menus like "Price ▾", product cards) now get a ref in the snapshot.
+
+### Added
+
+- New browser_hover for menus that only open on hover (sort by price, filters): hover first, then click the menu item.
+- Click, type and hover also accept a CSS selector (e.g. #sort) instead of a ref.
+
+### Improved
+
+- The AI no longer falls back to browser_evaluate to click or type (that hides the AI cursor in the right rail and many sites ignore it); browser_evaluate is now for reading and calculating only.
+- Mock Xianyu (rotating search placeholder, hover-only price sort, product cards re-rendered every 2 s), real model, 3 runs each: 0.40.0 → 0.40.1
+  - All answers correct: 3/3 → 3/3
+  - Search typed for real: 0/3 → 3/3; sort clicked for real: 1/3 → 3/3
+  - "Stale reference" errors: 6 → 0; browser_evaluate calls: 20 → 7; actions shown with the AI cursor: 6 → 13
+  - Median time: 69 s → 56 s; median tool calls: 14 → 10
+
 ## [0.40.0] - 2026-12-17
 
 A major update to the built-in browser: the AI now uses web pages like a person — it clicks through, follows the page you opened instead of building URLs by hand, and you can see where it is clicking.

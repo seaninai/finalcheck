@@ -144,3 +144,56 @@ test('主进程：跟随用户的标签、点开新标签自动跟过去、旧 r
   assert.match(source, /export async function screenshot[\s\S]{0,600}hideCursor/);
   assert.match(source, /无效\|参数错误\|非法/, 'navigate 打开报错页时给提示');
 });
+
+// ---------- 0.40.1：用户真机（闲鱼）暴露的三件事 ----------
+test('搜索框轮播提示词（placeholder）不让 ref 失效——闲鱼首页 browser_type 连续两次「引用已失效」', { skip }, async () => {
+  const r = await inPage('<body><form><input placeholder="迪卡侬mt100背包"><button>搜索</button></form></body>', async (s) => {
+    const tree = s.snapshot({ maxNodes: 220, includeText: true, query: '' }).tree;
+    const ref = (tree.match(/textbox "迪卡侬mt100背包" \[ref=([^\]]+)\]/) || [])[1];
+    document.querySelector('input').setAttribute('placeholder', 'iPhone 16 Pro');
+    const typed = await s.prepareType(ref);
+    return { ref, typedOk: typed?.ok !== false, error: typed?.error };
+  });
+  assert.ok(r.ref);
+  assert.equal(r.typedOk, true, r.error);
+});
+
+test('换了真正的名字（按钮文字变了）仍然判失效，不会点错', { skip }, async () => {
+  const r = await inPage('<body><button>保存</button></body>', async (s) => {
+    const tree = s.snapshot({ maxNodes: 220, includeText: true, query: '' }).tree;
+    const ref = (tree.match(/button "保存" \[ref=([^\]]+)\]/) || [])[1];
+    document.querySelector('button').textContent = '删除';
+    return await s.prepareClick(ref);
+  });
+  assert.equal(r.ok, false);
+});
+
+test('browser_hover 接好了；browser_evaluate 说明里明确不用来点和填；提示词禁止动真实键鼠', () => {
+  assert.match(service, /name: 'browser_hover'/);
+  assert.match(tools, /tools\.browser_hover = /);
+  assert.match(source, /export async function hover\(ref/);
+  const ev = service.match(/name: 'browser_evaluate', description: '([^']+)'/)[1];
+  assert.match(ev, /^只用来读和算/);
+  assert.match(ev, /不要用它点击、填表/);
+  const nav = service.match(/name: 'browser_navigate', description: '([^']+)'/)[1];
+  assert.match(nav, /操作网页不动用户的真实鼠标键盘/);
+});
+
+test('挂了脚本的 div / span（鼠标是手指）也有 ref；里面的字不重复出 ref；CSS 选择器能换成 ref', { skip }, async () => {
+  const r = await inPage(`<body><div class="bar"><span id="sort" style="cursor:pointer">价格 <b>▾</b></span><span>共 24 件</span></div>
+    <div class="card" style="cursor:pointer"><div>¥2380</div><div>货号 DF80</div></div></body>`, async (s) => {
+    const tree = s.snapshot({ maxNodes: 220, includeText: true, query: '' }).tree;
+    const bySel = s.refBySelector('#sort');
+    const many = s.refBySelector('span');
+    const prepared = await s.prepareClick(bySel.ref);
+    return { tree, bySel, many, prepared };
+  });
+  assert.match(r.tree, /- clickable "价格 ▾" \[ref=/);
+  assert.match(r.tree, /- clickable "¥2380 货号 DF80" \[ref=/);
+  assert.equal((r.tree.match(/\[ref=/g) || []).length, 2, r.tree);
+  assert.doesNotMatch(r.tree, /clickable "共 24 件"/);
+  assert.equal(r.bySel.ok, true);
+  assert.equal(r.prepared.ok, true);
+  assert.equal(r.many.ok, false);
+  assert.match(r.many.error, /匹配到 \d+ 个元素/);
+});

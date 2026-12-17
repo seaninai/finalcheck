@@ -50,6 +50,43 @@ export function collectInjectedScriptBodies(cmd, cwd = null) {
       if (found?.body) { files.push(found.abs); bodies.push(found.body); }
     }
   }
+  // ①b 0.40.1：直接跟在解释器后面的脚本（python humouse.py click 1 2 / node x.js / powershell x.ps1），
+  //     以及 python 代码里 import 的同目录本地模块（python -c "import hid; hid.click(...)"）。
+  //     真机实证：键鼠调用全写在 hid.py / humouse.py 里，命令行只有 python 和函数名，旧闸扫不到。
+  //     相对路径按命令里最近一次 cd 解析（cd /d/work/_video && python …），git-bash 的 /d/ 换成 D:/。
+  const seen = new Set(files);
+  const addFile = (p, base) => {
+    const found = readScriptBody(p, base);
+    if (!found?.body || seen.has(found.abs)) return null;
+    seen.add(found.abs); files.push(found.abs); bodies.push(found.body);
+    return found;
+  };
+  const addImports = (code, base) => {
+    const names = new Set();
+    for (const m of String(code).matchAll(/^\s*(?:from\s+([A-Za-z_]\w*)\s+import|import\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*))/gm)) {
+      for (const n of String(m[1] || m[2] || '').split(',')) names.add(n.trim());
+    }
+    for (const n of [...names].slice(0, 20)) addFile(n + '.py', base);
+  };
+  let segCwd = cwd;
+  let pyCwd = null;
+  for (const seg of text.split(/&&|\|\||;|\|/)) {
+    const t = seg.trim();
+    const cd = /^cd\s+(?:\/d\s+)?(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(t);
+    if (cd) {
+      const raw = (cd[1] || cd[2] || cd[3]).replace(/^\/([a-zA-Z])(?=\/|$)/, (_, d) => d.toUpperCase() + ':');
+      segCwd = path.isAbsolute(raw) ? raw : path.join(segCwd || process.cwd(), raw);
+      continue;
+    }
+    if (!/(?:^|[\s"'(])(?:python3?|py|node|powershell|pwsh|cscript|wscript)(?:\.exe)?\b/i.test(t)) continue;
+    if (pyCwd === null && /(?:^|[\s"'(])(?:python3?|py)(?:\.exe)?\b/i.test(t)) pyCwd = segCwd;
+    for (const m of t.matchAll(/(?:"([^"]+\.(?:py|pyw|ps1|js|mjs|cjs|vbs))"|'([^']+\.(?:py|pyw|ps1|js|mjs|cjs|vbs))'|([^\s'"&|;<>]+\.(?:py|pyw|ps1|js|mjs|cjs|vbs)))(?=\s|$)/gi)) {
+      const found = addFile(m[1] || m[2] || m[3], segCwd);
+      if (found && /\.pyw?$/i.test(found.abs)) addImports(found.body, path.dirname(found.abs));
+    }
+  }
+  // python -c 的代码里有 ; 和换行，按段切会切碎：整条命令一起找 import（相对第一次出现 python 时的目录）
+  if (pyCwd !== null) addImports(text.replace(/;\s*/g, '\n'), pyCwd);
   // ② 内联 heredoc 正文（<<[-]TAG … TAG）：python - <<'PY' 这类把脚本贴在命令里的写法
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -105,6 +142,16 @@ export async function desktopBypassVerdict(cmd, runCwd = null, getDesktopToolsAs
     let injectionGranted = [];
     if (!strict && typeof getDesktopToolsAsync === 'function') {
       try { injectionGranted = (await getDesktopToolsAsync())?.computerUse?.grantedApps?.() ?? []; } catch { /* ignore */ }
+    }
+    // 0.40.1：有桌面授权也不行的一种——前台是 FinalCheck 自己（右栏内置浏览器就在这个窗口里）。
+    // 真机：用户为发微信授过桌面操作，模型随后写 hid.py 用真实鼠标键盘去点内置浏览器里的闲鱼，
+    // 抢走用户的鼠标；内置浏览器有自己的 browser_* 和 AI 鼠标，不需要也不允许动真实键鼠。
+    if (injectionGranted.length && typeof getDesktopToolsAsync === 'function') {
+      let fg = null;
+      try { fg = await (await getDesktopToolsAsync())?.computerUse?.foregroundContext?.(); } catch { /* 读不到前台就按原规则 */ }
+      if (fg?.ok && (Number(fg.pid) === process.pid || /finalcheck|electron/i.test(String(fg.process || '')))) {
+        return { error: '前台是 FinalCheck 自己的窗口（右栏内置浏览器在这里）。操作网页一律用 browser_click / browser_type / browser_hover / browser_scroll / browser_press——它们不动用户的真实鼠标键盘，右栏里还有 AI 鼠标让用户看见每一步。不要写脚本模拟键鼠去点内置浏览器；要录演示视频，直接录屏右栏，同时用 browser_* 操作即可。', deniedBy: 'policy', redirect: 'browser_tools' };
+      }
     }
     if (!injectionGranted.length) {
       return { error: '命令在模拟键鼠/前台操作（keybd_event/SendInput/SetForegroundWindow 等）。这会绕过桌面操作的三层安全防线——必须先 computer_request_access 获得桌面操作授权（CU 会话内放行），或改用 computer_* 工具。', deniedBy: 'policy' };

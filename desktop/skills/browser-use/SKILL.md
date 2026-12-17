@@ -64,6 +64,9 @@ description_en: Automate web pages with the browser_* tools. It uses FinalCheck'
 - **看完回列表用 `browser_back`**，不要手写列表页地址。
 - **读内容用 `browser_read_text`**：快照每段文字只给前 300 字，长题干、文章、表格请用它（分页：`offset` / `nextOffset`）。
 - **滚动 / 按键**：`browser_scroll`（真实滚轮，懒加载、滚动区都能滚；传 ref 滚到某元素）、`browser_press`（Enter 提交、Escape 关弹窗、方向键选下拉项）。
+- **悬停菜单用 `browser_hover`**：排序（价格从低到高）、筛选这类鼠标移上去才展开的菜单，先 hover 再用返回快照里的菜单项 ref 点。
+- **点击 / 输入不要用 `browser_evaluate`**：它只用来读和算。用 JS 改 value、派发 click，用户看不到 AI 鼠标，网站也常常不认。ref 失效就重新 snapshot（0.40.1 起搜索框轮播提示词不再让 ref 失效）。
+- **不动用户的真实鼠标键盘**：不要用 computer_* 或脚本（ctypes / pyautogui）点内置浏览器；要录演示视频，照常用 browser_* 操作、录屏右栏即可（前台是 FinalCheck 时，run_command 里的键鼠脚本会被直接拒绝）。
 - **标签**：`browser_tabs` 看右栏有哪些标签、用户在看哪个、你在操作哪个；需要时 switch / close。
 - **报错页别误判**：打开后是「无效的参数 / 没有权限 / 404」，先怀疑地址不完整，回上一页点进去；**不要据此断定用户没登录，也不要让用户截图**。
 - 用户在右栏能看到一个金色鼠标：你每次点击、输入、滚动，它都会移到那里并显示这一步在做什么（`action_summary` 会作为标签显示，写清楚一点）。截图时鼠标会自动藏起来，不影响你判断页面。

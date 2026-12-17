@@ -59,7 +59,7 @@ export function forSession(sessionId) {
   const methods = {
     isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo,
     activeTabId, listTabs, openTab, switchTabTo, viewTab, tabFocusInfo, closeTab, gotoTab, reloadTab, navTab, closePanel,
-    readText, scroll, pressKey, back, aiTabs
+    readText, scroll, pressKey, back, aiTabs, hover
   };
   return Object.fromEntries(Object.entries(methods).map(([key, method]) => [
     key, (...args) => scopeContext.run(sessionId ?? null, () => method(...args))
@@ -73,7 +73,7 @@ export function forSession(sessionId) {
  */
 export function forAgent(sessionId, agent, { isolate = false } = {}) {
   const store = { key: `${sessionId ?? ''}::agent::${agent}${isolate ? '::iso' : ''}`, sessionId: sessionId ?? null, agent: String(agent), isolate: isolate === true };
-  const methods = { isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo, activeTabId, readText, scroll, pressKey, back, aiTabs };
+  const methods = { isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo, activeTabId, readText, scroll, pressKey, back, aiTabs, hover };
   return Object.fromEntries(Object.entries(methods).map(([key, method]) => [
     key, (...args) => scopeContext.run(store, () => method(...args))
   ]));
@@ -280,7 +280,7 @@ function createPageState(salt) {
   const actionRoles = new Set([
     'button', 'checkbox', 'combobox', 'link', 'menuitem', 'menuitemcheckbox',
     'menuitemradio', 'option', 'radio', 'searchbox', 'slider', 'spinbutton',
-    'switch', 'tab', 'textbox', 'treeitem'
+    'switch', 'tab', 'textbox', 'treeitem', 'clickable'
   ]);
   const structuralTags = new Set([
     'a', 'article', 'aside', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5',
@@ -449,12 +449,27 @@ function createPageState(salt) {
     if (tag === 'progress') return 'progressbar';
     if (tag === 'summary') return 'button';
     if (tag === 'select') return element.multiple || element.size > 1 ? 'listbox' : 'combobox';
-    if (tag !== 'input') return tag;
+    if (tag !== 'input') return pointerish(element, tag) ? 'clickable' : tag;
     if (['button', 'image', 'reset', 'submit'].includes(element.type)) return 'button';
     if (element.type === 'number') return 'spinbutton';
     if (element.type === 'range') return 'slider';
     if (element.type === 'search') return 'searchbox';
     return textInputTypes.has(element.type) ? 'textbox' : element.type;
+  }
+
+  // 0.40.1：网站常用挂了脚本的 div / span 当按钮（排序菜单、商品卡片、标签页），没有 role、不是 <a>/<button>，
+  // 以前快照里只是「- text」没有 ref，AI 点不了也悬停不了，只能退回 browser_evaluate 改 DOM。
+  // 判据：鼠标移上去是手指（cursor:pointer），且父元素不是（只取最外层那个，里面的字不重复出 ref）。
+  const plainTags = new Set(['div', 'span', 'li', 'i', 'em', 'b', 'strong', 'p', 'img', 'svg', 'label', 'dd', 'dt', 'td', 'section', 'article', 'figure', 'small', 'font']);
+  function pointerish(element, tag) {
+    if (!plainTags.has(tag)) return false;
+    try {
+      if (getComputedStyle(element).cursor !== 'pointer') return false;
+      const parent = element.parentElement;
+      if (parent && getComputedStyle(parent).cursor === 'pointer') return false;
+      return normalize(element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || element.getAttribute('alt')).length > 0
+        || tag === 'img' || tag === 'svg';
+    } catch { return false; }
   }
 
   function referencedLabel(element) {
@@ -487,6 +502,10 @@ function createPageState(salt) {
   }
 
   function identityOf(element, role, name, href) {
+    // 0.40.1：名字只来自 placeholder 时不算身份——搜索框轮播热搜词（闲鱼「迪卡侬mt100背包」→「iPhone 16」）
+    // 不代表换了一个控件；以前一轮播就判 ref 失效，AI 只好退回 browser_evaluate 改 DOM（用户看不到鼠标）。
+    const hint = normalize(element.getAttribute?.('placeholder'));
+    if (hint && name === hint) name = '';
     const context = [];
     const rowTags = ['li', 'tr'];
     for (let ancestor = element.parentElement; ancestor && context.length < 8; ancestor = ancestor.parentElement) {
@@ -649,6 +668,18 @@ function createPageState(salt) {
     refs.set(ref, entry);
     globalThis.__fcRebind = { ok: true, matches: 1 };
     return true;
+  }
+
+  /** 0.40.1：把 CSS 选择器换成 ref（找不到 / 多个时报错，不猜）。 */
+  function refBySelector(selector) {
+    let list = [];
+    try { list = Array.from(document.querySelectorAll(String(selector))).filter((el) => visible(el)); } catch { return failure('不是合法的 ref，也不是合法的 CSS 选择器：' + String(selector).slice(0, 60)); }
+    if (!list.length) return failure('页面上找不到这个选择器对应的可见元素：' + String(selector).slice(0, 60));
+    if (list.length > 1) return failure('这个选择器匹配到 ' + list.length + ' 个元素，换个更具体的，或先 browser_snapshot 拿 ref');
+    const element = list[0];
+    const editable = element.isContentEditable && !element.parentElement?.isContentEditable;
+    const role = roleOf(element, element.localName.toLowerCase(), editable);
+    return { ok: true, ref: refFor(element, identityOf(element, role, labelOf(element, role, true), linkTarget(element))) };
   }
 
   function receivesClick(element) {
@@ -897,7 +928,7 @@ function createPageState(salt) {
     return cursor(r.left + Math.min(r.width / 2, 40), r.top + r.height / 2, label, 'move');
   }
 
-  return { snapshot: readTree, click: clickElement, typeInto: typeInElement, prepareClick, prepareType, readValue,
+  return { snapshot: readTree, click: clickElement, typeInto: typeInElement, prepareClick, prepareType, readValue, refBySelector,
     readText: pageReadText, scrollToRef, viewport, scrollFallback, cursor, hideCursor, cursorAtRef,
     netProbe: () => ({ ready: document.readyState, mutations: mutationCount, resources: performance.getEntriesByType('resource').length }) };
 }
@@ -1203,12 +1234,25 @@ async function trustedDelete(dbg) {
 
 const squash = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
+const REF_SHAPE = /^e[0-9a-z]+-[0-9a-z]+$/i;
+/** ref 不像 ref（#sort、.price-tab、button[type=submit]）→ 当 CSS 选择器换成 ref；返回 { ref } 或错误结果。 */
+async function resolveRef(state, ref) {
+  const raw = String(ref || '').trim();
+  if (!raw || REF_SHAPE.test(raw)) return { ref: raw };
+  const r = await runInPage(state, 'refBySelector', raw);
+  if (!r) return { error: { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' } };
+  return r.ok ? { ref: r.ref } : { error: r };
+}
+
 export async function click(ref, { observe = false, label = '' } = {}) {
   const note = syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
   const state = currentScope().active;
   const routed = routeRefToTab(state, ref);
   if (!canAct(state)) return { ok: false, error: NAVIGATING };
+  const resolved = await resolveRef(state, ref);
+  if (resolved.error) return resolved.error;
+  ref = resolved.ref;
   const request = state.request;
   const action = ++state.action;
   let result = null;
@@ -1267,8 +1311,10 @@ export async function typeInto(ref, text) {
   const state = currentScope().active;
   routeRefToTab(state, ref);
   if (!canAct(state)) return { ok: false, error: NAVIGATING };
+  const resolved = await resolveRef(state, ref);
+  if (resolved.error) return resolved.error;
   state.action++;
-  const target = String(ref || '');
+  const target = String(resolved.ref || '');
   const value = String(text);
   await showCursor(state, 'cursorAtRef', target, '输入「' + value.slice(0, 20) + (value.length > 20 ? '…' : '') + '」');
   const dbg = await trustedChannel(state);
@@ -1403,7 +1449,9 @@ export async function scroll({ direction = 'down', amount = 1, ref = '' } = {}) 
   const state = currentScope().active;
   if (!canAct(state)) return { ok: false, error: NAVIGATING };
   if (ref) {
-    const r = await runInPage(state, 'scrollToRef', String(ref));
+    const resolved = await resolveRef(state, ref);
+    if (resolved.error) return resolved.error;
+    const r = await runInPage(state, 'scrollToRef', String(resolved.ref));
     if (!r?.ok) return r || { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' };
     await showCursor(state, 'cursor', r.x, r.y, '滚到「' + String(r.text || '').replace(/\s+/g, ' ').trim().slice(0, 20) + '」');
     return withNote({ ok: true, scrolledTo: String(ref) }, note);
@@ -1439,6 +1487,31 @@ const KEYS = {
   pagedown: ['PageDown', 'PageDown', 34], pageup: ['PageUp', 'PageUp', 33], home: ['Home', 'Home', 36], end: ['End', 'End', 35]
 };
 /** 0.40：按一个键（回车提交、Esc 关弹窗、Tab 换焦点、方向键选下拉项…），发真实键盘事件。 */
+/** 0.40.1：把鼠标停在元素上（真实 mouseMoved），给「移上去才展开」的下拉菜单用；之后快照拿菜单项 ref 再点。 */
+export async function hover(ref, { label = '' } = {}) {
+  const note = syncWithUser();
+  if (!isOpen()) return { ok: false, error: NO_BROWSER };
+  const state = currentScope().active;
+  const routed = routeRefToTab(state, ref);
+  if (!canAct(state)) return { ok: false, error: NAVIGATING };
+  const resolved = await resolveRef(state, ref);
+  if (resolved.error) return resolved.error;
+  ref = resolved.ref;
+  const dbg = await trustedChannel(state);
+  if (!dbg) return { ok: false, error: '这个页面拿不到真实鼠标通道，试试 browser_click 直接点' };
+  const prepared = await runInPage(state, 'prepareClick', String(ref || ''));
+  if (!prepared) return { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' };
+  if (!prepared.ok) return prepared;
+  await showCursor(state, 'cursor', prepared.x, prepared.y, label || ('指向「' + squash(prepared.text).slice(0, 24) + '」'));
+  try {
+    await cdp(dbg, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: prepared.x, y: prepared.y, button: 'none', buttons: 0 });
+  } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  await setTimeout(350);
+  const observation = await readSnapshot(state, { maxNodes: 160 }).catch(() => null);
+  return withNote({ ok: true, x: Math.round(prepared.x), y: Math.round(prepared.y), ...(observation?.ok ? { snapshot: observation } : {}),
+    note: '鼠标已停在这里；展开的菜单项在 snapshot 里，直接用它们的 ref 点（鼠标停着菜单不会收起）。', ...(routed ? { followed: routed } : {}) }, note);
+}
+
 export async function pressKey(key) {
   const note = syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };

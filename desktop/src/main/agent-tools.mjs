@@ -2361,6 +2361,12 @@ ${expr.slice(0, 400)}`, ...approvalScope });
       const r = await withDesktopTool('browserUse', (b) => b.pressKey(key))(args, {});
       return r || { error: '浏览器需要 FinalCheck 桌面端' };
     };
+    tools.browser_hover = async (args) => {
+      const ref = String(args?.ref || '').trim();
+      if (!ref) return { error: '缺少 ref' };
+      const r = await withDesktopTool('browserUse', (b, a) => b.hover(ref, { label: typeof a?.action_summary === 'string' ? a.action_summary.slice(0, 40) : '' }))(args, {});
+      return r || { error: '浏览器需要 FinalCheck 桌面端' };
+    };
     tools.browser_back = async (args) => {
       const real = await realConnected();
       if (real?.backReal) { try { return await real.backReal(); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } }
