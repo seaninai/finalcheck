@@ -205,6 +205,23 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - **加载有上限**：导航不等「全部资源加载完」——服务器回了页面后最多再等 8 秒，完全无响应 30 秒停止并说明。
 - **身份要一致，不要更「新」**：内核就是 Chromium 130，只能把「Electron」换成「Edge 130」，不能冒充更新的版本（网站一测新 API 就穿帮）。但同一个页面里所有地方——主页面、跨站 iframe、worker——都必须说同一套话（UA、Client Hints 品牌、语言）。0.40.4 起用 CDP 自动附着给每个子 frame / worker 在启动前下同一份覆盖（见 3.7）。
 
+**伪装 vs 不伪装：风控查的是「前后一致」，不是「是不是 Electron」**
+
+对照：ZCode 的内置浏览器同样是 Electron 的网页视图，**完全不伪装**（UA 明写 `ZCode/4.x … Chrome/152 … Electron/44`），却能过 x.com 的 Cloudflare 验证；FC 0.40.3 及以前伪装成 Edge，反而过不了。
+
+| | 内核 | 自称 | 主页面与验证框是否一致 | Cloudflare |
+|---|---|---|---|---|
+| ZCode | Chromium 152（Electron 44） | Electron（不伪装） | 一致 | 过 |
+| FC ≤ 0.40.3 | Chromium 130（Electron 33） | 主页面 Edge 130，验证框露出 Electron 33 | **自相矛盾** | 循环 |
+| FC 0.40.4 | Chromium 130（Electron 33） | 处处 Edge 130 | 一致 | 过（用户实测） |
+
+结论：
+
+- **半吊子伪装比不伪装更糟**。风控能接受「一个老实的 Chromium 程序」，接受不了「同一页面里两套说法」。要伪装就得覆盖到每一个执行环境（主页面、跨站 iframe、worker、请求头），漏一处就是最强的机器人信号。
+- **为什么 FC 仍然保留伪装**：0.33.5 的用户反馈——同一台电脑、同一个网络，Edge 能登 Reddit，FC 内置浏览器被 reCAPTCHA 卡住；当时的信号是 UA 里的「Electron/33 FinalCheck」、品牌里没有 Microsoft Edge、`navigator.plugins` 为空。伪装修的是这一类「按特征判断不是正常浏览器」的站。
+- **伪装修不了的**：Google 登录页专门拦嵌入式浏览器，靠的不只是 UA；这类站用「真 Edge 模式」（独立配置的真 Edge 窗口）。
+- **内核新旧本身也是信号**：ZCode 能不伪装就过，一半是因为内核新。FC 只能如实报「Edge 130」（报更新的版本会被新 API 检测戳穿），所以真正的长期解法是**升级 Electron 内核**，升级后伪装成新版 Edge 也更像。这是单独一轮大升级（跨 11 个大版本：better-sqlite3 重编译、WebContentsView / debugger / 截图接口变化、安装包与自动更新重验），尚未做。
+
 ### 2.8 自动回合：定时唤醒/后台任务只给只读能力
 
 定时唤醒、后台任务完成通知触发的回合，是「没人看着」的回合。默认只给只读工具集；写文件、删改、联网命令要审批，而审批没人点。
