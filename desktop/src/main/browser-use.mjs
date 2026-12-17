@@ -58,7 +58,8 @@ function partitionFor(scope, partition) {
 export function forSession(sessionId) {
   const methods = {
     isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo,
-    activeTabId, listTabs, openTab, switchTabTo, viewTab, tabFocusInfo, closeTab, gotoTab, reloadTab, navTab, closePanel
+    activeTabId, listTabs, openTab, switchTabTo, viewTab, tabFocusInfo, closeTab, gotoTab, reloadTab, navTab, closePanel,
+    readText, scroll, pressKey, back, aiTabs
   };
   return Object.fromEntries(Object.entries(methods).map(([key, method]) => [
     key, (...args) => scopeContext.run(sessionId ?? null, () => method(...args))
@@ -72,7 +73,7 @@ export function forSession(sessionId) {
  */
 export function forAgent(sessionId, agent, { isolate = false } = {}) {
   const store = { key: `${sessionId ?? ''}::agent::${agent}${isolate ? '::iso' : ''}`, sessionId: sessionId ?? null, agent: String(agent), isolate: isolate === true };
-  const methods = { isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo, activeTabId };
+  const methods = { isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo, activeTabId, readText, scroll, pressKey, back, aiTabs };
   return Object.fromEntries(Object.entries(methods).map(([key, method]) => [
     key, (...args) => scopeContext.run(store, () => method(...args))
   ]));
@@ -560,12 +561,13 @@ function createPageState(salt) {
           if (tag === 'input' && !isSecretInput(element) && element.value) {
             line += ` value=${JSON.stringify(String(element.value).slice(0, 40))}`;
           }
-          if (href) line += ` href=${JSON.stringify(href.slice(0, 80))}`;
+          // 0.40：链接给全（最多 400 字）。以前截成 80 字且不标注，AI 照抄半截地址 → 站点报「无效的参数」
+          if (href) line += href.length > 400 ? ` href=${JSON.stringify(href.slice(0, 400) + '…')} [链接过长已截断：用 ref 点击打开]` : ` href=${JSON.stringify(href)}`;
           lines.push(line);
           childDepth++;
           if (includeText && content) {
             if (lines.length === maxNodes) { truncated = true; break; }
-            lines.push(`${'  '.repeat(childDepth)}${content.slice(0, 100)}`);
+            lines.push(`${'  '.repeat(childDepth)}${content.length > 300 ? content.slice(0, 300) + '…（更多用 browser_read_text）' : content}`);
           }
         }
       }
@@ -578,7 +580,7 @@ function createPageState(salt) {
           if (textLines >= textBudget) textOmitted++;
           else {
             if (lines.length === maxNodes) { truncated = true; break; }
-            lines.push(`${'  '.repeat(childDepth)}- text ${JSON.stringify(text.slice(0, 160))}`);
+            lines.push(`${'  '.repeat(childDepth)}- text ${JSON.stringify(text.length > 300 ? text.slice(0, 300) + '…（更多用 browser_read_text）' : text)}`);
             textLines++;
           }
         }
@@ -595,7 +597,7 @@ function createPageState(salt) {
       }
     }
     return { title: document.title, url: location.href, tree: lines.join('\n'), nodeCount: lines.length, truncated,
-      ...(textOmitted ? { textOmitted, textNote: `还有 ${textOmitted} 段文字没列出：用 query 参数按关键字查，或用 browser_evaluate 读取` } : {}),
+      ...(textOmitted ? { textOmitted, textNote: `还有 ${textOmitted} 段文字没列出：读正文用 browser_read_text，找控件用 query 参数按关键字查` } : {}),
       rebindDebug: globalThis.__fcRebind || null,
       probe: { mutations: mutationCount, ready: document.readyState, resources: performance.getEntriesByType('resource').length } };
   }
@@ -803,7 +805,100 @@ function createPageState(salt) {
     return { ok: true, value: String(editable ? element.textContent : element.value).slice(0, 40) };
   }
 
+  // ---------- 0.40：读正文（含同源 iframe），分页返回 ----------
+  function pageText() {
+    const parts = [];
+    const walk = (doc, depth) => {
+      if (!doc?.body || depth > 3) return;
+      parts.push(doc.body.innerText || '');
+      for (const frame of doc.querySelectorAll('iframe, frame')) {
+        try { walk(frame.contentDocument, depth + 1); } catch { /* 跨域框架读不到 */ }
+      }
+    };
+    walk(document, 0);
+    return parts.join('\n').replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function pageReadText({ offset = 0, limit = 8000 } = {}) {
+    const all = pageText();
+    const start = Math.max(0, Math.min(all.length, Math.floor(Number(offset)) || 0));
+    const size = Math.max(500, Math.min(30000, Math.floor(Number(limit)) || 8000));
+    const end = Math.min(all.length, start + size);
+    return { ok: true, title: document.title, url: location.href, total: all.length, offset: start, text: all.slice(start, end),
+      ...(end < all.length ? { more: true, nextOffset: end } : { more: false }) };
+  }
+  // 滚到某个元素（给 browser_scroll 的 ref 用）：返回它现在的位置，主进程据此画鼠标
+  async function scrollToRef(ref) {
+    const entry = refs.get(ref);
+    const error = checkAction(ref, entry);
+    if (error) return error;
+    entry.element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    await new Promise((resume) => { requestAnimationFrame(() => resume()); setTimeout(resume, 100); });
+    const r = entry.element.getBoundingClientRect();
+    return { ok: true, x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 20), text: (entry.element.innerText || '').slice(0, 40) };
+  }
+  function viewport() {
+    const se = document.scrollingElement || document.documentElement;
+    return { ok: true, width: innerWidth, height: innerHeight, scrollY: Math.round(se?.scrollTop || 0), maxY: Math.max(0, Math.round((se?.scrollHeight || 0) - innerHeight)) };
+  }
+  function scrollFallback(dy) { (document.scrollingElement || document.documentElement).scrollBy(0, dy); return viewport(); }
+
+  // ---------- 0.40：给人看的鼠标 ----------
+  // 用户要能看见 AI 在网页里点了哪、在干什么。只画不拦：pointer-events:none，挂在 <html> 下（快照从 body 走，
+  // 读正文用 body.innerText，都不会把它算进去）；元素在 isolated world 里建，页面脚本拿不到它的句柄。
+  let cursorHost = null;
+  let cursorLast = null;
+  let cursorFade = 0;
+  function cursorParts() {
+    if (cursorHost?.isConnected && cursorHost.__fcParts) return cursorHost.__fcParts;
+    // 同一文档里换过 world（SPA 换路由）会留下旧的那个：先清掉，保证只有一个鼠标
+    for (const old of document.querySelectorAll('fc-ai-cursor')) old.remove();
+    cursorHost = document.createElement('fc-ai-cursor');
+    cursorHost.setAttribute('aria-hidden', 'true');
+    cursorHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;display:block';
+    const root = cursorHost.attachShadow({ mode: 'closed' });
+    root.innerHTML = '<style>'
+      + '.c{position:fixed;left:0;top:0;pointer-events:none;transition:transform .16s cubic-bezier(.2,.7,.3,1),opacity .25s;will-change:transform}'
+      + '.c svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}'
+      + '.t{position:absolute;left:24px;top:22px;white-space:nowrap;max-width:300px;overflow:hidden;text-overflow:ellipsis;font:600 13px/1.3 system-ui,"Microsoft YaHei",sans-serif;color:#1b1406;background:#e8b84a;border-radius:6px;padding:3px 8px;box-shadow:0 2px 8px rgba(0,0,0,.3)}'
+      + '.t:empty{display:none}'
+      + '.r{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border:3px solid #e8b84a;border-radius:50%;opacity:0;pointer-events:none}'
+      + '.r.go{animation:fcr .7s ease-out}'
+      + '@keyframes fcr{from{transform:var(--p) scale(.3);opacity:1}to{transform:var(--p) scale(1.7);opacity:0}}'
+      + '</style><div class="r"></div><div class="c"><svg width="28" height="28" viewBox="0 0 24 24"><path d="M4 2l15 9-6.5 1.6L9.8 19z" fill="#e8b84a" stroke="#1b1406" stroke-width="1.4" stroke-linejoin="round"/></svg><div class="t"></div></div>';
+    (document.documentElement || document.body).appendChild(cursorHost);
+    cursorHost.__fcParts = { c: root.querySelector('.c'), t: root.querySelector('.t'), r: root.querySelector('.r') };
+    return cursorHost.__fcParts;
+  }
+  function cursor(x, y, label = '', kind = 'move') {
+    try {
+      const p = cursorParts();
+      cursorHost.style.display = 'block';
+      const to = { x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) };
+      if (!cursorLast) { p.c.style.transition = 'none'; p.c.style.transform = 'translate(' + Math.max(0, to.x - 80) + 'px,' + Math.max(0, to.y - 50) + 'px)'; void p.c.offsetWidth; p.c.style.transition = ''; }
+      p.c.style.opacity = '1';
+      p.c.style.transform = 'translate(' + to.x + 'px,' + to.y + 'px)';
+      p.t.textContent = String(label || '').slice(0, 60);
+      if (kind === 'click') {
+        p.r.style.setProperty('--p', 'translate(' + to.x + 'px,' + to.y + 'px)');
+        p.r.classList.remove('go'); void p.r.offsetWidth; p.r.classList.add('go');
+      }
+      cursorLast = to;
+      clearTimeout(cursorFade);
+      cursorFade = setTimeout(() => { try { p.c.style.opacity = '0.35'; p.t.textContent = ''; } catch { /* 页面已换 */ } }, 4000);
+    } catch { /* 画不出来不影响操作 */ }
+    return { ok: true };
+  }
+  function hideCursor() { if (cursorHost) cursorHost.style.display = 'none'; return { ok: true }; }
+  function cursorAtRef(ref, label) {
+    const entry = refs.get(ref);
+    const el = entry?.element;
+    if (!el?.isConnected) return { ok: false };
+    const r = el.getBoundingClientRect();
+    return cursor(r.left + Math.min(r.width / 2, 40), r.top + r.height / 2, label, 'move');
+  }
+
   return { snapshot: readTree, click: clickElement, typeInto: typeInElement, prepareClick, prepareType, readValue,
+    readText: pageReadText, scrollToRef, viewport, scrollFallback, cursor, hideCursor, cursorAtRef,
     netProbe: () => ({ ready: document.readyState, mutations: mutationCount, resources: performance.getEntriesByType('resource').length }) };
 }
 
@@ -821,6 +916,53 @@ function runInPage(state, method, ...args) {
 }
 
 export function isOpen() { return Boolean(contentsOf(currentScope().active)); }
+
+// 0.40「你都给他打开好了，他非要全部自己弄」（用户真机）：以前 AI 操作的标签（state.tabId）和用户在右栏
+// 看的标签是两本账——用户自己点开 / 切过去的页面 AI 不知道，学习通「点作业开新标签」AI 也不跟过去，
+// 只好自己拼网址。现在每次浏览器动作前对一次账：
+//   · AI 还没开过浏览器、但右栏里用户已经开着页面 → 直接接管用户正看着的那个标签；
+//   · 用户自上次 AI 动作以来切到了别的标签 → 跟过去（AI 自己切的不算）。
+// 子代理（scope.agent）有自己的标签，不跟。返回给模型的一句说明（没变化时为空串）。
+function syncWithUser() {
+  const scope = currentScope();
+  if (scope.agent) return '';
+  const host = ensureViewHost();
+  if (!host) return '';
+  let info;
+  try { info = host.hostInfo(); } catch { return ''; }
+  const viewing = info?.activeId ? String(info.activeId) : '';
+  const lastSeen = scope.lastViewing;
+  scope.lastViewing = viewing || null;
+  if (!viewing) return '';
+  const tab = (info.tabs || []).find((t) => String(t.id) === viewing);
+  const label = tab ? (tab.title || tab.url || viewing) : viewing;
+  const wc = host.contentsOf(viewing);
+  if (!wc || wc.isDestroyed?.()) return '';
+  const state = scope.active;
+  if (!state || (!state.contents && !state.opening)) {
+    // 接管：沿用这个标签本身的存储（右栏里开的标签用的是本会话策略）
+    const partition = scope.activePolicy?.partition || (tab?.persistent ? resolvePartition(true) : resolvePartition(false));
+    const adopted = createState({ window: null, contents: null, host, partition, messages: [], request: 0, generation: 0, action: 0, navigating: false, policy: { ...scope.activePolicy, partition } });
+    setWorkingTab(adopted, viewing, wc);
+    return `已接管你在右栏打开的页面「${label}」（${wc.getURL()}）。`;
+  }
+  if (state.host && state.tabId !== viewing && lastSeen !== viewing) {
+    setWorkingTab(state, viewing, wc);
+    return `你在右栏切到了「${label}」，已跟过去在这个页面上操作。`;
+  }
+  return '';
+}
+// AI 自己的动作（导航 / 点开新标签 / 切标签）改变了可见标签后调用：记下来，免得下次被当成用户切的
+function markSeen() {
+  const scope = currentScope();
+  try { scope.lastViewing = ensureViewHost()?.hostInfo()?.activeId || null; } catch { /* 宿主不在 */ }
+}
+const withNote = (result, note) => (note && result && typeof result === 'object' ? { ...result, followed: note } : result);
+
+/** 在页面里画给人看的鼠标；画不出来不影响操作，最多等 300ms。 */
+async function showCursor(state, ...args) {
+  try { await withTimeout(runInPage(state, ...args), 300, '鼠标'); } catch { /* 忽略 */ }
+}
 
 // 当前窗口的策略（无痕 / 持久）。没窗口时返回最近一次解析出的策略，
 // 供 UI 在「接下来会用什么模式」这种场景显示标识。
@@ -928,6 +1070,11 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
     if (state !== currentScope().active || state.request !== request || state.generation !== generation) {
       return { ok: false, error: NAVIGATING };
     }
+    markSeen();
+    const looksBroken = await runInPage(state, 'readText', { limit: 600 }).catch(() => null);
+    if (looksBroken?.ok && looksBroken.total < 200 && /无效|参数错误|非法|没有.{0,6}权限|no access|invalid|not found|404|forbidden|denied/i.test(looksBroken.text)) {
+      result.hint = '这一页像是报错页（参数无效 / 没权限 / 找不到）。如果地址是你自己拼的或从截图里抄的，多半是少了参数：回到上一页（browser_back）用 browser_click 点页面上的入口进去，不要据此判断用户没登录。';
+    }
     return result;
   } catch (error) {
     if (state !== currentScope().active || state.request !== request) return { ok: false, error: NAVIGATING };
@@ -948,15 +1095,38 @@ async function readSnapshot(state, { maxNodes = 220, includeText = true, query =
   }
   if (result?.ok === false) return result;
   if (!result) return { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' };
+  rememberRefTab(state, result.tree);
   return {
     ok: true, ...result,
     note: '可用 ref 点击和填写页面控件。'
   };
 }
 
+// 0.40 提速：ref 带着「是哪个标签的快照给的」。AI 点开新标签读完，再点列表页上的下一项时，
+// 不必先 browser_tabs 切回去——直接拿列表页的 ref 点，这里自动回到那个标签执行（真机：每个作业省一轮往返）。
+const refPrefix = (ref) => String(ref || '').replace(/-[^-]*$/, '');
+function rememberRefTab(state, tree) {
+  const m = /\[ref=([^\]\s]+)\]/.exec(String(tree || ''));
+  if (!m || !state.tabId) return;
+  (state.refTabs ??= new Map()).set(refPrefix(m[1]), state.tabId);
+  if (state.refTabs.size > 64) state.refTabs.delete(state.refTabs.keys().next().value);
+}
+/** ref 属于另一个还开着的标签 → 切回去；返回说明（没切为空串）。 */
+function routeRefToTab(state, ref) {
+  const owner = state.refTabs?.get(refPrefix(ref));
+  if (!owner || owner === state.tabId || !state.host) return '';
+  const wc = state.host.contentsOf(owner);
+  if (!wc || wc.isDestroyed?.()) return '';
+  setWorkingTab(state, owner, wc);
+  try { state.host.activateTab(owner); } catch { /* 宿主已关 */ }
+  markSeen();
+  return `这个 ref 属于标签「${wc.getTitle() || owner}」，已切回那个标签执行。`;
+}
+
 export async function snapshot(options) {
+  const note = syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
-  return readSnapshot(currentScope().active, options);
+  return withNote(await readSnapshot(currentScope().active, options), note);
 }
 
 function canAct(state) {
@@ -1033,13 +1203,18 @@ async function trustedDelete(dbg) {
 
 const squash = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
-export async function click(ref, { observe = false } = {}) {
+export async function click(ref, { observe = false, label = '' } = {}) {
+  const note = syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
   const state = currentScope().active;
+  const routed = routeRefToTab(state, ref);
   if (!canAct(state)) return { ok: false, error: NAVIGATING };
   const request = state.request;
   const action = ++state.action;
   let result = null;
+  // 点之前记下右栏已有的标签：点完多出来一个、且是从 AI 这个标签打开的（window.open / target=_blank），就跟过去
+  const host = state.host || null;
+  const tabsBefore = new Set(host ? (host.hostInfo()?.tabs || []).map((t) => String(t.id)) : []);
   const dbg = await trustedChannel(state);
   if (dbg) {
     const generation = state.generation;
@@ -1049,6 +1224,7 @@ export async function click(ref, { observe = false } = {}) {
     if (state !== currentScope().active || state.request !== request || state.generation !== generation) {
       return { ok: false, error: NAVIGATING };
     }
+    await showCursor(state, 'cursor', prepared.x, prepared.y, label || ('点「' + String(prepared.text || '').replace(/\s+/g, ' ').trim().slice(0, 24) + '」'), 'click');
     try {
       await trustedClick(dbg, prepared.x, prepared.y);
       result = { ok: true, tag: prepared.tag, text: prepared.text, trusted: true };
@@ -1061,6 +1237,19 @@ export async function click(ref, { observe = false } = {}) {
     if (result?.ok) result.trusted = false;
   }
   if (!result) return { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' };
+  if (result.ok && host) {
+    const opened = await followNewTab(state, host, tabsBefore);
+    if (opened) {
+      result.newTab = opened;
+      // 像人一样：点开就看到了——新页面的正文直接附上（省一次 browser_read_text 往返）
+      const page = await runInPage(state, 'readText', { limit: 3000 }).catch(() => null);
+      if (page?.ok) {
+        result.page = { title: page.title, text: page.text, total: page.total, ...(page.more ? { more: true, nextOffset: page.nextOffset } : {}) };
+      }
+      result.note = `点击打开了新标签页「${opened.title || opened.url}」，已切换过去；正文前 3000 字已附在 page.text${page?.more ? '，更多用 browser_read_text 接着读' : ''}。要点原来那页上的其他项，直接用那页的 ref 点，会自动切回去。`;
+    }
+  }
+  if (note || routed) result.followed = [note, routed].filter(Boolean).join(' ');
   if (result.ok && observe) {
     // Let Chromium begin any navigation triggered by the click before sampling.
     await setImmediate();
@@ -1073,12 +1262,15 @@ export async function click(ref, { observe = false } = {}) {
 }
 
 export async function typeInto(ref, text) {
+  syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
   const state = currentScope().active;
+  routeRefToTab(state, ref);
   if (!canAct(state)) return { ok: false, error: NAVIGATING };
   state.action++;
   const target = String(ref || '');
   const value = String(text);
+  await showCursor(state, 'cursorAtRef', target, '输入「' + value.slice(0, 20) + (value.length > 20 ? '…' : '') + '」');
   const dbg = await trustedChannel(state);
   if (dbg) {
     const { request, generation } = state;
@@ -1144,9 +1336,11 @@ export async function consoleMessages() {
 }
 
 export async function screenshot() {
+  syncWithUser();
   if (!isOpen()) return { ok: false, error: NO_BROWSER };
   const contents = contentsOf(currentScope().active);
   if (!contents) return { ok: false, error: NO_BROWSER };
+  await showCursor(currentScope().active, 'hideCursor');
   // PoC 实测：WebContentsView 的 wc 照样能 capturePage（内嵌宿主下 AI 截图不受影响）
   // 0.33.6：后台标签（藏着的视图不绘制）capturePage 会一直挂住 —— 限时，并告诉 AI 用快照/读文字取证
   let img;
@@ -1171,6 +1365,138 @@ export async function screenshot() {
 /* ---------------- 0.32.0：右栏多标签（内嵌宿主专属） ---------------- */
 
 /** AI 工作标签和用户查看的标签分别保留。 */
+/** 点击后有没有从 AI 标签开出新标签；有就切过去（等页面稳定）。返回 {id,url,title} 或 null。 */
+async function followNewTab(state, host, tabsBefore) {
+  for (let i = 0; i < 6; i++) {
+    await setTimeout(i === 0 ? 80 : 120);
+    let info;
+    try { info = host.hostInfo(); } catch { return null; }
+    const fresh = (info?.tabs || []).find((t) => !tabsBefore.has(String(t.id)) && String(t.openerId || '') === String(state.tabId || ''));
+    if (!fresh) continue;
+    const wc = host.contentsOf(fresh.id);
+    if (!wc) return null;
+    setWorkingTab(state, String(fresh.id), wc);
+    try { host.activateTab(fresh.id); } catch { /* 宿主已关 */ }
+    markSeen();
+    await waitSettled(state, 3000);
+    // 用户的视线跟着跳到了新标签：鼠标也在新页面上出现，告诉人「刚才那一下打开了这个」
+    await showCursor(state, 'cursor', 120, 90, '已打开「' + String(wc.getTitle() || '新标签').slice(0, 24) + '」');
+    return { id: String(fresh.id), url: wc.getURL(), title: wc.getTitle() };
+  }
+  return null;
+}
+
+/** 0.40：读当前页正文（分页）。比快照完整：长题干、文章、表格里的字都在。 */
+export async function readText({ offset = 0, limit = 8000 } = {}) {
+  const note = syncWithUser();
+  if (!isOpen()) return { ok: false, error: NO_BROWSER };
+  const state = currentScope().active;
+  const r = await runInPage(state, 'readText', { offset, limit });
+  if (!r) return { ok: false, error: '页面上下文已变化，请稍后再读' };
+  return withNote(r, note);
+}
+
+/** 0.40：像人一样滚动（真实滚轮事件，页面里的滚动区也能滚）；传 ref 就把那个元素滚到中间。 */
+export async function scroll({ direction = 'down', amount = 1, ref = '' } = {}) {
+  const note = syncWithUser();
+  if (!isOpen()) return { ok: false, error: NO_BROWSER };
+  const state = currentScope().active;
+  if (!canAct(state)) return { ok: false, error: NAVIGATING };
+  if (ref) {
+    const r = await runInPage(state, 'scrollToRef', String(ref));
+    if (!r?.ok) return r || { ok: false, error: '页面上下文已变化，请重新调用 browser_snapshot' };
+    await showCursor(state, 'cursor', r.x, r.y, '滚到「' + String(r.text || '').replace(/\s+/g, ' ').trim().slice(0, 20) + '」');
+    return withNote({ ok: true, scrolledTo: String(ref) }, note);
+  }
+  const vp = await runInPage(state, 'viewport');
+  if (!vp?.ok) return { ok: false, error: '页面上下文已变化' };
+  const steps = Math.max(1, Math.min(10, Math.floor(Number(amount)) || 1));
+  const sign = /up|上/.test(String(direction)) ? -1 : 1;
+  const dy = sign * Math.round(vp.height * 0.85) * steps;
+  const x = Math.round(vp.width / 2);
+  const y = Math.round(vp.height / 2);
+  await showCursor(state, 'cursor', x, y, sign > 0 ? '向下滚动' : '向上滚动');
+  const dbg = await trustedChannel(state);
+  let sent = false;
+  if (dbg) {
+    try { await cdp(dbg, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy }); sent = true; } catch { /* 走兜底 */ }
+  }
+  if (!sent) await runInPage(state, 'scrollFallback', dy);
+  await setTimeout(160);
+  const after = await runInPage(state, 'viewport');
+  const moved = after?.ok ? after.scrollY !== vp.scrollY : true;
+  return withNote({
+    ok: true, scrollY: after?.scrollY, maxY: after?.maxY,
+    ...(after?.ok && after.scrollY >= after.maxY ? { atBottom: true } : {}),
+    ...(!moved ? { note: '整页没有滚动：可能已经到头，或内容在页面里的某个滚动区里（滚轮已发给页面中间那块）。用 browser_read_text 可以直接读全文，不必一屏屏滚。' } : {})
+  }, note);
+}
+
+const KEYS = {
+  enter: ['Enter', 'Enter', 13, '\r'], escape: ['Escape', 'Escape', 27], esc: ['Escape', 'Escape', 27], tab: ['Tab', 'Tab', 9],
+  backspace: ['Backspace', 'Backspace', 8], delete: ['Delete', 'Delete', 46], space: [' ', 'Space', 32, ' '],
+  arrowdown: ['ArrowDown', 'ArrowDown', 40], arrowup: ['ArrowUp', 'ArrowUp', 38], arrowleft: ['ArrowLeft', 'ArrowLeft', 37], arrowright: ['ArrowRight', 'ArrowRight', 39],
+  pagedown: ['PageDown', 'PageDown', 34], pageup: ['PageUp', 'PageUp', 33], home: ['Home', 'Home', 36], end: ['End', 'End', 35]
+};
+/** 0.40：按一个键（回车提交、Esc 关弹窗、Tab 换焦点、方向键选下拉项…），发真实键盘事件。 */
+export async function pressKey(key) {
+  const note = syncWithUser();
+  if (!isOpen()) return { ok: false, error: NO_BROWSER };
+  const state = currentScope().active;
+  if (!canAct(state)) return { ok: false, error: NAVIGATING };
+  const k = KEYS[String(key || '').toLowerCase().replace(/[\s_-]/g, '')];
+  if (!k) return { ok: false, error: `不支持的按键：${key}。可用：${Object.keys(KEYS).join(' / ')}` };
+  const dbg = await trustedChannel(state);
+  if (!dbg) return { ok: false, error: '当前页面拿不到真实键盘通道' };
+  const [name, code, vk, text] = k;
+  const tabsBefore = new Set(state.host ? (state.host.hostInfo()?.tabs || []).map((t) => String(t.id)) : []);
+  try {
+    await cdp(dbg, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) });
+    await cdp(dbg, 'Input.dispatchKeyEvent', { type: 'keyUp', key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+  } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  await waitSettled(state, 1500);
+  const opened = state.host ? await followNewTab(state, state.host, tabsBefore) : null;
+  const contents = contentsOf(state);
+  return withNote({ ok: true, key: name, url: contents?.getURL(), title: contents?.getTitle(), ...(opened ? { newTab: opened } : {}) }, note);
+}
+
+/** 0.40：后退到上一页（像点浏览器的 ←）。 */
+export async function back() {
+  const note = syncWithUser();
+  if (!isOpen()) return { ok: false, error: NO_BROWSER };
+  const state = currentScope().active;
+  const contents = contentsOf(state);
+  const hist = contents?.navigationHistory;
+  const can = hist?.canGoBack ? hist.canGoBack() : contents?.canGoBack?.();
+  if (!can) return withNote({ ok: false, error: '这个标签没有上一页了' }, note);
+  state.request++;
+  if (hist?.goBack) hist.goBack(); else contents.goBack();
+  await setTimeout(150);
+  await waitSettled(state, 3000);
+  return withNote({ ok: true, url: contents.getURL(), title: contents.getTitle() }, note);
+}
+
+/** 0.40：AI 看右栏的标签 / 切过去 / 关掉。 */
+export function aiTabs({ action = 'list', id = '' } = {}) {
+  const note = syncWithUser();
+  const host = ensureViewHost();
+  if (!host) return { ok: false, error: '当前没有右栏浏览器' };
+  const info = host.hostInfo();
+  if (action === 'switch') {
+    // 顶上的 syncWithUser 已经在「AI 还没开过浏览器」时接管了用户正看的标签，这里一定有工作状态可切
+    if (!currentScope().active) return { ok: false, error: '右栏还没有打开任何页面' };
+    const r = switchTabTo(String(id));
+    markSeen();
+    return r.ok ? { ok: true, aiTab: activeTabId() } : r;
+  }
+  if (action === 'close') { const r = closeTab(String(id)); markSeen(); return r; }
+  return withNote({
+    ok: true,
+    tabs: (info.tabs || []).map((t) => ({ id: String(t.id), title: t.title || '', url: t.url || '', viewing: String(t.id) === String(info.activeId), ai: String(t.id) === String(activeTabId()) })),
+    note: 'viewing = 用户在右栏正看着的标签；ai = 你正在操作的标签。'
+  }, note);
+}
+
 export function activeTabId() {
   return currentScope().active?.tabId || null;
 }

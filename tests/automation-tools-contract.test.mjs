@@ -53,9 +53,9 @@ test('browser click and snapshot preserve structured results, and snapshots forw
   assert.deepEqual(await tools.browser_click({ ref: 'stale', observe: true }), stale);
   assert.deepEqual(calls, [
     { maxNodes: 9, includeText: false, query: 'save' },
-    { ref: 'e8', observe: false },
-    { ref: 'e8', observe: true },
-    { ref: 'stale', observe: true }
+    { ref: 'e8', observe: false, label: '' },
+    { ref: 'e8', observe: true, label: '' },
+    { ref: 'stale', observe: true, label: '' }
   ]);
 });
 

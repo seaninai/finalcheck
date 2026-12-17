@@ -55,6 +55,19 @@ description_en: Automate web pages with the browser_* tools. It uses FinalCheck'
 4. **页面不对先查 console**：元素找不到、点击没反应、白屏时调 `browser_console` 读最近 50 条控制台错误——JS 报错多半在这里。
 5. **收尾**：临时验证完调 `browser_close` 关窗（模式①②）；模式③用 `browser_disconnect_real`，不要 `browser_close`。
 
+## 像人一样用网页（0.40）
+
+用户反馈「我都打开好了，他非要全部自己弄」。纪律：
+
+- **用户说页面已经在右栏打开好了 → 不要 navigate**。直接 `browser_read_text`（读正文）或 `browser_snapshot`（找控件）——工具会自动接管用户正看着的那个标签；用户中途在右栏切了标签，下一次动作也会跟过去（结果里的 `followed` 字段会说明）。
+- **进下一页用 `browser_click` 点入口，不拼网址**。真实站点（学习通、教务、后台）的链接常带 `enc` 之类的校验参数，自己拼 / 从截图抄 / 少一个参数就是「无效的参数」。点了会开新标签的（`window.open` / `target=_blank`），工具会自动切到新标签（结果里有 `newTab`）。
+- **看完回列表用 `browser_back`**，不要手写列表页地址。
+- **读内容用 `browser_read_text`**：快照每段文字只给前 300 字，长题干、文章、表格请用它（分页：`offset` / `nextOffset`）。
+- **滚动 / 按键**：`browser_scroll`（真实滚轮，懒加载、滚动区都能滚；传 ref 滚到某元素）、`browser_press`（Enter 提交、Escape 关弹窗、方向键选下拉项）。
+- **标签**：`browser_tabs` 看右栏有哪些标签、用户在看哪个、你在操作哪个；需要时 switch / close。
+- **报错页别误判**：打开后是「无效的参数 / 没有权限 / 404」，先怀疑地址不完整，回上一页点进去；**不要据此断定用户没登录，也不要让用户截图**。
+- 用户在右栏能看到一个金色鼠标：你每次点击、输入、滚动，它都会移到那里并显示这一步在做什么（`action_summary` 会作为标签显示，写清楚一点）。截图时鼠标会自动藏起来，不影响你判断页面。
+
 ## 边界与已知坑
 
 - **ref 会失效，但有自动重绑**（模式①②）：页面重渲染（React/Vue 常态）会让旧 ref 持有的 DOM 节点死亡。引擎会按「角色/名称/属性/祖先上下文」身份签名在全文档找同一个控件：恰好 1 个匹配 → 自动重绑；0 个或 ≥2 个歧义匹配 → 拒绝执行（fail-closed）。被拒绝时重新 `browser_snapshot`，不要重放旧 ref。换页后旧 ref 全部作废。

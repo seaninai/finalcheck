@@ -2262,7 +2262,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         try { return await real.clickReal(ref, { observe: args?.observe === true }); }
         catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
       }
-      const local = withDesktopTool('browserUse', (browserUse, a) => browserUse.click(String(a?.ref || '').trim(), { observe: a?.observe === true }));
+      const local = withDesktopTool('browserUse', (browserUse, a) => browserUse.click(String(a?.ref || '').trim(), { observe: a?.observe === true, label: typeof a?.action_summary === 'string' ? a.action_summary.slice(0, 40) : '' }));
       return local(args, {});
     };
 
@@ -2340,6 +2340,38 @@ ${expr.slice(0, 400)}`, ...approvalScope });
       const r = await local({}, {});
       // 离屏引擎不可用（纯 Node / 测试台）：如实报错，不要静默返回 undefined
       return r || { error: '浏览器截图需要 FinalCheck 桌面端（当前环境没有离屏浏览器）' };
+    };
+
+    // 0.40：像人一样用浏览器——读全文 / 滚动 / 按键 / 后退 / 看和切标签（真 Edge 已连接时走真 Edge）
+    const realOr = (realFn, localFn) => async (args) => {
+      const real = await realConnected();
+      if (real && typeof real[realFn] === 'function') {
+        try { return await real[realFn](args || {}); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      }
+      const r = await withDesktopTool('browserUse', (browserUse, a) => localFn(browserUse, a || {}))(args, {});
+      return r || { error: '浏览器需要 FinalCheck 桌面端' };
+    };
+    tools.browser_read_text = realOr('readTextReal', (b, a) => b.readText({ offset: Number(a.offset) || 0, limit: Number(a.limit) || 8000 }));
+    tools.browser_scroll = realOr('scrollReal', (b, a) => b.scroll({ direction: a.direction, amount: a.amount, ref: typeof a.ref === 'string' ? a.ref.trim() : '' }));
+    tools.browser_press = async (args) => {
+      const key = String(args?.key || '').trim();
+      if (!key) return { error: '缺少 key' };
+      const real = await realConnected();
+      if (real?.pressReal) { try { return await real.pressReal(key); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } }
+      const r = await withDesktopTool('browserUse', (b) => b.pressKey(key))(args, {});
+      return r || { error: '浏览器需要 FinalCheck 桌面端' };
+    };
+    tools.browser_back = async (args) => {
+      const real = await realConnected();
+      if (real?.backReal) { try { return await real.backReal(); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } }
+      const r = await withDesktopTool('browserUse', (b) => b.back())(args, {});
+      return r || { error: '浏览器需要 FinalCheck 桌面端' };
+    };
+    tools.browser_tabs = async (args) => {
+      const action = ['list', 'switch', 'close'].includes(args?.action) ? args.action : 'list';
+      if (action !== 'list' && !String(args?.id || '').trim()) return { error: 'switch / close 需要 id（先 action:"list" 看标签）' };
+      const r = await withDesktopTool('browserUse', (b, a) => b.aiTabs({ action, id: String(a?.id || '').trim() }))(args, {});
+      return r || { error: '右栏浏览器需要 FinalCheck 桌面端' };
     };
 
     tools.browser_close = withDesktopTool('browserUse', (browserUse) => {

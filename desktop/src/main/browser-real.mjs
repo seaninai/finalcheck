@@ -501,7 +501,7 @@ export async function snapshotReal({ maxNodes = 220, includeText = true, query =
         || (tag === 'input' && !sensitive(el) ? el.value : '') || el.getAttribute('alt') || el.getAttribute('title')).slice(0, 80);
       const text = withText && !actionable ? norm(el.innerText).slice(0, 100) : '';
       if (actionable || structural.includes(tag) || el.hasAttribute('role')) {
-        out.push({ tag, role, name, actionable, depth, text, href: el.hasAttribute('href') ? norm(el.getAttribute('href')).slice(0, 80) : '' });
+        out.push({ tag, role, name, actionable, depth, text, href: el.hasAttribute('href') ? (() => { const h = norm(el.href || el.getAttribute('href')); return h.length > 400 ? h.slice(0, 400) + '…[链接过长已截断：用 ref 点击打开]' : h; })() : '' });
       }
       const childDepth = actionable || structural.includes(tag) || el.hasAttribute('role') ? depth + 1 : depth;
       for (const child of el.children) walk(child, childDepth);
@@ -600,6 +600,40 @@ export async function typeIntoReal(ref, text) {
   await loc.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => { /* 已在视口内 */ });
   await loc.fill(String(text ?? ''), { timeout: 10000 });
   return { ok: true, ref: String(ref), note: '已输入。提交表单前建议 browser_snapshot 确认填对了' };
+}
+
+/** 0.40：读当前页正文（分页）。 */
+export async function readTextReal({ offset = 0, limit = 8000 } = {}) {
+  const page = await pageOf();
+  const all = await page.evaluate(() => (document.body?.innerText || '').replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim());
+  const start = Math.max(0, Math.min(all.length, Math.floor(Number(offset)) || 0));
+  const end = Math.min(all.length, start + Math.max(500, Math.min(30000, Math.floor(Number(limit)) || 8000)));
+  return { ok: true, title: await page.title(), url: page.url(), total: all.length, offset: start, text: all.slice(start, end), ...(end < all.length ? { more: true, nextOffset: end } : { more: false }) };
+}
+/** 0.40：滚动 / 按键 / 后退（真 Edge）。 */
+export async function scrollReal({ direction = 'down', amount = 1 } = {}) {
+  const page = await pageOf();
+  const vp = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await page.mouse.move(Math.round(vp.width / 2), Math.round(vp.height / 2));
+  const sign = /up|上/.test(String(direction)) ? -1 : 1;
+  await page.mouse.wheel(0, sign * Math.round(vp.height * 0.85) * Math.max(1, Math.min(10, Math.floor(Number(amount)) || 1)));
+  await sleep(160);
+  return { ok: true };
+}
+export async function pressReal(key) {
+  const page = await pageOf();
+  const map = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', backspace: 'Backspace', delete: 'Delete', space: 'Space', arrowdown: 'ArrowDown', arrowup: 'ArrowUp', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight', pagedown: 'PageDown', pageup: 'PageUp', home: 'Home', end: 'End' };
+  const k = map[String(key || '').toLowerCase().replace(/[\s_-]/g, '')];
+  if (!k) return { ok: false, error: `不支持的按键：${key}` };
+  await page.keyboard.press(k);
+  await sleep(300);
+  return { ok: true, key: k, url: page.url(), title: await page.title() };
+}
+export async function backReal() {
+  const page = await pageOf();
+  const r = await page.goBack({ timeout: 10000 }).catch(() => null);
+  if (!r) return { ok: false, error: '没有上一页了' };
+  return { ok: true, url: page.url(), title: await page.title() };
 }
 
 /** 在当前页执行 JS（只读用途优先）。 */

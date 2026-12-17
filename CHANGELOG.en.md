@@ -6,6 +6,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.0] - 2026-12-17
+
+A major update to the built-in browser: the AI now uses web pages like a person — it clicks through, follows the page you opened instead of building URLs by hand, and you can see where it is clicking.
+
+### Added
+
+- A gold AI cursor in the right-rail browser: every click, type and scroll moves it there with a label saying what the step does (e.g. "open Chapter 2 homework"), clicks show a ripple, and it hides itself before the AI takes a screenshot.
+- New human-like actions for the AI: read the full page text (long questions and articles in one go, paginated), real mouse-wheel scrolling, key presses (Enter to submit, Esc to close a dialog, arrows for dropdowns), going back, and listing or switching the right-rail tabs.
+
+### Fixed
+
+- Fixed "I already opened the page in the right rail but the AI insists on starting over": the AI now takes over the tab you are looking at, and follows you if you switch tabs.
+- Fixed "clicking an item opens a new tab but the AI stays on the old page": tabs opened by a click are followed automatically and their text comes back with the click; clicking the next item in the list switches back to the list page by itself.
+- Fixed "the AI opened half a URL, got 'invalid parameter', then said you were not signed in": links in the page used to be cut at 80 characters, which broke signed URLs on sites like Xuexitong; they are now given in full (very long ones are clearly marked as truncated, click instead), the AI is told to click through rather than build URLs, and an error page after a hand-built URL prompts it to go back and click instead of concluding you are signed out.
+
+### Improved
+
+- Same task (a mock Xuexitong site: open each of 6 unfinished assignments and read question 1), real model, 3 runs each: 0.38.5 → 0.40.0
+  - All answers correct: 3/3 → 3/3
+  - URLs built by hand: 9 total → 0; "invalid parameter" pages: 6 → 0
+  - Median time: 109 s → 59 s; median tool calls: 17 → 9
+
 ## [0.38.5] - 2026-12-17
 
 ### Fixed

@@ -1454,7 +1454,7 @@ export function registerAgentIpc({
     // 复用 callSubagent（同一套流式引擎 / transcript 面板 / 落库 / 记账），只换提示词与工具集。
     const SPAWN_REPORT_MAX = 12000; // 报告进主 agent 上下文后会一直留着（0.25 起跨轮完整保留），必须有上限
     // 0.33.6 浏览器测试子代理：自己的标签 + 只读取证工具（不改文件、不接真 Edge、不碰桌面）
-    const SPAWN_BROWSER_TOOLS = ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_evaluate', 'browser_console', 'browser_screenshot', 'read_file', 'grep_code', 'glob_files', 'list_dir', 'web_fetch', 'view_image'];
+    const SPAWN_BROWSER_TOOLS = ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_read_text', 'browser_scroll', 'browser_press', 'browser_back', 'browser_evaluate', 'browser_console', 'browser_screenshot', 'read_file', 'grep_code', 'glob_files', 'list_dir', 'web_fetch', 'view_image'];
     const SPAWN_READONLY_TOOLS = ['read_file', 'grep_code', 'glob_files', 'list_dir', 'web_fetch', 'web_search', 'run_command', 'read_playbook', 'list_playbooks', 'view_image', 'capture_screenshot', 'review_diff', 'audit_project', 'download_gate', 'get_report'];
     const spawnSystemPrompt = (type) => {
       const common = '主 agent 派你去做一件事；你从空白上下文开始，看不到之前的对话，任务里写的就是全部信息。第一条回复必须是工具调用（不要先说「我将…」）。';
