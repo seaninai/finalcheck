@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.3] - 2026-12-17
+
+### Fixed
+
+- Fixed bot checks (Cloudflare "verifying you are human") possibly spinning forever: 0.40.2 stopped loading 8 seconds after the page body appeared, which could cut off a challenge script still downloading. Loading is now stopped only when the page is truly stuck (its scripts don't run); challenges and lazy content keep loading in the background.
+- Fixed the AI telling you the built-in browser was in private mode and logins would not be kept, when the tab was actually long-term: the navigate result now states the real storage mode (long-term / private).
+
 ## [0.40.2] - 2026-12-17
 
 ### Fixed

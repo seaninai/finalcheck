@@ -1092,9 +1092,15 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
         return { ok: false, error: `打开 ${target} 超过 ${Math.round(LOAD_MAX_MS / 1000)} 秒没有任何响应，已停止加载。多半是网络连不上这个站（比如需要代理才能访问的网站），或者站点暂时打不开。请告诉用户这一点，不要反复重试同一个地址。` };
       }
       if (loaded.partial) {
-        // 像人按一下 Esc：挂着的资源放弃掉。不停的话页面一直算「在加载」，读页面的脚本也会跟着干等
-        try { contents.stop(); } catch { /* 已关 */ }
-        loadNote = '页面主体已经出来了，但有资源 8 秒还没加载完（常见于需要代理的站或被拦的第三方脚本），已停止继续加载；先按当前页面内容继续，内容不全可以 browser_navigate 再开一次。';
+        // 页面脚本能跑（主体已解析）→ 不打断加载：Cloudflare 验证、懒加载组件这类后到的资源要让它继续下完，
+        // 掐断了验证会永远转圈。脚本跑不动（同步脚本挂住了解析）才像人按 Esc 一样停掉，否则读页面也会跟着干等。
+        const alive = await withTimeout(runInPage(state, 'viewport'), 1500, '页面').catch(() => null);
+        if (alive?.ok) {
+          loadNote = '页面主体已经出来了，还有资源在后台加载（常见于需要代理的站、人机验证或第三方脚本）；先按当前页面内容继续。';
+        } else {
+          try { contents.stop(); } catch { /* 已关 */ }
+          loadNote = '页面主体已经出来了，但有资源 8 秒还没加载完、页面卡住了（常见于需要代理的站或被拦的第三方脚本），已停止继续加载；先按当前页面内容继续，内容不全可以 browser_navigate 再开一次。';
+        }
       }
       else if (!loaded.ok) return { ok: false, error: loaded.error || '导航失败' };
     }
@@ -1103,6 +1109,10 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
     if (state !== currentScope().active || state.request !== request) return { ok: false, error: NAVIGATING };
     const generation = state.generation;
     const result = { ok: true, url: contents.getURL(), title: contents.getTitle() };
+    // 告诉模型实际的存储方式——它曾在「长期保留」的标签里对用户说「这是无痕模式、登录不会保存」
+    result.storage = String(state.policy?.partition || '').startsWith('persist:')
+      ? '长期保留：登录状态写在本机磁盘，重启 FinalCheck 后仍然有效'
+      : '无痕：登录状态只在内存里，关掉就清空';
     if (state.host) {
       result.embedded = true;
       result.tabId = state.tabId || null;
