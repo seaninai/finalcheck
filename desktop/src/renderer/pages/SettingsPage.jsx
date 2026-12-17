@@ -40,12 +40,12 @@ export const LANGUAGE_MODES = [
   { value: 'en', label: 'English', desc: '界面文案用英文；AI 回复与报告跟随你的提问语言。' }
 ];
 const SECTIONS = ['models', 'appearance', 'language', 'mobile', 'runtime', 'browser', 'mcp', 'permissions', 'hooks', 'usage', 'about'];
-// 浏览器会话模式（0.31.0）：默认（''）＝还没选过，按无痕运行；选过之后按值运行。
+// 浏览器会话模式：默认「长期保留」（0.38.4 起）。用户切到一次性后按一次性运行。
 // value 与配置字段同名（browserSessionMode），便于直接写回。
 export const ADVANCED_SECTIONS = new Set(['runtime', 'mcp', 'permissions', 'hooks', 'browser']);
 export const BROWSER_SESSION_MODES = [
-  { value: 'oneshot', label: '一次性（无痕）', desc: '每次关闭浏览器就清空登录态与 Cookie，不写磁盘。共享电脑请选这一项。' },
-  { value: 'persistent', label: '长期保留', desc: '登录态与 Cookie 写进本机磁盘，重启 FinalCheck 后仍保留。只在自己的电脑上使用。' }
+  { value: 'persistent', label: '长期保留（默认）', desc: '登录态与 Cookie 写进本机磁盘，重启 FinalCheck 后仍保留。登录一次，之后一直有效。' },
+  { value: 'oneshot', label: '一次性（无痕）', desc: '每次关闭浏览器就清空登录态与 Cookie，不写磁盘。共享电脑、临时抓取用这一项。' }
 ];
 // 外观：主题只有两套（深色是 0.23.0 之前的唯一皮肤，保持默认）
 export const THEME_MODES = [
@@ -206,8 +206,8 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
   const [testRes, setTestRes] = useState(null);     // { ok, reason, hint, count, models }
   const [baseCfg, setBaseCfg] = useState({});       // 保留 permissionMode / activeModel / thinkingEffort 等字段
   const [sandboxMode, setSandboxMode] = useState('workspace');
-  // 浏览器会话模式：'oneshot' / 'persistent' / ''（还没选过 → 无痕运行）
-  const [browserMode, setBrowserMode] = useState('');
+  // 浏览器会话模式：'persistent'（默认）/ 'oneshot'
+  const [browserMode, setBrowserMode] = useState('persistent');
   const [browserClear, setBrowserClear] = useState(null); // 清空结果：{ ok, removed, failed } | { error }
   const [browserClearing, setBrowserClearing] = useState(false);
   const [browserPolicy, setBrowserPolicy] = useState(null); // 主进程解析出的「当前生效」策略（含 partition / open）
@@ -243,8 +243,8 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
         setProviders(list.map((p) => ({ ...p, models: [...(p.models || [])] })));
         setActiveId(c?.activeProviderId ?? null);
         setSandboxMode(SANDBOX_MODES.some((m) => m.value === c?.sandboxMode) ? c.sandboxMode : 'workspace');
-        // 浏览器会话模式：只认 oneshot / persistent；缺省或脏值 → ''（还没选过，按无痕）
-        setBrowserMode(c?.browserSessionMode === 'persistent' ? 'persistent' : c?.browserSessionMode === 'oneshot' ? 'oneshot' : '');
+        // 浏览器会话模式：缺省或脏值 → 显示「长期保留」（0.38.4 起的默认）
+        setBrowserMode(c?.browserSessionMode === 'oneshot' ? 'oneshot' : 'persistent');
         const conc = Number(c?.toolConcurrency);
         setToolConc(Number.isFinite(conc) && conc > 0 ? Math.min(16, Math.max(1, Math.trunc(conc))) : DEFAULT_TOOL_CONCURRENCY);
         // 兼容旧配置：language 缺失或为 'auto' 时按系统语言落成实际值，UI 上选中对应项
@@ -450,8 +450,8 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
         ...baseCfg,
         sandboxMode: mode,
         toolConcurrency: conc,
-        // 浏览器会话模式：只写 oneshot / persistent；'' 保留为「还没选过」（首次使用还会再问一次）
-        browserSessionMode: browserMode === 'persistent' ? 'persistent' : browserMode === 'oneshot' ? 'oneshot' : '',
+        // 浏览器会话模式：只写 oneshot / persistent（缺省时界面显示的是默认值「长期保留」）
+        browserSessionMode: browserMode === 'oneshot' ? 'oneshot' : 'persistent',
         language: language === 'en' ? 'en' : 'zh',
         theme: normalizeTheme(themeValue),
         providers: clean,
@@ -596,11 +596,8 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
       setBrowserClear({ ok: false, error: e?.message || String(e) });
     } finally { setBrowserClearing(false); }
   };
-  // 0.33.7：AI 第一次开网页时会在对话里问「一次性 / 长期保留 / 接我自己的 Edge」，这里只留一行切换 + 清空。
-  const browserChoices = [
-    { value: '', label: t('每次问我') },
-    ...BROWSER_SESSION_MODES.map((m) => ({ value: m.value, label: t(m.label) }))
-  ];
+  // 0.38.4：内置浏览器默认长期保留登录（登录一次一直有效）；这里只留切换 + 清空。
+  const browserChoices = BROWSER_SESSION_MODES.map((m) => ({ value: m.value, label: t(m.label) }));
   const browserCard = (
     <Card className="p-5 space-y-5">
       <Field label={t('记不记登录')} hint={t('切换后下一次打开网页生效')}>
@@ -619,7 +616,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
         <div className="mt-2 text-[11px] leading-relaxed text-mute/75">
           {browserPolicy?.persistent === true
             ? t('现在会记住登录（存在本机）。共享电脑请改成一次性，再清空数据。')
-            : browserMode === '' ? t('AI 第一次开网页时会问你。') : t('关闭浏览器就清空，不写磁盘。')}
+            : t('关闭浏览器就清空，不写磁盘。')}
         </div>
       </Field>
 
@@ -925,7 +922,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                   : section === 'runtime'
                     ? t('沙箱与工具并发：对所有供应商生效，与权限模式（Full access）独立。')
                     : section === 'browser'
-                      ? t('内置浏览器记不记登录、清空它的数据。平时不用来这里：AI 第一次开网页时会在对话里问你。')
+                      ? t('内置浏览器记不记登录、清空它的数据。默认长期保留：登录一次，之后一直有效；共享电脑可改成一次性（无痕）。')
                       : section === 'mcp'
                         ? t('接入外部 MCP 服务器（GitHub、数据库、设计工具……），它们的工具会出现在 AI 的工具箱里。')
                         : section === 'permissions'

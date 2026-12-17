@@ -1,9 +1,9 @@
 // 浏览器会话三模式的纯逻辑（不 import electron，可在纯 Node 里直测）。
 //
-// 三种模式共用 2 个宿主 + 2 种存储策略（0.31.0）：
-//   ① 离屏无痕（默认）：Electron 离屏 Chromium，partition 无 persist: 前缀 → session 在内存
-//   ② 离屏持久：同一窗口实现，partition 加 persist: 前缀 → cookie 写磁盘（userData/Partitions/）
-//   ③ CDP 接真 Edge（高级）：跨进程遥控隔离 Edge（见 browser-real.mjs，随机端口）
+// 三种模式共用 2 个宿主 + 2 种存储策略（0.31.0；默认在 0.38.4 改为「长期保留」）：
+//   ① 离屏无痕：Electron 离屏 Chromium，partition 无 persist: 前缀 → session 在内存
+//   ② 离屏持久（默认）：同一窗口实现，partition 加 persist: 前缀 → cookie 写磁盘（userData/Partitions/）
+//   ③ CDP 接真 Edge（高级，只在用户明确要求时）：跨进程遥控隔离 Edge（见 browser-real.mjs，随机端口）
 //
 // 这里只放「选哪个 partition / 清哪些目录」这类可在进程外验证的判定，窗口生命周期留在 browser-use.mjs。
 
@@ -37,14 +37,15 @@ export function normalizeSessionMode(value) {
 }
 
 /**
- * 配置 → 本轮实际策略。默认必须是无痕：chosen=false 时 mode 仍是 oneshot，
- * 调用方可以据此在首次使用时弹一次选择（选过之后不再打扰）。
+ * 配置 → 本轮实际策略。默认是「长期保留」（0.38.4 起）：
+ * 内置浏览器打开一次、登录一次，之后一直有效；设置页可改成一次性（无痕，不写盘）。
+ * chosen 只表示「用户显式选过」，供首次提示条判断要不要告知默认会写盘。
  * @returns {{ mode: 'oneshot'|'persistent', chosen: boolean, persistent: boolean, partition: string }}
  */
 export function sessionPolicyOf(cfg) {
   const raw = normalizeSessionMode(cfg?.browserSessionMode);
   const chosen = raw !== '';
-  const mode = raw === 'persistent' ? 'persistent' : 'oneshot';
+  const mode = raw === 'oneshot' ? 'oneshot' : 'persistent';
   return { mode, chosen, persistent: mode === 'persistent', partition: resolvePartition(mode === 'persistent') };
 }
 

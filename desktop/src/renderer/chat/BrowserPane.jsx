@@ -52,7 +52,7 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
     }
     let frame = 0;
     let previous = '';
-    const reportRect = () => {
+    const reportRect = (force = false) => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -65,7 +65,7 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
         const rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
         // 带上 devicePixelRatio：界面缩放变了、CSS 矩形碰巧没变时也要重报（主进程按新倍率换算）
         const key = `${rect.x},${rect.y},${rect.width},${rect.height}@${window.devicePixelRatio}`;
-        if (key === previous) return;
+        if (!force && key === previous) return;
         previous = key;
         void y.railRect(rect, sessionId);
         void y.railVisible?.(true, sessionId);
@@ -74,9 +74,17 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
     const observer = new ResizeObserver(reportRect);
     observer.observe(box);
     window.addEventListener('resize', reportRect);
+    // 0.38.3：首帧原生视图会停在隐藏时的旧视口（只画上半页）。挂载后补两次强制上报，
+    // 等右栏宽度动画/字体布局彻底稳定；页面显示出来后再让主进程重设一次 bounds。
+    const timers = [setTimeout(() => reportRect(true), 150), setTimeout(() => reportRect(true), 500)];
+    const railEl = box.closest('[data-panel-mode="rail"]');
+    const onTransitionEnd = (e) => { if (e.propertyName === 'width' || e.propertyName === 'inline-size') reportRect(true); };
+    railEl?.addEventListener?.('transitionend', onTransitionEnd);
     reportRect();
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      for (const timer of timers) clearTimeout(timer);
+      railEl?.removeEventListener?.('transitionend', onTransitionEnd);
       observer.disconnect();
       window.removeEventListener('resize', reportRect);
       void y.railVisible?.(false, sessionId);

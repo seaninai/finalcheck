@@ -74,7 +74,7 @@ test('script/fanout: concurrency=3 时 6 项不超过 3 路', async () => {
   assert.ok(t.peak >= 2 && t.peak <= 3, `峰值并发 ${t.peak}`);
 });
 
-test('script/fanout: 快照里的 concurrency 是真实上限（默认 4 / 可降到 3）', async () => {
+test('script/fanout: 快照里的 concurrency 是真实上限（默认 10 / 可降到 3）', async () => {
   const shots = [];
   const t = tracker();
   await runWorkflow({
@@ -84,7 +84,7 @@ test('script/fanout: 快照里的 concurrency 是真实上限（默认 4 / 可�
     onUpdate: (s) => shots.push(s),
   });
   assert.ok(shots.length > 0);
-  assert.equal(shots[shots.length - 1].concurrency, 4);
+  assert.equal(shots[shots.length - 1].concurrency, 10);
   assert.equal(shots[shots.length - 1].running, false);
 
   const shots3 = [];

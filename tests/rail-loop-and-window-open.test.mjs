@@ -132,8 +132,8 @@ test('③ window.open 新标签不得搬走 AI 的工作目标（0.32.4 定下�
 test('② 宿主：zoom / bounds / visible 都幂等（不重复下发 = 不重复 relayout）', () => {
   assert.match(hostSrc, /if \(entry\.zoom === z\) return z;/, 'zoom 没变不得重复 setZoomFactor（整页 relayout）');
   assert.match(hostSrc, /if \(entry\.boundsKey === key\) return;/, 'bounds 没变不得重复 setBounds');
-  assert.match(hostSrc, /if \(!entry\.showing\) \{ entry\.view\.setVisible\(true\); entry\.showing = true; \}/,
-    '已经显示就不再重复 setVisible(true)');
+  assert.match(hostSrc, /if \(justShown\) \{[\s\S]{0,160}entry\.view\.setVisible\(true\);[\s\S]{0,100}entry\.showing = true;/,
+    '首次显示才 setVisible(true)');
   assert.match(hostSrc, /else if \(entry\.showing\) \{/, '已经隐藏就不再重复 setVisible(false)');
   assert.match(hostSrc, /showing: false, navigation: 0, zoom: null[,\s}]/, 'entry 的 zoom 初值要是 null');
 });

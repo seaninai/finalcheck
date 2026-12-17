@@ -1300,8 +1300,8 @@ export default function App() {
   }, [railBrowserShowing, activeId, y]);
   useLayoutEffect(() => { void y?.browserPanelSession?.(activeId); }, [activeId, y]);
 
-  // 浏览器首次使用（0.31.0）：模型第一次要打开网页时，主进程推一次「一次性 / 长期保留」的选择。
-  // 设计为轻量提示条（不是 modal、不打断回合）：那次导航已按无痕跑完，只是让用户知道还有持久选项。
+  // 浏览器首次使用提示（0.38.4）：默认内置浏览器 + 长期保留登录（会写盘）。
+  // 这里只做一次告知（不是提问、不打断回合），共享电脑想不写盘可去设置改成一次性。
   useEffect(() => {
     if (!y?.onBrowserFirstUse) return undefined;
     return y.onBrowserFirstUse((p) => {
@@ -2420,7 +2420,7 @@ export default function App() {
             {browserFirstUseNote && (
               <div className="mx-4 mt-2 rounded-lg bg-sky-500/[0.08] border border-sky-500/30 px-3.5 py-2 flex items-start gap-2 text-[12px] shrink-0">
                 <span className="min-w-0 flex-1 text-ink/75 leading-relaxed">
-                  {t('网页操作默认按「一次性（无痕）」运行（不写磁盘）。需要长期保留登录（重启 FC 后仍有效）可去设置切换。')}
+                  {t('网页操作默认用内置浏览器，并长期保留登录（Cookie 存在本机，重启 FC 后仍有效）。共享电脑可在设置里改成一次性，或清空浏览器数据。')}
                 </span>
                 <button onClick={() => setPage('settings')} className="shrink-0 text-sky-300 hover:text-sky-200 underline">{t('去设置')}</button>
                 <button onClick={() => setBrowserFirstUseNote(false)} className="shrink-0 text-mute/60 hover:text-ink" aria-label={t('关闭提示')}>×</button>

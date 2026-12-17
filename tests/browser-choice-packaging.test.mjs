@@ -26,18 +26,17 @@ try {
   const mod = await import(pathToFileURL(path.join(dstDir, 'main', 'browser-choice.mjs')).href);
   assert.equal(typeof mod.decideBrowserChoice, 'function', '打包形态下必须能导出决策函数');
   assert.equal(typeof mod.realEdgeRedirect, 'function');
-  assert.equal(typeof mod.parseBrowserChoice, 'function');
 
   // ③ 行为在资源布局下也正确（不是「能 import 但跑不对」）
-  assert.deepEqual(mod.decideBrowserChoice({ hasAskChannel: true, realAvailable: true }),
-    { ask: true, mode: '', reason: 'first-use' });
-  assert.equal(mod.parseBrowserChoice('长期保留'), 'persistent');
+  assert.deepEqual(mod.decideBrowserChoice({}),
+    { mode: 'persistent', reason: 'default-persistent' });
   assert.equal(mod.realEdgeRedirect({ foreground: { process: 'msedge', pid: 7 }, realPid: 7, realConnected: true })?.deniedBy, 'real-edge-redirect');
 
-  // ④ 三选一选项文案在资源布局下也能出来（i18n core 的相对路径没断）
-  const opts = mod.choiceOptions({ realAvailable: true });
-  assert.equal(opts.length, 3);
-  for (const o of opts) assert.ok(o.label.length > 0, 'label 不能为空（相对 import 断了会静默变空）');
+  // ④ 真 Edge 授权卡文案在资源布局下也能出来（i18n core 的相对路径没断）
+  const prompt = mod.buildRealConsentPrompt({ purpose: 'x' });
+  assert.ok(prompt.question.length > 0, 'question 不能为空（相对 import 断了会静默变空）');
+  assert.equal(prompt.options.length, 2);
+  for (const o of prompt.options) assert.ok(o.label.length > 0, 'label 不能为空');
 } finally {
   rmSync(tmpRoot, { recursive: true, force: true });
 }

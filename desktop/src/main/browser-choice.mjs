@@ -1,100 +1,44 @@
-// 0.31.1：浏览器三模式「先问用户，不要模型自己拍板」的纯逻辑（不 import electron，可直测）。
+// 浏览器模式的决策逻辑（纯逻辑，不 import electron，可直测）。
 //
-// 为什么要有这个（2026-11-23 用户真机实测）：
-//   用户只说「打开浏览器，我要登录我的小红书」，模型自己拍了真 Edge，还拿 computer_* 去聚焦/截图
-//   浏览器窗口，5 步绕路。浏览器模式是**用户的决定**：一次性无痕（不写盘）与长期保留（写盘）在
-//   隐私上是两回事，接真 Edge 会用到用户自己登录着的账号。所以模式必须由 ask_user 让用户选。
+// 历史：0.31.1 时模式必须由 ask_user 三选一（无痕 / 长期保留 / 接真 Edge），因为写不写盘、
+// 碰不碰用户真实账号都是用户的决定（2026-11-23 真机：模型自己接了真 Edge，还拿 CU 去抢前台）。
+// 0.38.4 起默认内置浏览器 + 长期保留 Cookie：登录一次一直有效，不再问「用哪个浏览器」。
+// 「接真 Edge」仍然必须用户明确要求并点头（它用到用户的真实账号），设置页保留无痕开关。
 import { t } from '../renderer/i18n/core.mjs';
 
-export const CHOICE_MODES = Object.freeze(['oneshot', 'persistent', 'real']);
+/** 本会话已拒绝接真 Edge：后续显式 mode:real 不再弹卡，直接用内置浏览器。 */
+export const REAL_DECLINED = 'no-real';
 
 /**
- * 三选一的选项（顺序即界面顺序；parseBrowserChoice 的「选第 N 项」按这个顺序解释）。
- * realAvailable=false（没有 playwright-core / 纯 Node 测试台）时不给第三项——给不出来的路不能摆出来。
- */
-export function choiceOptions({ realAvailable = true } = {}) {
-  const options = [
-    {
-      label: t('一次性（无痕）'),
-      description: t('不写磁盘，关掉浏览器就清空登录态；共享电脑、临时抓取用这一项')
-    },
-    {
-      label: t('长期保留'),
-      description: t('登录态写进本机磁盘，重启 FinalCheck 后仍在；只在自己的电脑上用')
-    }
-  ];
-  if (realAvailable) {
-    options.push({
-      label: t('接我自己的 Edge（真实登录态）'),
-      description: t('用你已登录的真实 Edge，能直接看到要登录才有的内容；会打开一个隔离的 Edge 窗口，不碰你日常浏览器')
-    });
-  }
-  return options;
-}
-
-/** 提问正文：带上网址域名，让用户知道这一次问的是哪个站（卡是独立出现的，不跟着上下文）。 */
-export function buildChoicePrompt({ url = '', realAvailable = true } = {}) {
-  let host = '';
-  try { host = new URL(String(url)).host; } catch { host = String(url || '').slice(0, 60); }
-  const question = t('AI 要打开网页 {host}，用哪种浏览器？', { host: host || t('（未提供网址）') });
-  return { question, options: choiceOptions({ realAvailable }) };
-}
-
-const REAL_WORDS = /(^|[^a-z])(real|edge)([^a-z]|$)|真\s*edge|自己的\s*edge|真实\s*登录/i;
-// 英文界面下的 label 是 'Long-term'，别只写 persist/remember/keep（0.31.1 自查发现的漏项）
-const PERSIST_WORDS = /长期|保留|记住|持久|persist|remember|keep|long[\s-]?term/i;
-const ONESHOT_WORDS = /一次性|无痕|不写盘|临时|private|one-?shot|incognito|temporary/i;
-const REAL_CJK = /真\s*edge|自己的\s*edge/;
-
-/**
- * 把用户的回答（ask_user 回的是 label 文本，或自由输入，或「2」）解析成三模式。
- * 顺序很重要：「接我自己的 Edge（真实登录态）」同时含「登录」与「Edge」，必须先判 real；
- * 「一次性（无痕）」不能因为含「一次」被误判成别的。判不出来返回 ''（调用方按未选择处理）。
- */
-export function parseBrowserChoice(answer) {
-  const raw = String(answer == null ? '' : answer).trim();
-  if (!raw) return '';
-  // 「1 / 2 / 3」「第 2 个」「选项3」：按 choiceOptions 的顺序解释
-  const num = raw.match(/^(?:第\s*)?([1-3])(?:\s*(?:个|项|选项)?)?$/);
-  if (num) return CHOICE_MODES[Number(num[1]) - 1] || '';
-  if (REAL_CJK.test(raw) || REAL_WORDS.test(raw)) return 'real';
-  if (PERSIST_WORDS.test(raw)) return 'persistent';
-  if (ONESHOT_WORDS.test(raw)) return 'oneshot';
-  return '';
-}
-
-/**
- * 这一次 browser_navigate 要不要先问用户、以及按什么模式跑。
+ * 这一次 browser_navigate 按什么模式跑。**永远不提问**：
+ *   ① 传了 mode:real / local / persistent / oneshot → 照做（模型只在用户已经明说时才这么传）
+ *   ② 本会话已答过（含「拒绝真 Edge」）→ 复用
+ *   ③ 设置页已经选过（chosen）            → 按设置
+ *   ④ 其余                                → 默认内置浏览器 + 长期保留
  *
- * 判定顺序（先命中先返回，保证「显式指定 > 本会话已答 > 设置页已选 > 问用户 > 默认无痕」）：
- *   ① 传了 mode:real / mode:local  → 照做，不问（模型只有在用户已经说过的情况下才会这么传）
- *   ② 本会话已经答过             → 复用，不问（同一任务里连续导航不该反复弹卡）
- *   ③ 设置页已经选过（chosen）    → 按设置，不问（设置页就是用户的决定）
- *   ④ 没有提问通道（子代理/测试台）→ 不问，回落无痕（不能因为问不了就擅自接真 Edge）
- *   ⑤ 其余                        → 问
- *
- * @returns {{ ask: boolean, mode: 'oneshot'|'persistent'|'real'|'', reason: string }}
+ * @returns {{ mode: 'oneshot'|'persistent'|'real'|'', reason: string }}
  */
 export function decideBrowserChoice({
-  explicitMode = '', sessionMode = '', configChosen = false, hasAskChannel = false, realAvailable = true
+  explicitMode = '', sessionMode = '', configChosen = false, realAvailable = true
 } = {}) {
   const explicit = String(explicitMode || '').toLowerCase();
   if (explicit === 'real') {
     return realAvailable
-      ? { ask: false, mode: 'real', reason: 'explicit-real' }
+      ? { mode: 'real', reason: 'explicit-real' }
       // 传了 real 但真 Edge 通道不可用：别静默改跑离屏（会让模型以为在用真登录态）
-      : { ask: false, mode: 'real', reason: 'explicit-real-unavailable' };
+      : { mode: 'real', reason: 'explicit-real-unavailable' };
   }
-  if (explicit === 'local') return { ask: false, mode: '', reason: 'explicit-local' };
-  // 用户在对话里明说了「长期保留 / 一次性」时，模型可以直接传——不必再弹卡
+  if (explicit === 'local') return { mode: '', reason: 'explicit-local' };
   if (explicit === 'persistent' || explicit === 'oneshot') {
-    return { ask: false, mode: explicit, reason: 'explicit-mode' };
+    return { mode: explicit, reason: 'explicit-mode' };
   }
   const sess = String(sessionMode || '').toLowerCase();
-  if (CHOICE_MODES.includes(sess)) return { ask: false, mode: sess, reason: 'session' };
-  if (configChosen) return { ask: false, mode: '', reason: 'config' };
-  if (!hasAskChannel) return { ask: false, mode: '', reason: 'no-channel' };
-  return { ask: true, mode: '', reason: 'first-use' };
+  if (sess === 'persistent' || sess === 'oneshot' || sess === 'real') {
+    return { mode: sess, reason: 'session' };
+  }
+  if (sess === REAL_DECLINED) return { mode: '', reason: 'session-declined-real' };
+  if (configChosen) return { mode: '', reason: 'config' };
+  return { mode: 'persistent', reason: 'default-persistent' };
 }
 
 /** 给工具结果的附注：把「这次为什么跑的是这个模式」讲给模型，后续轮次不再重复问。 */
@@ -105,12 +49,12 @@ export function choiceNote(mode, { asked = false, realStarted = false } = {}) {
     parts.push(t('本次在真 Edge（CDP）里操作：看页面用 browser_screenshot，点击/输入用 browser_click / browser_type，全程不需要抢前台。'));
     if (realStarted) parts.push(t('已在隔离 Edge 里打开目标页，用户需要先在这个窗口里登录；登录完成后用 browser_login_state 复核。'));
   } else if (mode === 'persistent') {
-    parts.push(t('本次用离屏持久模式：Cookie 写入本机磁盘，重启 FinalCheck 后登录态仍在。清空入口在 设置 → 浏览器会话。'));
+    parts.push(t('本次用内置浏览器（长期保留）：Cookie 写入本机磁盘，重启 FinalCheck 后登录态仍在。清空入口在 设置 → 浏览器会话。'));
   } else if (mode === 'oneshot') {
-    parts.push(t('本次用离屏无痕模式：不写磁盘，关掉浏览器登录态即清空。'));
+    parts.push(t('本次用内置浏览器（无痕）：不写磁盘，关掉浏览器登录态即清空。'));
   }
   if (!parts.length) return '';
-  if (asked) parts.push(t('（模式由用户在提问卡里选择）'));
+  if (asked) parts.push(t('（用户已确认）'));
   return parts.join(' ');
 }
 
@@ -123,7 +67,7 @@ export function buildRealConsentPrompt({ purpose = '' } = {}) {
     question,
     options: [
       { label: t('接我自己的 Edge'), description: t('打开隔离 Edge 窗口，你在里面登录一次，之后我能读到登录后的内容') },
-      { label: t('不用，走离屏浏览器'), description: t('用 FC 自己的浏览器，不碰你的账号；需要登录的内容会看不到') }
+      { label: t('不用，用内置浏览器'), description: t('用 FinalCheck 的内置浏览器，不碰你的账号；没登录过的内容会看不到') }
     ]
   };
 }
@@ -140,7 +84,8 @@ export function parseRealConsent(answer) {
   const key = norm(raw);
   const [agree, decline] = buildRealConsentPrompt().options.map((o) => norm(o.label));
   if (key === agree || key === '接我自己的 edge' || key === 'use my own edge') return true;
-  if (key === decline || key === '不用，走离屏浏览器' || key === 'no, use the offscreen browser') return false;
+  if (key === decline || key === '不用，用内置浏览器' || key === 'no, use the built-in browser'
+    || key === '不用，走离屏浏览器' || key === 'no, use the offscreen browser') return false;
   // 否定优先：英文界面的「No, use the offscreen browser」里也含 "use"，必须先判否定
   // （0.31.1 自查：不加 i 标志时大写 No 认不出来，会落到「判不出来」的 safe 分支但不精确）
   if (/不用|不要|不必|拒绝|算了|否|别接|离屏/i.test(raw)) return false;
@@ -176,14 +121,6 @@ export function realEdgeRedirect({ foreground = null, realPid = 0, realConnected
   };
 }
 
-/** browser_connect_real 的授权闸：真 Edge 连接必须用户点头（会话内同意一次即可）。 */
-export function shouldAskRealConsent({ sessionMode = '', configChosen = false, hasAskChannel = false } = {}) {
-  const sess = String(sessionMode || '').toLowerCase();
-  if (sess === 'real') return false;      // 本会话已经同意过
-  if (!hasAskChannel) return false;       // 问不了就不问（子代理/测试台）：下面会拒绝而不是擅自连接
-  return true;
-}
-
 /** 没有提问通道时，真 Edge 一律拒绝——不能因为问不了就默认碰用户的真实账号。 */
-export const NO_CHANNEL_REAL_DENY = '需要真实登录态时必须由用户选择「接我自己的 Edge」；当前会话没有提问通道，不能擅自连接真 Edge。改用离屏浏览器（mode 默认）完成能做的部分，或让用户在主会话里确认。';
+export const NO_CHANNEL_REAL_DENY = '需要真实登录态时必须由用户明确要求「接我自己的 Edge」；当前会话没有提问通道，不能擅自连接真 Edge。改用内置浏览器（默认长期保留登录）完成能做的部分，或让用户在主会话里确认。';
 

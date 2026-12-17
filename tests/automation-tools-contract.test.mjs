@@ -24,10 +24,12 @@ test('browser navigation returns the initial snapshot by default without a fixed
     }
   } });
 
+  // 0.38.4：默认内置浏览器 + 长期保留，navigate 总会带 policy（未选过时就是 persist）
+  const policy = { chosen: true, mode: 'persistent', partition: 'persist:fc-browser-use', persistent: true };
   assert.deepEqual(await tools.browser_navigate({ url }), { ok: true, url, title: 'Form', snapshot });
-  assert.deepEqual(calls, [{ target: url, show: false, width: undefined, height: undefined, waitMs: 0, observe: true }]);
+  assert.deepEqual(calls, [{ target: url, show: false, width: undefined, height: undefined, waitMs: 0, observe: true, policy }]);
   assert.deepEqual(await tools.browser_navigate({ url, width: 800, height: 600, wait_ms: 25, show: true, observe: false }), { ok: true, url, title: 'Form' });
-  assert.deepEqual(calls[1], { target: url, show: true, width: 800, height: 600, waitMs: 25, observe: false });
+  assert.deepEqual(calls[1], { target: url, show: true, width: 800, height: 600, waitMs: 25, observe: false, policy });
   assert.deepEqual(await tools.browser_navigate({ url: 'http://localhost:4090/fail' }), loadError);
 });
 

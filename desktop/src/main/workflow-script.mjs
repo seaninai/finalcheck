@@ -46,9 +46,9 @@ export const SCRIPT_FANOUT_PROMPT_PREVIEW = 40;
 // 自动补的 report 节点 id（与 workflow.mjs 的 ADVERSARIAL_VERIFY_ID 同一命名约定）
 export const SCRIPT_AUTO_REPORT_ID = '__report__';
 // fanout 子节点之间的并发上限：一次 L3 验收会展开十几个独立审查，串行跑等于把每个
-// 子代理的 2-6 分钟直接相加（实测 20 个节点要一个多小时）。默认 4 是「够快」与「别把
-// 网关打限流」的折中；运行中还能在卡片设置里 1..14 调整。
-export const SCRIPT_DEFAULT_CONCURRENCY = 4;
+// 子代理的 2-6 分钟直接相加（实测 20 个节点要一个多小时）。默认 10（2026-12 从 4 上调：
+// 本地实测 10 路 CPU/内存仍有余量，真正的瓶颈是网关限流）；运行中还能在卡片设置里 1..14 调整。
+export const SCRIPT_DEFAULT_CONCURRENCY = 10;
 export const SCRIPT_MAX_CONCURRENCY = 14;
 export const SCRIPT_MAX_DEPTH = 8;
 // if 分支里再套 fanout：最多 2 层 if（含最外层）

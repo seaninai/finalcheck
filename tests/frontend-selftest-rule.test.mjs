@@ -17,7 +17,8 @@ test('开发轨提示词：改了前端交互要用内置浏览器点一遍，�
   }
 });
 
-test('browser_navigate 说明：外部网站先问三选一，自测本地页面直接 oneshot', () => {
-  assert.match(src, /涉及浏览器的任务（打开外部网站、要登录态等），第一步先 ask_user 让用户三选一/);
-  assert.match(src, /自测自己刚做的本地页面 \/ dev server 时直接传 mode:"oneshot"，不用问/);
+test('browser_navigate 说明：默认内置浏览器不问模式，自测本地页面直接 oneshot', () => {
+  assert.match(src, /默认用内置浏览器（长期保留登录）/);
+  assert.match(src, /不要问用户「用哪个浏览器」/);
+  assert.match(src, /自测自己刚做的本地页面 \/ dev server 时传 mode:"oneshot"/);
 });

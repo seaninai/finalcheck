@@ -47,21 +47,22 @@ test('browser-session: 配置归一只产出 oneshot / persistent / 空（未选
   }
 });
 
-test('browser-session: sessionPolicyOf 默认（未选择）按无痕跑，chosen=false 供首次提示', () => {
+test('browser-session: sessionPolicyOf 默认（未选择）按长期保留跑，chosen=false 供首次提示', () => {
   const fresh = sessionPolicyOf({});
-  assert.equal(fresh.mode, 'oneshot');
+  assert.equal(fresh.mode, 'persistent');
   assert.equal(fresh.chosen, false);
-  assert.equal(fresh.persistent, false);
-  assert.equal(fresh.partition, PARTITION_ONESHOT);
+  assert.equal(fresh.persistent, true);
+  assert.equal(fresh.partition, PARTITION_PERSISTENT);
 
   const undef = sessionPolicyOf(null);
-  assert.equal(undef.mode, 'oneshot');
+  assert.equal(undef.mode, 'persistent');
   assert.equal(undef.chosen, false);
 
   const oneShot = sessionPolicyOf({ browserSessionMode: 'oneshot' });
   assert.equal(oneShot.mode, 'oneshot');
   assert.equal(oneShot.chosen, true, '显式选过一次性之后不再弹提示');
   assert.equal(oneShot.persistent, false);
+  assert.equal(oneShot.partition, PARTITION_ONESHOT);
 
   const persist = sessionPolicyOf({ browserSessionMode: 'persistent' });
   assert.equal(persist.mode, 'persistent');
@@ -70,7 +71,7 @@ test('browser-session: sessionPolicyOf 默认（未选择）按无痕跑，chose
   assert.equal(persist.partition, PARTITION_PERSISTENT);
 
   const dirty = sessionPolicyOf({ browserSessionMode: 'persist:' });
-  assert.equal(dirty.mode, 'oneshot');
+  assert.equal(dirty.mode, 'persistent');
   assert.equal(dirty.chosen, false);
 });
 
@@ -181,7 +182,7 @@ test('源码钉: 设置页有「清空浏览器数据」按钮与持久模式可
   assert.match(settingsSrc, /browserPolicy\?\.persistent === true/, '持久模式必须有可见标识');
   // 0.33.7：去掉红色「记住登录」大徽标，改成一行安静的状态说明（持久模式仍要写清楚）
   assert.match(settingsSrc, /t\('现在会记住登录（存在本机）。共享电脑请改成一次性，再清空数据。'\)/);
-  assert.match(settingsSrc, /browserSessionMode: browserMode === 'persistent'/, '保存时写回配置字段');
+  assert.match(settingsSrc, /browserSessionMode: browserMode === 'oneshot'/, '保存时写回配置字段（默认长期保留）');
 });
 
 test('源码钉: config 归一（browserSessionMode）与 IPC 通道齐全', () => {
@@ -195,11 +196,11 @@ test('源码钉: config 归一（browserSessionMode）与 IPC 通道齐全', () 
   assert.match(agentIpcSrc, /session: ses\b/);
 });
 
-test('源码钉: browser_navigate 把策略透传给引擎（测试台缺省仍是无痕）', () => {
+test('源码钉: browser_navigate 把策略透传给引擎（未选过时默认长期保留）', () => {
   assert.match(toolsSrc, /browserSessionPolicy = null/, 'createAgentTools 必须接受策略提供器');
   assert.match(toolsSrc, /onBrowserFirstUse = null/);
   assert.match(toolsSrc, /sessPolicy = await browserSessionPolicy\(\)/);
-  // 0.31.1：用户选过的模式优先于设置页策略（wantPolicy 覆盖），两者都按存在与否透传
+  // 0.38.4：用户明说的模式优先于设置页策略（wantPolicy 覆盖），两者都按存在与否透传
   assert.match(toolsSrc, /\.\.\.\(wantPolicy \? \{ policy: wantPolicy \} : \{\}\)/, '策略按存在与否透传，缺省不改变旧调用形状');
   assert.match(toolsSrc, /const wantPolicy = chosenMode/, '用户选的模式必须覆盖设置页默认');
 });

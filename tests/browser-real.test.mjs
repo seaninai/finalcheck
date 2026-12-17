@@ -136,12 +136,14 @@ test('browser-real: resolveEdgePath 在本机能找到 Edge（找不到时给明
 
 /* ---------------- 工具层 ---------------- */
 
-function toolsOf(engines = {}) {
+function toolsOf(engines = {}, { sessionMode = '' } = {}) {
   // getDesktopToolsAsync 的形状与生产一致：返回 { computerUse, browserUse } 这一层
   return createAgentTools({
     repoRoot,
     getDesktopToolsAsync: async () => engines,
-    getBrowserRealAsync: async () => engines.browserReal || null
+    getBrowserRealAsync: async () => engines.browserReal || null,
+    // 0.38.5：真 Edge 路由按「本会话明确同意」过滤
+    browserChoice: { get: () => sessionMode, set: () => {} }
   });
 }
 
@@ -180,7 +182,7 @@ test('工具层: 真 Edge 已连接时 snapshot/click/type 按 ref 前缀派发�
     async click(ref, o) { calls.push(['localClick', ref, o]); return { ok: true, ref }; },
     async typeInto(ref, text) { calls.push(['localType', ref, text]); return { ok: true }; }
   };
-  const tools = toolsOf({ browserUse: local, browserReal: real });
+  const tools = toolsOf({ browserUse: local, browserReal: real }, { sessionMode: 'real' });
 
   assert.equal((await tools.browser_snapshot({})).ok, true);
   assert.deepEqual(await tools.browser_click({ ref: 'r7' }), { ok: true, ref: 'r7' });
@@ -202,7 +204,7 @@ test('工具层: browser_connect_real / browser_login_state / browser_disconnect
     async disconnectReal() { calls.push(['disconnect']); return { ok: true, connected: false, note: 'Edge 仍在运行' }; },
     async closeRealEdgeAndReset() { calls.push(['closeEdge']); return { ok: true, connected: false }; }
   };
-  const tools = toolsOf({ browserReal: real });
+  const tools = toolsOf({ browserReal: real }, { sessionMode: 'real' });
 
   const connected = await tools.browser_connect_real({ platforms: ['github', 'bogus'], start: false });
   assert.equal(connected.ok, true);
@@ -221,7 +223,8 @@ test('工具层: browser_connect_real / browser_login_state / browser_disconnect
 });
 
 test('工具层: 真 Edge 通道不可用时（纯 Node/测试台）三个新工具都返回可执行错误', async () => {
-  const tools = toolsOf({ browserUse: { close() {} }, browserReal: null });
+  // 会话已同意真 Edge，才会走到「通道不可用」这一层（没同意时 login_state 会先被内置浏览器口径拒绝）
+  const tools = toolsOf({ browserUse: { close() {} }, browserReal: null }, { sessionMode: 'real' });
   for (const name of ['browser_connect_real', 'browser_login_state', 'browser_disconnect_real']) {
     const r = await tools[name]({ platform: 'github' });
     assert.match(r.error, /需要 FinalCheck 桌面端/, `${name} 应给出明确错误`);
@@ -236,9 +239,11 @@ test('schema: 三个真 Edge 工具在 AGENT_TOOLS_SCHEMA 里，描述含关键�
     assert.ok(names.includes(n), `${n} 必须注册进 schema`);
   }
   const nav = AGENT_TOOLS_SCHEMA.find((t) => t.function.name === 'browser_navigate').function;
-  // 0.31.1：用户可以先在提问卡里选模式，模型也能在用户明说时直接传对应的 mode
-  assert.deepEqual(nav.parameters.properties.mode.enum, ['local', 'persistent', 'oneshot', 'real'], 'browser_navigate 的 mode 覆盖三模式');
-  assert.match(nav.description, /ask_user/, '描述里必须要求先问用户三选一，不许模型自己拍板');
+  // 0.38.4：默认内置浏览器 + 长期保留，不再问「用哪个浏览器」；用户明说时才传 mode
+  assert.deepEqual(nav.parameters.properties.mode.enum, ['local', 'persistent', 'oneshot', 'real'], 'browser_navigate 的 mode 覆盖三种模式');
+  assert.match(nav.description, /默认用内置浏览器/, '描述里必须写明默认浏览器');
+  assert.match(nav.description, /不要问用户「用哪个浏览器」/, '不再弹三选一卡');
+  assert.equal(/第一步先 ask_user/.test(nav.description), false, '旧的「先问三选一」必须消失');
   const connect = AGENT_TOOLS_SCHEMA.find((t) => t.function.name === 'browser_connect_real').function;
   assert.match(connect.description, /随机本地端口/, '必须写明端口策略');
   assert.match(connect.description, /不抢前台/, '必须写明不抢前台');

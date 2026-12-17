@@ -154,6 +154,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
   }
 
   function removeView(entry) {
+    try { clearTimeout(entry.relayoutTimer); entry.relayoutTimer = null; } catch { /* */ }
     try { entry.view.setVisible(false); } catch { /* 已销毁 */ }
     try { win.contentView.removeChildView(entry.view); } catch { /* 窗口已关 */ }
     try { entry.wc.close(); } catch { /* 已销毁 */ }
@@ -596,16 +597,22 @@ function createBrowserHost(win, { onChange, isManaged }) {
     const size = host.rect?.width > 0 && host.rect?.height > 0
       ? { width: Math.round(host.rect.width), height: Math.round(host.rect.height) }
       : HIDDEN_VIEWPORT;
-    const key = showing ? 'shown' : aiActive(entry) ? `${size.width}x${size.height}` : 'idle';
+    const key = showing ? `shown:${size.width}x${size.height}` : aiActive(entry) ? `${size.width}x${size.height}` : 'idle';
     if (entry.viewportKey === key) return;
     entry.viewportKey = key;
     freezeLog(`tab ${entry.id ?? '?'} → ${key}`);
     try {
       if (!dbg.isAttached()) dbg.attach('1.3');
-      const sent = key === 'shown' || key === 'idle'
+      // 0.38.3：显示时不再 clear，而是把视口显式设成「原生视图的尺寸」。
+      // 真机：clear 之后页面会退回 webContents 的窗口尺寸（1280×800），右栏 619×680 里
+      // 只画上半页，缩放整个窗口才刷新。显式给 619×680 后页面首帧就是完整的。
+      const sent = key === 'idle'
         ? dbg.sendCommand('Emulation.clearDeviceMetricsOverride')
         : dbg.sendCommand('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 0, mobile: false });
-      sent.catch(() => { if (entry.viewportKey === key) entry.viewportKey = null; });
+      sent.then(() => freezeLog(`cmd ${key} ok`)).catch((e) => {
+        freezeLog(`cmd ${key} fail ${e?.message || e}`);
+        if (entry.viewportKey === key) entry.viewportKey = null;
+      });
       const wantFrozen = key === 'idle';
       if (wantFrozen !== !!entry.frozen) {
         entry.frozen = wantFrozen;
@@ -651,11 +658,36 @@ function createBrowserHost(win, { onChange, isManaged }) {
       const shouldShow = host.visible && !overlayOpen && Boolean(host.rect) && id === active;
       try {
         if (shouldShow) {
+          const justShown = !entry.showing;
+          // 0.38.3：隐藏状态下 setBounds 不会让 webContents 重排——页面会停在隐藏时的旧视口。
+          // 真机：第一次打开右栏浏览器只画上半页，缩小/放大整个窗口才刷新（用户截图）。
+          // 先按最终 rect 摆好（隐藏状态不会闪），再显示；显示后强制再 setBounds 一次。
           applyEntryBounds(entry);
+          if (justShown) {
+            entry.view.setVisible(true);
+            entry.showing = true;
+            entry.boundsKey = null;   // 可见状态下强制重设一次，触发页面 resize
+            entry.viewportKey = null; // 让 syncHiddenViewport 真正清一次 1280×800 的覆盖
+            applyEntryBounds(entry);
+          }
           // 0.32.4：宽度一变就重算缩放，保证网页横向完整显示（不是把它切掉）
           if (host.rect?.width) applyZoom(entry, host.rect.width);
-          if (!entry.showing) { entry.view.setVisible(true); entry.showing = true; }
+          if (justShown) {
+            // 再补一次：Electron 对「隐藏期间设置的 bounds」有时不触发页面 relayout。
+            // 80ms 后强制清 key + 重设 + 清视口覆盖，确保首帧就是完整页面。
+            clearTimeout(entry.relayoutTimer);
+            entry.relayoutTimer = setTimeout(() => {
+              entry.relayoutTimer = null;
+              if (!entry.showing || entry.wc.isDestroyed?.()) return;
+              entry.boundsKey = null;
+              entry.viewportKey = null;
+              applyEntryBounds(entry);
+              syncHiddenViewport(entry, true);
+            }, 80);
+          }
         } else if (entry.showing) {
+          clearTimeout(entry.relayoutTimer);
+          entry.relayoutTimer = null;
           entry.view.setVisible(false);
           entry.showing = false;
         }

@@ -407,16 +407,9 @@ export function registerAgentIpc({
     try { cfg = await store.loadConfig(); } catch { /* 配置读失败按未选择处理 */ }
     return sessionPolicyOf(cfg);
   };
-  // 0.33.4：用户自己开的标签用哪种存储——本会话在三选一卡片里选过「长期保留 / 无痕」就跟它走（sessionChoice），
-  // 没选过（或选的是真 Edge）才用全局默认。否则同一个会话里 AI 的标签是长期保留、用户的标签是无痕，登录态对不上。
-  const userTabPolicy = async (owner) => {
-    const choice = state.browserChoices.get(String(owner ?? '')) || '';
-    if (choice === 'persistent' || choice === 'oneshot') {
-      const { resolvePartition } = await import(engineUrl('desktop/src/main/browser-session.mjs'));
-      return { mode: choice, chosen: true, persistent: choice === 'persistent', partition: resolvePartition(choice === 'persistent'), sessionChoice: true };
-    }
-    return browserSessionPolicy();
-  };
+  // 0.38.4：不再有「用哪个浏览器」的三选一卡片。用户自己开的标签与 AI 的标签都按设置页策略
+  // （默认内置浏览器 + 长期保留登录），两边登录态始终对得上。
+  const userTabPolicy = async () => browserSessionPolicy();
   // 真 Edge 的隔离 profile 放在 userData 下（app.getPath('userData') 就是 DATA_ROOT）
   const browserUserDataDir = () => getDataRoot();
   // 首次使用提示：只在「还没选过」时推一次给 UI（进程内只推一次；选过之后 chosen=true 自然不再触发）
@@ -1334,7 +1327,7 @@ export function registerAgentIpc({
             baseUrl: P.baseUrl,
             apiKey: P.apiKey,
             model: P.model,
-            toolConcurrency: Number(cfg.toolConcurrency ?? P.toolConcurrency) || 8,
+            toolConcurrency: Number(cfg.toolConcurrency ?? P.toolConcurrency) || 10,
             // 静默看门狗：0=关闭，缺省 180s（子代理同样生效，与 noLimits 无关）
             ...(cfg.silenceTimeoutMs !== undefined ? { silenceTimeoutMs: cfg.silenceTimeoutMs } : {})
           },
@@ -1682,7 +1675,7 @@ export function registerAgentIpc({
         // 看图能力（模型设置里的 vision 勾选）：false 时工具返回的图片改成文字说明，不发给模型
         vision: modelEntry ? modelEntry.vision === true : undefined,
         crossTurnBudgetTokens: crossTurnBudget,
-        toolConcurrency: Number(cfg.toolConcurrency ?? prov.toolConcurrency) || 8,
+        toolConcurrency: Number(cfg.toolConcurrency ?? prov.toolConcurrency) || 10,
         // 静默看门狗：0=关闭，缺省 180s；只杀「连续零字节」，不是工作时长上限
         ...(cfg.silenceTimeoutMs !== undefined ? { silenceTimeoutMs: cfg.silenceTimeoutMs } : {})
       },
@@ -1825,21 +1818,11 @@ export function registerAgentIpc({
         // 0.32.0：右栏内嵌宿主预热器。browser_navigate 是 async，可以在动手前 await 一次
         // （browserUse.ensureWindow 本身是同步的，它只读已加载的 viewHostModule）。
         ensureViewHostAsync: () => loadViewHost(),
-        // 0.31.1：本会话已选过的浏览器模式（三选一卡片答过一次就记住，不再每轮弹）
+        // 0.38.4：本会话对「接真 Edge」的态度（'real' 已同意 / 'no-real' 已拒绝，拒绝后不再弹卡）
         browserChoice: {
           get: () => state.browserChoices.get(String(sessionId ?? '')) || '',
           set: (mode) => {
             state.browserChoices.set(String(sessionId ?? ''), String(mode || ''));
-            // 0.33.4：设置里还没定默认（从没选过）时，把这次选的「长期保留 / 无痕」记成默认——
-            // 重启后用户自己开的标签、新会话都跟着它走，不会又回到无痕把登录态「丢了」。
-            if (mode === 'persistent' || mode === 'oneshot') {
-              void (async () => {
-                try {
-                  const now = await store.loadConfig();
-                  if (!now?.browserSessionMode) await store.saveConfig({ ...now, browserSessionMode: mode });
-                } catch { /* 写默认失败不影响本次导航 */ }
-              })();
-            }
           }
         },
         runWorkflow: async (args) => {
@@ -1852,7 +1835,7 @@ export function registerAgentIpc({
           const ctl = {
             paused: false,
             aborted: false,
-            maxConcurrency: Number(args?.concurrency) > 0 ? Math.min(14, Number(args.concurrency)) : (isDagScript ? 8 : isScriptMode ? 4 : 14),
+            maxConcurrency: Number(args?.concurrency) > 0 ? Math.min(14, Number(args.concurrency)) : (isDagScript ? 10 : isScriptMode ? 10 : 14),
             providerId: null,
             model: null
           };

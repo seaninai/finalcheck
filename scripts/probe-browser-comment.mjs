@@ -73,7 +73,7 @@ const electronExe = packaged || (await import(pathToFileURL(path.join(root, 'des
 const { ELECTRON_RUN_AS_NODE: _n, ...env } = process.env;
 const { FINALCHECK_SESSIONS_DIR: _d, FINALCHECK_SESSION_STORE: _s, ...cleanEnv } = env;
 const child = spawn(electronExe, [...(packaged ? [] : [path.join(root, 'desktop')]), `--remote-debugging-port=${PORT}`, `--user-data-dir=${userData}`, '--no-first-run'], {
-  env: { ...cleanEnv, FINALCHECK_UI_SELFCHECK: '1', FINALCHECK_CONFIG_FILE: path.join(userData, 'config.json'), FINALCHECK_PROJECTS_FILE: path.join(userData, 'projects.json'), FINALCHECK_HOOKS_FILE: path.join(userData, 'hooks.json'), FINALCHECK_DEFAULT_PROJECT: project },
+  env: { ...cleanEnv, FINALCHECK_UI_SELFCHECK: '1', FINALCHECK_DEBUG_FREEZE: path.join(OUT, 'freeze.log'), FINALCHECK_CONFIG_FILE: path.join(userData, 'config.json'), FINALCHECK_PROJECTS_FILE: path.join(userData, 'projects.json'), FINALCHECK_HOOKS_FILE: path.join(userData, 'hooks.json'), FINALCHECK_DEFAULT_PROJECT: project },
   stdio: 'ignore'
 });
 const killApp = () => { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* */ } };
@@ -171,6 +171,13 @@ try {
   const view = await connect(viewTarget.webSocketDebuggerUrl);
   pool.set('view', view);
   for (let i = 0; i < 60; i++) { if (await view.ev("!!document.querySelector('#target-btn')").catch(() => false)) break; await sleep(500); }
+
+  // 首屏视口必须等于原生视图尺寸（按页面 zoom 换算）：0.38.3 的「第一次只画上半页」回归
+  const hostInfo0 = await main.ev(`window.finalcheck.browserTabs(${JSON.stringify(s.id)})`);
+  const vp0 = await view.ev(`({ w: innerWidth, h: innerHeight })`);
+  const zoom0 = hostInfo0?.hostRect?.width ? hostInfo0.hostRect.width / vp0.w : 1;
+  const expectedH0 = hostInfo0?.hostRect?.height ? hostInfo0.hostRect.height / zoom0 : 0;
+  record('viewportFillsView', !!expectedH0 && Math.abs(vp0.h - expectedH0) < 40, { vp0, hostRect: hostInfo0?.hostRect, zoom: zoom0, expectedH: Math.round(expectedH0) });
 
   // 进入点评（点 app 工具条上的按钮）
   const clicked = await main.ev(`(() => { const b=document.querySelector('[data-browser-comment]'); if(!b || b.disabled) return false; b.click(); return true; })()`);

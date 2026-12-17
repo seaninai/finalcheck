@@ -53,7 +53,9 @@ function evalTools({ decision, real = null }) {
       requestApproval: async (p) => { approvals.push(p); return decision; }
     },
     getDesktopToolsAsync: async () => ({ browserUse: { async evaluate(e) { evaluated.push(e); return { ok: true, value: 42 }; } }, computerUse: {} }),
-    getBrowserRealAsync: async () => real
+    getBrowserRealAsync: async () => real,
+    // 0.38.5：真 Edge 路由按「本会话明确同意」过滤；有 real 的用例要走真 Edge 就得带上这个会话标记
+    browserChoice: { get: () => (real ? 'real' : ''), set: () => {} }
   });
   return { tools, approvals, evaluated };
 }

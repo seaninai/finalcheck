@@ -342,12 +342,13 @@ export const EN_SETTINGS = {
   // 0.33.7 设置页精简
   '高级': 'Advanced',
   '浏览器数据': 'Browser data',
-  '内置浏览器记不记登录、清空它的数据。平时不用来这里：AI 第一次开网页时会在对话里问你。': 'Whether the built-in browser keeps you signed in, and clearing its data. You rarely need this page: the AI asks in the chat the first time it opens a web page.',
-  '每次问我': 'Ask me',
+  '内置浏览器记不记登录、清空它的数据。默认长期保留：登录一次，之后一直有效；共享电脑可改成一次性（无痕）。': 'Whether the built-in browser keeps you signed in, and clearing its data. Long-term sign-in is the default: sign in once and it keeps working; on a shared computer, switch to one-shot (private).',
   '记不记登录': 'Keep sign-ins',
   '切换后下一次打开网页生效': 'Takes effect the next time a page opens',
+  '长期保留（默认）': 'Long-term (default)',
+  '登录态与 Cookie 写进本机磁盘，重启 FinalCheck 后仍保留。登录一次，之后一直有效。': 'Sign-in and cookies are written to this computer and survive a FinalCheck restart. Sign in once and it keeps working.',
+  '每次关闭浏览器就清空登录态与 Cookie，不写磁盘。共享电脑、临时抓取用这一项。': 'Sign-in and cookies are cleared every time the browser closes, never written to disk. Use this on a shared computer or for one-off scraping.',
   '现在会记住登录（存在本机）。共享电脑请改成一次性，再清空数据。': 'Sign-ins are currently kept on this computer. On a shared computer, switch to one-shot and clear the data.',
-  'AI 第一次开网页时会问你。': 'The AI asks you the first time it opens a web page.',
   '关闭浏览器就清空，不写磁盘。': 'Cleared when the browser closes, never written to disk.',
   '只清 FinalCheck 自己的内置浏览器，不碰你的 Edge': 'Only the FinalCheck built-in browser; your Edge is untouched',
   // 0.35 手机访问

@@ -6,6 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.38.5] - 2026-12-17
+
+### Fixed
+
+- Fixed "the AI can see the page I opened in the built-in browser but keeps saying it cannot": once FinalCheck's isolated Edge had been connected in any session, that connection stayed alive in the background and took over the browser tools (viewing and clicking) of every later session. The page you were signed in to in the right-hand built-in browser was never looked at; the AI only saw the isolated Edge's QR login page. Now the isolated Edge is used only when you explicitly agree to "Use my own Edge" in the current session; everything else uses the built-in browser, even if that Edge is still running in the background.
+
+## [0.38.4] - 2026-12-17
+
+### Improved
+
+- Web automation no longer asks which browser to use: it uses the built-in browser by default and keeps you signed in (cookies stay on this computer). Sign in once in the right-hand browser for sites that need it (Chaoxing, Xiaohongshu, etc.) and it keeps working, even after restarting FinalCheck. On a shared computer, switch to "One-shot (private)" under Settings → Browser; the sign-in data can be cleared there too.
+- "Use my own Edge (real sign-in)" is now only used when you explicitly ask for it; it is never recommended or connected by default.
+
+### Fixed
+
+- Fixed the same question popping up repeatedly: after you declined the real Edge once, the model could ask again on its next attempt. The session now remembers the refusal, uses the built-in browser, and does not show the card again.
+
+## [0.38.3] - 2026-12-17
+
+### Improved
+
+- More parallelism by default: script workflows now fan out to 10 parallel review nodes instead of 4 (the cap stays at 14; you can still tune 1–14 on the run card), the suggested batching of sub-agents in the main chat rises from 2–5 to 2–10, and the default tool concurrency goes from 8 to 10. Measured locally on 16 cores / 31GB: ten sub-agents at once add about 45MB of peak memory and negligible CPU; the real bottleneck is the model gateway's rate limit — lower the number when the gateway is tight.
+
+### Fixed
+
+- Fixed the embedded browser painting only the top half the first time it opens, until you resized the whole app: while hidden, the view kept a 1280×800 viewport; on first show the page fell back to window-sized layout although the rail is only half as wide, leaving the bottom blank. The viewport is now set to the rail view's real size the moment it shows, with a relayout 80ms later, and the renderer adds two forced reports after first paint plus one when the rail's width animation ends.
+
 ## [0.38.2] - 2026-12-15
 
 ### Added

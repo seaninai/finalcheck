@@ -109,30 +109,44 @@ try {
   if (!onSettings) throw new Error('没进设置页');
   await shot('01-settings.png');
 
-  // ② 点左侧导航「浏览器会话」
+  // ①b 展开「高级」分组（0.33.7 起浏览器会话收在高级里，默认收起）
+  const adv = await ev(`(() => {
+    const b = [...document.querySelectorAll('button,a,[role=button]')].find((x) => {
+      const tx = (x.textContent || '').trim();
+      return tx === '高级' || tx === 'Advanced';
+    });
+    if (!b) return 'not-found';
+    b.click(); return 'ok';
+  })()`);
+  console.log('[expand 高级]', adv);
+  await sleep(600);
+
+  // ② 点左侧导航「浏览器数据」（0.33.7 起这个分节的标题叫「浏览器数据」）
   const clicked = await ev(`(() => {
     const items = [...document.querySelectorAll('button,a,[role=button]')].filter((x) => {
       const tx = (x.textContent || '').trim();
-      return tx === '浏览器会话' || tx === 'Browser session' || tx.startsWith('浏览器会话');
+      return tx === '浏览器数据' || tx === 'Browser data' || tx === '浏览器会话' || tx.startsWith('浏览器数据');
     });
     if (!items.length) return 'not-found';
     items[0].click(); return 'ok:' + items.length;
   })()`);
-  console.log('[click 浏览器会话]', clicked);
+  console.log('[click 浏览器数据]', clicked);
   await sleep(1200);
   await shot('02-browser-session.png');
 
-  // ③ 断言
+  // ③ 断言（0.38.4：默认长期保留；未选择时界面直接显示「长期保留（默认）」为选中态）
   const checks = await ev(`(() => {
     const text = document.body.innerText || '';
     const has = (s) => text.includes(s);
     return {
-      onBrowserPage: has('浏览器会话') && (has('会话模式') || has('Session mode')),
+      onBrowserPage: (has('浏览器数据') || has('Browser data') || has('浏览器会话')) && (has('记不记登录') || has('Keep sign-ins')),
+      defaultPersistent: [...document.querySelectorAll('button')].some((b) =>
+        (b.textContent || '').includes('长期保留') && b.getAttribute('aria-pressed') === 'true'),
       oneShotCard: has('一次性（无痕）'),
       persistentCard: has('长期保留'),
       clearButton: has('清空浏览器数据'),
       privacyNote: has('不碰你日常用的 Edge') || has('共享电脑') || has('不写磁盘'),
-      modeBanner: has('当前为一次性') || has('当前正在记住登录'),
+      modeBanner: has('现在会记住登录') || has('当前为一次性') || has('Currently remembering'),
       noHorizontalOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2,
       saveButton: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '保存' || (b.textContent || '').trim() === 'Save')
     };
@@ -157,12 +171,12 @@ try {
   await shot('03-persistent-mode.png');
   const persistentMark = await ev(`(() => {
     const text = document.body.innerText || '';
-    return { remembers: text.includes('当前正在记住登录') || text.includes('Currently remembering'), len: text.length };
+    return { remembers: text.includes('现在会记住登录') || text.includes('Currently remembering'), len: text.length };
   })()`);
   console.log('[persistent mark]', JSON.stringify(persistentMark));
 
   const bad = [];
-  for (const k of ['onBrowserPage', 'oneShotCard', 'persistentCard', 'clearButton', 'privacyNote', 'modeBanner', 'noHorizontalOverflow', 'saveButton']) {
+  for (const k of ['onBrowserPage', 'defaultPersistent', 'oneShotCard', 'persistentCard', 'clearButton', 'privacyNote', 'modeBanner', 'noHorizontalOverflow', 'saveButton']) {
     if (checks[k] !== true) bad.push(k);
   }
   if (!persistentMark.remembers) bad.push('persistentMarkAfterSave');
@@ -175,9 +189,7 @@ try {
   }
 } finally {
   try { ws?.close(); } catch { /* 已关 */ }
-  try { child.kill('SIGTERM'); } catch { /* 已退 */ }
-  await sleep(800);
-  spawnSync('powershell', ['-NoProfile', '-Command',
-    `Get-Process | Where-Object { $_.MainWindowTitle -like '*FinalCheck*' } | Stop-Process -Force -ErrorCount 0`],
-    { windowsHide: true, timeout: 15000 });
+  // 只杀本次自检启动的进程树（按 PID /T），不要按窗口标题杀——用户可能正开着 FinalCheck
+  try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 15000 }); } catch { /* 已退 */ }
+  await sleep(500);
 }

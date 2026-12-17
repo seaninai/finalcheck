@@ -28,7 +28,7 @@ import { checkProbeBudget, checkScreenshotBudget, isProbeCommand, runsScriptFile
 import { parseEveryMinutes, humanizeEvery } from './listeners.mjs';
 import { desktopBypassVerdict } from './desktop-bypass.mjs';
 // 0.31.1：浏览器三模式「先问用户」的纯逻辑（选项文案 / 回答解析 / 决策 / CU 重定向）
-import { decideBrowserChoice, buildChoicePrompt, parseBrowserChoice, parseRealConsent, buildRealConsentPrompt, choiceNote, realEdgeRedirect, NO_CHANNEL_REAL_DENY } from './browser-choice.mjs';
+import { decideBrowserChoice, parseRealConsent, buildRealConsentPrompt, choiceNote, realEdgeRedirect, NO_CHANNEL_REAL_DENY } from './browser-choice.mjs';
 // 用户选了模式后要按它重建窗口，所以这里也要用到 partition 纯函数（该模块不 import electron）
 import { resolvePartition } from './browser-session.mjs';
 import { toToolResult as toMcpToolResult } from './mcp-client.mjs';
@@ -2107,10 +2107,9 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     tools.browser_navigate = withDesktopTool('browserUse', async (browserUse, args) => {
       const url = String(args?.url || '').trim();
       if (!url) return { error: '缺少 url' };
-      // 0.31.1：模式由**用户**选，不让模型自己拍板。用户真机实测：只说「打开浏览器，我要登录我的小红书」，
-      // 模型自己挑了真 Edge，还拿 computer_* 去聚焦/截图那个窗口，绕了 5 步。
-      // 现在第一次涉及浏览器时先 ask_user 三选一（一次性无痕 / 长期保留 / 接我自己的 Edge），
-      // 会话内答过一次就不再问；设置页选过（chosen=true）也直接按设置跑。
+      // 0.38.4：浏览器模式不再问用户——默认内置浏览器 + 长期保留 Cookie。
+      // 用户登录一次后一直有效；设置页可改成一次性（无痕）或清空数据。
+      // 「接真 Edge」只在用户明确要求时走（它用到用户的真实账号，仍需一次授权）。
       const explicit = String(args?.mode || '').toLowerCase();
       const realMod = await loadBrowserReal();
       const realAvailable = Boolean(realMod);
@@ -2125,68 +2124,57 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       if (typeof browserSessionPolicy === 'function') {
         try { sessPolicy = await browserSessionPolicy(); } catch { sessPolicy = null; }
       }
-      // 0.31.0 的「首次使用提示条」只在**不需要提问**的时候推：0.31.1 起首次使用已经用
-      // ask_user 三选一卡把「一次性/长期保留」问清楚了，再推一条提示条就是同一件事问两遍
-      // （用户会以为流程坏了）。没有提问通道（子代理/测试台）时仍保留提示条，那条 UI 提示是唯一出口。
-      const willAsk = typeof askUser === 'function' && !!sessPolicy && sessPolicy.chosen === false
-        && String(choiceStore.get?.() || '') === '';
-      if (!willAsk && sessPolicy && sessPolicy.chosen === false && typeof onBrowserFirstUse === 'function') {
+      // 用户没在设置页选过时推一次提示条：默认会写盘（长期保留登录），共享电脑可改无痕。
+      // 这是「告知」不是「提问」——导航照常进行，不需要用户回答。
+      if (sessPolicy && sessPolicy.chosen === false && typeof onBrowserFirstUse === 'function') {
         try { onBrowserFirstUse(sessPolicy); } catch { /* 提示失败不影响导航 */ }
       }
       const decision = decideBrowserChoice({
         explicitMode: explicit,
         sessionMode,
         configChosen: Boolean(sessPolicy?.chosen),
-        hasAskChannel: typeof askUser === 'function',
         realAvailable
       });
       let chosenMode = decision.mode;
       let askedNow = false;
-      if (decision.ask && typeof askUser === 'function') {
-        const card = buildChoicePrompt({ url, realAvailable });
-        const r = await askUser(card, {});
-        if (r?.error) return { ...r, note: '浏览器模式没问成（用户未回答或界面不可用）。没有擅自接真 Edge；本次按最保守的离屏无痕继续。' };
-        const parsed = parseBrowserChoice(r?.answer);
-        askedNow = true;
-        if (!parsed) {
-          return {
-            ok: false, deniedBy: 'browser-mode-unclear',
-            error: t('用户的回答没能识别成三种模式之一（原文：{answer}）。不要猜：再问一次，或按用户话里最明确的一个选项执行。', { answer: String(r?.answer || '').slice(0, 200) })
-          };
-        }
-        chosenMode = parsed;
-        try { choiceStore.set?.(parsed); } catch { /* 记忆写失败不影响本次导航 */ }
-      }
 
       // 「接真 Edge」这一步额外要用户同意：连真 Edge 会用他的真实登录态，不是能默认开的东西。
-      // 但如果用户刚刚在**三选一卡片里亲手选了**「接我自己的 Edge」，那就是同意——别再弹第二张卡
-      // （真机教训：两张卡连着弹，用户会以为流程出问题）。
       if (chosenMode === 'real') {
         if (!realAvailable) return { error: '真 Edge 通道在当前环境不可用（需要 FinalCheck 桌面端）' };
         if (!realMod.realIsConnected?.()) {
           const got = await realOrError();
           if (got.error) return { error: got.error };
-          const consentGiven = askedNow === true; // 三选一里选了 real
-          if (!consentGiven) {
+          const alreadyAgreed = String(sessionMode).toLowerCase() === 'real';
+          if (!alreadyAgreed) {
+            // 本会话已经拒绝过：不再问（用户反复被同一张卡拦住就是这里曾经每次都问）
+            if (String(sessionMode).toLowerCase() === 'no-real') {
+              chosenMode = '';
+              const fallback = await runLocalNavigate();
+              return { ...fallback, note: '用户本会话已拒绝接真 Edge，继续用内置浏览器。需要登录的内容请用户在右侧浏览器里登录一次；登录态会长期保留。' };
+            }
             if (typeof askUser !== 'function') {
               // 没有提问通道（子代理/测试台）：不能默认碰用户的真实账号。
               // 旧调用形状里的「先 browser_connect_real」提示保留，同时说明还有一道授权闸。
               return { ok: false, deniedBy: 'real-edge-needs-consent', error: `真 Edge 未连接，先调用 browser_connect_real（该工具会先问用户是否同意接真 Edge）。${NO_CHANNEL_REAL_DENY}` };
             }
+            askedNow = true;
             const consent = await askUser(buildRealConsentPrompt({ purpose: safeHost(url) }), {});
             if (consent?.error) return { ...consent, note: '没拿到用户对「接真 Edge」的答复，不擅自连接。' };
             const agreed = parseRealConsent(consent?.answer);
             if (agreed !== true) {
-              // 用户不愿接真 Edge：退回离屏（无痕/持久按设置），并把原因说清楚
+              // 用户不愿接真 Edge：记住「本会话别再问」，退回内置浏览器（默认长期保留）
+              try { choiceStore.set?.('no-real'); } catch { /* 记忆写失败不影响本次导航 */ }
+              chosenMode = '';
               const fallback = await runLocalNavigate();
-              return { ...fallback, note: `用户不同意接真 Edge（回答：${String(consent?.answer || '').slice(0, 120)}），已退回离屏浏览器。需要登录才有的内容可能看不到。` };
+              return { ...fallback, note: `用户不同意接真 Edge（回答：${String(consent?.answer || '').slice(0, 120)}），已继续用内置浏览器。需要登录的内容请用户在右侧浏览器里登录一次；登录态会长期保留，不用每次重登。` };
             }
+            try { choiceStore.set?.('real'); } catch { /* 记忆写失败不影响本次导航 */ }
           }
           try {
             const userDataDir = typeof browserUserDataDir === 'function' ? await browserUserDataDir() : '';
             const conn = await realMod.connectReal({ userDataDir, start: true });
             const nav = await realMod.navigateReal(url, { waitMs: Number(args?.wait_ms) || 0, observe: args?.observe !== false });
-            return { ...nav, connect: conn, note: choiceNote('real', { asked: true, realStarted: conn?.started === true }) };
+            return { ...nav, connect: conn, note: choiceNote('real', { asked: askedNow, realStarted: conn?.started === true }) };
           } catch (e) {
             return { ok: false, error: String((e && e.message) || e) };
           }
@@ -2200,6 +2188,9 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       }
 
       async function runLocalNavigate() {
+        // 用内置浏览器跑之后，本会话的浏览器工具也必须回到内置：否则 snapshot/click 还会去
+        // 之前连上的真 Edge（0.38.5 用户报的现象）。'no-real'（拒绝过）保持原样，不要清掉。
+        try { if (String(choiceStore.get?.() || '').toLowerCase() === 'real') choiceStore.set?.(''); } catch { /* 记忆写失败不影响导航 */ }
         // 用户选了模式就按它跑（覆盖设置页的默认）；没选过就用主进程解析出的设置策略。
         const wantPolicy = chosenMode
           ? { mode: chosenMode, chosen: true, persistent: chosenMode === 'persistent', partition: resolvePartition(chosenMode === 'persistent') }
@@ -2230,6 +2221,13 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     // 「ref 来自哪个模式」这件事不靠模型自觉：真 Edge 连接过就优先走真 Edge（ref 前缀 r），
     // 否则走离屏（ref 前缀 e）。两侧 ref 前缀不同，误用会被引擎明确拒绝，不会被静默当成本地 ref。
     const realConnected = async () => {
+      // 0.38.5：真 Edge 的连接是进程级的（连上后一直保持到退出）。如果只看「驱动里有没有连接」，
+      // 之前某个会话连过一次，新会话/明确要内置浏览器的会话也会被它劫持——用户报的
+      // 「我打开了页面它却看不到」就是这个：它一直在另开的隔离 Edge 里，不在右栏内置浏览器里。
+      // 所以这里再按「本会话是否明确同意接真 Edge」过滤；没同意过就永远走内置浏览器。
+      let mode = '';
+      try { mode = choiceStore.get?.() || ''; } catch { mode = ''; }
+      if (String(mode).toLowerCase() !== 'real') return null;
       const real = await loadBrowserReal();
       try { return real?.realIsConnected?.() === true ? real : null; } catch { return null; }
     };
@@ -2354,24 +2352,27 @@ ${expr.slice(0, 400)}`, ...approvalScope });
     tools.browser_connect_real = async (args) => {
       const real = await loadBrowserReal();
       if (!real) return { error: '真 Edge 通道在当前环境不可用（需要 FinalCheck 桌面端）' };
-      // 0.31.1：接真 Edge 会用到用户的真实登录态，必须先问一次（本会话同意过就不再问）。
-      // 没有提问通道（子代理/测试台）→ 明确拒绝，绝不因为「问不了」就默认连上。
-      const realAlready = Boolean(real.realIsConnected?.());
-      if (!realAlready) {
-        let sessionMode = '';
-        try { sessionMode = choiceStore.get?.() || ''; } catch { /* 按未选择 */ }
-        if (String(sessionMode).toLowerCase() !== 'real') {
-          if (typeof askUser !== 'function') {
-            return { ok: false, deniedBy: 'real-edge-needs-consent', error: NO_CHANNEL_REAL_DENY };
-          }
-          const purpose = Array.isArray(args?.platforms) ? args.platforms.map(String).filter(Boolean).slice(0, 3).join('、') : '';
-          const consent = await askUser(buildRealConsentPrompt({ purpose }), {});
-          if (consent?.error) return { ...consent, note: '没拿到用户对「接真 Edge」的答复，不擅自连接。' };
-          if (parseRealConsent(consent?.answer) !== true) {
-            return { ok: false, deniedBy: 'user-declined', note: `用户不同意接真 Edge（回答：${String(consent?.answer || '').slice(0, 120)}）。不要重试；改用离屏 browser_navigate，并如实说明登录态内容看不到。` };
-          }
-          try { choiceStore.set?.('real'); } catch { /* 记忆写失败不影响连接 */ }
+      // 0.38.5：只要本会话没明确同意过就要一次授权——哪怕真 Edge 已经在后台跑着。
+      // 否则「之前连过一次」会让新会话在没同意的情况下使用用户的真实登录态，
+      // 而且所有 browser_* 工具都会被那个后台连接劫持（用户报的「看不到内置浏览器」）。
+      let sessionMode = '';
+      try { sessionMode = choiceStore.get?.() || ''; } catch { /* 按未选择 */ }
+      if (String(sessionMode).toLowerCase() === 'no-real') {
+        // 本会话拒绝过：不再弹同一张卡（用户最反感的「反复问」就是这么来的）
+        return { ok: false, deniedBy: 'user-declined', note: '用户本会话已拒绝接真 Edge，不要再尝试。继续用内置浏览器（长期保留登录）；需要登录的内容请用户在右侧浏览器里登录一次。' };
+      }
+      if (String(sessionMode).toLowerCase() !== 'real') {
+        if (typeof askUser !== 'function') {
+          return { ok: false, deniedBy: 'real-edge-needs-consent', error: NO_CHANNEL_REAL_DENY };
         }
+        const purpose = Array.isArray(args?.platforms) ? args.platforms.map(String).filter(Boolean).slice(0, 3).join('、') : '';
+        const consent = await askUser(buildRealConsentPrompt({ purpose }), {});
+        if (consent?.error) return { ...consent, note: '没拿到用户对「接真 Edge」的答复，不擅自连接。' };
+        if (parseRealConsent(consent?.answer) !== true) {
+          try { choiceStore.set?.('no-real'); } catch { /* 记忆写失败不影响本次结果 */ }
+          return { ok: false, deniedBy: 'user-declined', note: `用户不同意接真 Edge（回答：${String(consent?.answer || '').slice(0, 120)}）。不要重试；改用内置浏览器 browser_navigate，需要登录的内容请用户在右侧浏览器里登录一次。` };
+        }
+        try { choiceStore.set?.('real'); } catch { /* 记忆写失败不影响连接 */ }
       }
       try {
         // PLATFORM_PLAYBOOKS 是「平台键 → 判据表」的对象，不是数组：
@@ -2400,6 +2401,13 @@ ${expr.slice(0, 400)}`, ...approvalScope });
     };
 
     tools.browser_login_state = async (args) => {
+      // 0.38.5：登录态查询只对「本会话已同意接真 Edge」有意义。没同意时它查到的是后台那套
+      // 隔离 Edge 的状态，会让模型误以为用户的登录态没了——直接拒绝并指回内置浏览器。
+      let sessionMode = '';
+      try { sessionMode = choiceStore.get?.() || ''; } catch { /* 按未选择 */ }
+      if (String(sessionMode).toLowerCase() !== 'real') {
+        return { ok: false, deniedBy: 'builtin-browser-session', error: '当前会话用的是内置浏览器，没有接真 Edge。看登录态/页面内容请直接用 browser_snapshot 或 browser_screenshot。' };
+      }
       const real = await loadBrowserReal();
       if (!real) return { error: '真 Edge 通道在当前环境不可用（需要 FinalCheck 桌面端）' };
       const platform = String(args?.platform || '').trim();

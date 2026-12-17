@@ -699,7 +699,7 @@ test('0.33.6 浏览器子代理：同一会话里并行各开自己的标签（�
   }
 });
 
-test('0.33.6 后台标签有真实视口：藏着的标签在 dom-ready 后发视口覆盖（之前一律不发——首载前发会崩），显示时清掉', async () => {
+test('0.33.6/0.38.3 后台标签有真实视口：dom-ready 后按右栏尺寸发覆盖；显示时也显式给尺寸（不再 clear）', async () => {
   created.length = 0;
   CHILD_VIEWS.clear();
   const host = await load();
@@ -727,9 +727,9 @@ test('0.33.6 后台标签有真实视口：藏着的标签在 dom-ready 后发�
     wcA.emit('dom-ready');
     wcB.emit('dom-ready');
     assert.deepEqual(sent.get('a'), [['Emulation.setDeviceMetricsOverride', { width: 500, height: 700, deviceScaleFactor: 0, mobile: false }]], '藏着的 A 按右栏尺寸给视口');
-    assert.deepEqual(sent.get('b'), [['Emulation.clearDeviceMetricsOverride', undefined]], '显示中的 B 清掉覆盖');
+    assert.deepEqual(sent.get('b'), [['Emulation.setDeviceMetricsOverride', { width: 500, height: 700, deviceScaleFactor: 0, mobile: false }]], '显示中的 B 也要显式给尺寸（0.38.3 首帧完整）');
     host.activateTab(a.id || a.tabId);
-    assert.equal(sent.get('a').at(-1)[0], 'Emulation.clearDeviceMetricsOverride');
+    assert.equal(sent.get('a').at(-1)[0], 'Emulation.setDeviceMetricsOverride');
     assert.equal(sent.get('b').at(-1)[0], 'Emulation.setDeviceMetricsOverride');
     const before = sent.get('a').length + sent.get('b').length;
     host.setRect({ x: 700, y: 50, width: 500, height: 700 });
