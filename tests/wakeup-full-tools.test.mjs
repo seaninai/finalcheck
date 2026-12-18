@@ -251,7 +251,7 @@ test('唤醒回合没人点确认：按超时跳过，并在会话里写明「�
   const target = path.join(tmp, 'wakeup-timeout.txt');
   await writeFile(target, 'old');
   globalThis.__fcWakeEngine = async (turn) => {
-    const edited = await turn.tools.edit_file({ path: target, old_string: 'old', new_string: 'new' });
+    await turn.tools.edit_file({ path: target, old_string: 'old', new_string: 'new' });
     return { answer: '要改这个文件，但需要你确认。', trace: [] };
   };
   h.runner.start();
