@@ -164,7 +164,8 @@ test('headless durable wakeup finishes in a second session while an explicit lon
     assert.ok(automatic.messages.some((message) => message.content === 'persisted history'));
     assert.equal(automatic.messages.at(-1).source, 'scheduled-wakeup');
     assert.ok(automatic.tools.read_file);
-    assert.equal(automatic.tools.write_file, undefined);
+    // 0.40.5：定时唤醒回合与正常回合一样拿全工具（写文件、浏览器、schedule_wakeup），只是不给 computer_*。
+    assert.ok(automatic.tools.write_file, '唤醒回合要能写文件');
     // 0.37.6：run_command 不再整个拿掉（真机：定时唤醒要 ffprobe 验收成片，拿不到就写「我做不到」），
     // 但只允许只读命令——写命令由 isDurableSafeCommand 逐条拒（durable-turn-tools.test.mjs 覆盖）。
     assert.ok(automatic.tools.run_command, '只读检查命令要能用');

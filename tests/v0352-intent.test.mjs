@@ -90,8 +90,10 @@ test('只有内部来源字段才触发定时唤醒或后台提醒，正文前�
     assert.match(noteOf(message.content), /结合用户原话/);
     assert.doesNotMatch(noteOf(message.content), /这是系统送来的/);
   }
-  assert.match(system.messages[1].content, /这是系统送来的定时唤醒/);
-  assert.match(system.messages[1].content, /唤醒不改变当前的暂停限制/);
+  // 0.40.5：唤醒提醒改成「你之前设的定时提醒，按提醒内容把事做完」——不再暗示只读检查。
+  assert.match(system.messages[1].content, /这是你之前设的定时提醒，按提醒内容把事做完/);
+  assert.match(system.messages[1].content, /需要周期继续就再用 schedule_wakeup 设下一次/);
+  assert.doesNotMatch(system.messages[1].content, /按先前授权的检查范围读取日志|只检查/, '旧的只读暗示不能回来');
   assert.match(system.messages[2].content, /这是系统送来的后台任务通知/);
   assert.ok(system.messages.every((message) => !Object.hasOwn(message, 'source')));
 

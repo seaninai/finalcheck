@@ -52,11 +52,13 @@ export function setApprovalTimeout(ms) {
  * 发起一次审批：emit 给 UI，等待 decide() 或 120s 超时。
  * fail-closed：无 emit 通道 / emit 抛错 / 超时 / decide 非法值，一律 resolve 'rejected'。
  * 权限模式（仿 ZCode 的 Full access）：mode='full' 时自动放行（灾难命令仍被 shell 拦截层挡住）。
+ * 可选回调（按调用传，不污染全局）：onPrompt 在确认条真的弹给用户时调一次（调用方据此发托盘提醒）；
+ * onTimeout 在没人点、按超时拒绝时调一次（调用方据此写明「等你确认 XX，没做」）。两个回调都不改判定。
  */
 export function setMode(m) { permissionMode = m === 'full' ? 'full' : 'ask'; return permissionMode; }
 export function getMode() { return permissionMode; }
 
-export async function requestApproval({ callId, tool, summary, target = null, sessionId = null, projectPath = null, forcePrompt = false, signal = null } = {}) {
+export async function requestApproval({ callId, tool, summary, target = null, sessionId = null, projectPath = null, forcePrompt = false, signal = null, onPrompt = null, onTimeout = null } = {}) {
   if (signal?.aborted) return 'rejected';
   const id = (typeof callId === 'string' && callId) ? callId : `ap-${randomUUID()}`;
   const toolName = String(tool || 'unknown').slice(0, 60);
@@ -93,6 +95,8 @@ export async function requestApproval({ callId, tool, summary, target = null, se
     entry.timer = setTimeout(() => {
       if (pending.get(id) === entry) pending.delete(id);
       entry.resolve('rejected'); // 超时 = denied
+      // 只通知，不改判定：调用方据此把「等你确认、没做」写进会话，而不是静默失败。
+      try { onTimeout?.({ tool: toolName, summary: s, target, ...scope }); } catch { /* 回调异常不影响拒绝 */ }
     }, approvalTimeoutMs);
     pending.set(id, entry);
     signal?.addEventListener('abort', abort, { once: true });
@@ -103,7 +107,10 @@ export async function requestApproval({ callId, tool, summary, target = null, se
     } catch {
       if (pending.get(id) === entry) { pending.delete(id); clearTimeout(entry.timer); }
       entry.resolve('rejected'); // 通道故障 = denied
+      return;
     }
+    // 确认条已经真的弹给用户了：让调用方发托盘 / 任务栏提醒（用户在别的窗口、甚至不在电脑前）
+    if (onPrompt) { try { onPrompt({ tool: toolName, summary: s, target, ...scope }); } catch { /* 提醒失败不影响审批 */ } }
   });
 }
 

@@ -115,3 +115,13 @@ export const CU_STOPPED_BY_USER = {
     + '用不需要桌面操控的方式把任务做完（browser_* / 文件 / 命令），做不到就直接告诉用户还差哪一步需要他自己操作。',
   deniedBy: 'cu-stopped'
 };
+
+// 定时唤醒 / 后台任务事件回合：到点时用户可能正在用电脑、甚至正在打游戏，桌面操控会抢键鼠。
+// 所以这两个来源的回合一律不给 computer_*；内置浏览器 browser_* 不动真实鼠标，照常可用。
+export const WAKEUP_NO_DESKTOP = {
+  error: '本回合是定时唤醒 / 后台任务事件，不给 computer_*（桌面操控会动用户的真实鼠标键盘，'
+    + '这时用户可能正在用电脑或打游戏）。网页相关的事用 browser_*（内置浏览器，不动真实鼠标），'
+    + '文件和命令用 read_file / run_command / edit_file；确实只能在桌面软件里完成的，把这一步写进回答，'
+    + '等用户回来手动做或在正常对话里说一声。',
+  deniedBy: 'wakeup-no-desktop'
+};

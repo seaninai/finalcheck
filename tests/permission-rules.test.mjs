@@ -136,7 +136,9 @@ test('工具层：allow 命中的写文件不弹审批；没命中的照常审�
 test('接线：三处 createAgentTools 都带规则；无人值守回合不吃 allow；设置页与 IPC 在位', () => {
   const ia = read('desktop/src/main/ipc/ipc-agent.mjs');
   assert.equal((ia.match(/^\s*permissionRules,$/gm) || []).length, 3, '主回合 / 子代理 / 工作流 gate');
-  assert.match(ia, /const restricted = unattended \|\| Boolean\(job\);/);
+  // 0.40.5：allow 规则在 wakeup / background 回合照常生效；只有仍在受限的回合（listener / long / unattended）不吃
+  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background'\);/);
+  assert.match(ia, /const restricted = unattended \|\| \(Boolean\(job\) && !fullToolTurn\);/);
   assert.match(ia, /allow: restricted \? \[\] : pr\.allow, deny: pr\.deny/);
   const b = read('desktop/src/main/backend.mjs');
   for (const ch of ['permission-rules-get', 'permission-rules-save', 'permission-rules-test']) assert.match(b, new RegExp(`'finalcheck:${ch}'`));

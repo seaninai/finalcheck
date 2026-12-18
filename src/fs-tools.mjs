@@ -5,6 +5,7 @@ import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { snapshotBeforeWrite } from './repair-loop.mjs';
+import { safeSlice, toWellFormed } from './text-safe.mjs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_READ_LIMIT = 40000;
@@ -17,20 +18,82 @@ const normLimit = (n, def) => {
   return Number.isFinite(v) ? Math.min(Math.max(Math.trunc(v), 1000), MAX_READ_LIMIT) : def;
 };
 
+// UTF-16 解码：BE 要先换字节序（swap16 会改原 buffer，必须复制）
+function decodeUtf16(buf, endian) {
+  const even = buf.length % 2 === 0 ? buf.length : buf.length - 1;
+  const copy = Buffer.from(buf.subarray(0, even));
+  if (endian === 'be') copy.swap16();
+  // UTF-16 里也可能带落单代理（截断过的日志），统一修成 well-formed 再交给上层
+  return toWellFormed(copy.toString('utf16le'));
+}
+
+/**
+ * 识别编码并解码。旧实现一律按 UTF-8 读：UTF-16 文件读出来是「每字符夹一个 \0」的乱码，
+ * read_file 再按字符截断（切在代理对中间时就产生落单的半个字符），这种内容一进对话历史，
+ * 网关整条请求就 400，而且每次重发都带着它 → 这个对话永久坏掉。
+ * 规则：BOM 优先 → 无 BOM 但 NUL 的奇偶分布对得上时判 UTF-16LE/BE → 其它含 NUL 的一律当二进制拒绝
+ * → 不含 NUL 但不是合法 UTF-8（GBK / Shift-JIS 等）**不报错**，按 UTF-8 解码返回并标 encoding:'unknown'，
+ *   让模型自己判断（旧行为就是直接返回乱码；直接报错反而把能读的文件挡在外面）。
+ * @returns {{text:string, encoding:'utf8'|'utf-16le'|'utf-16be'|'unknown', bom:boolean}}
+ */
+function decodeText(buf) {
+  const n = buf.length;
+  if (n >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return { text: decodeUtf16(buf.subarray(2), 'be'), encoding: 'utf-16be', bom: true };
+  if (n >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return { text: decodeUtf16(buf.subarray(2), 'le'), encoding: 'utf-16le', bom: true };
+  const sampled = Math.min(n, 8192);
+  let nul = 0;
+  let oddNul = 0;
+  let evenNul = 0;
+  for (let i = 0; i < sampled; i += 1) {
+    if (buf[i] !== 0) continue;
+    nul += 1;
+    if (i % 2) oddNul += 1; else evenNul += 1;
+  }
+  // 无 BOM 的 UTF-16：奇偶分布是最硬的信号——LE 的 0 必在奇数位（高字节），BE 的 0 必在偶数位。
+  // 不能只看 NUL 占比：纯中文的 UTF-16 文件两个字节都非零，NUL 只来自空格/字母/换行，占比很低（实测 7/48），
+  // 用占比当门槛会把它们误判成二进制。反过来，UTF-8 文本永远不会含 0x00，所以只要奇偶分布对上就可以解。
+  const le = oddNul >= 3 && oddNul >= evenNul * 4;
+  const be = evenNul >= 3 && evenNul >= oddNul * 4;
+  if (le || be) return { text: decodeUtf16(buf, le ? 'le' : 'be'), encoding: le ? 'utf-16le' : 'utf-16be', bom: false };
+  // 还有别的 NUL 但对不上奇偶（图片/压缩包/混合数据）→ 真正的二进制，不要把原始字节塞进上下文
+  if (nul > 0) throw new Error('二进制文件不支持');
+  const text = buf.toString('utf8');
+  // 不是合法 UTF-8（含被替换掉的坏字节）：不报错——按 UTF-8 解码的结果原样返回，用 encoding:'unknown' 标记
+  const bad = text.split('\uFFFD').length - 1;
+  if (bad > 0) return { text, encoding: 'unknown', bom: false };
+  return { text, encoding: 'utf8', bom: false };
+}
+
 async function readText(abs) {
   const st = await stat(abs);
   if (!st.isFile()) throw new Error('不是文件');
   if (st.size > MAX_BYTES) throw new Error(`文件过大（${st.size} 字节，上限 2MB）`);
-  const text = await readFile(abs, 'utf8');
-  if (text.includes('\0')) throw new Error('二进制文件不支持');
-  return text;
+  return decodeText(await readFile(abs));
 }
 
-async function atomicWrite(abs, text) {
+/**
+ * 按原编码把文本编回字节（UTF-16 原文件有 BOM 就带同样的 BOM，LE/BE 与原来一致）。
+ * write_file / edit_file 靠它「读到什么编码就写回什么编码」，不把中文用户的文件毁成乱码。
+ * @returns {Buffer}
+ */
+function encodeText(text, encoding, bom = false) {
+  const body = toWellFormed(String(text ?? ''));
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    const bytes = Buffer.from(body, 'utf16le');
+    if (encoding === 'utf-16be') bytes.swap16();
+    return bom
+      ? Buffer.concat([Buffer.from(encoding === 'utf-16be' ? [0xfe, 0xff] : [0xff, 0xfe]), bytes])
+      : bytes;
+  }
+  return Buffer.from(body, 'utf8');
+}
+
+async function atomicWrite(abs, data) {
   const dir = path.dirname(abs);
   const tmp = path.join(dir, `.${path.basename(abs)}.finalcheck-${randomUUID().slice(0, 8)}.tmp`);
   try {
-    await writeFile(tmp, text, 'utf8');
+    // data 可以是字符串（UTF-8）或 Buffer（按原编码编好的字节）
+    await writeFile(tmp, data);
     await rename(tmp, abs);
   } catch (e) {
     await unlink(tmp).catch(() => {});
@@ -80,16 +143,21 @@ export async function readFileTool({ path: p, offset = 0, limit = 20000 } = {}) 
   if (!p || typeof p !== 'string') return { error: 'path 必填' };
   const abs = path.resolve(p);
   try {
-    const text = await readText(abs);
+    const { text, encoding } = await readText(abs);
     const total = text.length;
     let off = Number.isFinite(Number(offset)) ? Math.max(0, Math.trunc(Number(offset))) : 0;
     if (off > total) off = total;
     const lim = normLimit(limit, 20000);
-    const content = text.slice(off, off + lim);
-    const nextOffset = off + content.length < total ? off + content.length : null;
+    // 分页也必须落在完整字符上：切在 emoji 中间会留下半个字符（网关 400 的根因之一）
+    const content = safeSlice(text, off, off + lim);
+    const end = off + lim >= total ? total : Math.max(off, off + content.length);
+    const nextOffset = end < total ? end : null;
     return {
       file: path.basename(abs),
       path: abs,
+      ...(encoding === 'utf8' ? {} : { encoding }),
+      // 非 UTF-8 编码：给模型一句能照做的提示（不是错误，文件是能读的，只是可能乱码）
+      ...(encoding === 'unknown' ? { hint: '文件可能是 GBK 等非 UTF-8 编码，内容可能乱码' } : {}),
       totalChars: total,
       totalLines: toLines(text).length,
       offset: off,
@@ -144,10 +212,17 @@ export async function editFileTool({ path: p, old_string, new_string, replace_al
   if (old_string === new_string) return { error: 'old_string 与 new_string 相同，没有改动' };
   const abs = path.resolve(p);
   let before;
+  let encoding;
+  let bom;
   try {
-    before = await readText(abs);
+    ({ text: before, encoding, bom } = await readText(abs));
   } catch (e) {
     return { error: `读取失败：${e.message}`, path: abs };
+  }
+  // unknown（GBK 等非 UTF-8）拒绝改：改完写回去一定是错的编码，会把文件弄坏。让它改用 write_file 整体重写。
+  // UTF-16 不拒：按原编码（含 BOM、LE/BE）读→改→写回，模型两头都不会被挡。
+  if (encoding === 'unknown') {
+    return { error: '该文件不是 UTF-8 / UTF-16 编码（可能是 GBK 等），edit_file 改完无法正确写回原编码；请用 write_file 整体重写，或先用工具转成 UTF-8', path: abs, encoding };
   }
   // CRLF 文件：模型给的 old_string/new_string 几乎总是 \n 换行，原样匹配必然「未找到」
   // （2026-11-17 桌面端实测：Windows 检出的 Python 项目连续两次 edit_file 失败）。
@@ -175,7 +250,7 @@ export async function editFileTool({ path: p, old_string, new_string, replace_al
     if (snap && snap.snapId) snapshotId = snap.snapId;
   } catch { /* 快照失败不阻断编辑（回滚能力尽力而为） */ }
   try {
-    await atomicWrite(abs, after);
+    await atomicWrite(abs, encoding === 'utf8' ? after : encodeText(after, encoding, bom));
   } catch (e) {
     return { error: `写入失败：${e.message}`, path: abs };
   }
@@ -185,6 +260,7 @@ export async function editFileTool({ path: p, old_string, new_string, replace_al
   return {
     file: path.basename(abs),
     path: abs,
+    ...(encoding === 'utf8' ? {} : { encoding }),
     line,
     added: d.added,
     removed: d.removed,
@@ -218,17 +294,23 @@ async function editFilesBatch(edits) {
   // ① 全部先算出来，任一失败即整体放弃（不留半成品）
   for (const [abs, group] of byFile) {
     let before;
+    let encoding;
+    let bom;
     try {
-      before = await readText(abs);
+      ({ text: before, encoding, bom } = await readText(abs));
     } catch (err) {
       return { error: `读取失败（${path.basename(abs)}）：${err.message}`, path: abs, index: group[0].__i };
+    }
+    // 与单处编辑同一口径：unknown（GBK 等）拒改，UTF-16 按原编码写回
+    if (encoding === 'unknown') {
+      return { error: `${path.basename(abs)} 不是 UTF-8 / UTF-16 编码（可能是 GBK 等），edit_file 改完无法正确写回原编码；请用 write_file 整体重写`, path: abs, index: group[0].__i, encoding };
     }
     const r = applyEditsToText(before, group.map((g) => ({ old_string: g.old_string, new_string: g.new_string, replace_all: g.replace_all })));
     if (!r.ok) {
       const gi = typeof r.index === 'number' && r.index >= 0 ? group[r.index].__i : group[0].__i;
       return { error: `${path.basename(abs)} ${r.error}`, path: abs, index: gi };
     }
-    planned.push({ abs, before, after: r.text, count: group.length });
+    planned.push({ abs, before, after: r.text, count: group.length, encoding, bom });
   }
   // ② 写入（每文件一次快照 + 一次 diff）
   const files = [];
@@ -239,7 +321,7 @@ async function editFilesBatch(edits) {
       if (snap && snap.snapId) snapshotId = snap.snapId;
     } catch { /* 快照失败不阻断（回滚尽力而为） */ }
     try {
-      await atomicWrite(item.abs, item.after);
+      await atomicWrite(item.abs, item.encoding === 'utf8' ? item.after : encodeText(item.after, item.encoding, item.bom));
     } catch (e) {
       return {
         error: `写入失败（${path.basename(item.abs)}）：${e.message}；已写入的文件：${files.map((f) => f.file).join('、') || '无'}`,
@@ -249,6 +331,7 @@ async function editFilesBatch(edits) {
     const d = computeDiff(item.before, item.after);
     files.push({
       file: path.basename(item.abs), path: item.abs, edits: item.count,
+      ...(item.encoding === 'utf8' ? {} : { encoding: item.encoding }),
       added: d.added, removed: d.removed, diff: d.lines, diffTruncated: d.truncated,
       totalLines: toLines(item.after).length,
       ...(snapshotId ? { snapshotId } : {})
@@ -271,10 +354,12 @@ export async function writeFileTool({ path: p, content } = {}) {
   const abs = path.resolve(p);
   let before = '';
   let created = true;
+  let oldEncoding = 'utf8';
+  let oldBom = false;
   try {
     const st = await stat(abs);
     if (!st.isFile()) return { error: '目标存在但不是文件', path: abs };
-    before = await readText(abs);
+    ({ text: before, encoding: oldEncoding, bom: oldBom } = await readText(abs));
     created = false;
   } catch (e) {
     if (e.code !== 'ENOENT') return { error: `读取目标失败：${e.message}`, path: abs };
@@ -286,6 +371,9 @@ export async function writeFileTool({ path: p, content } = {}) {
       return { error: `父目录不存在：${parent}（先创建目录再写文件）`, path: abs };
     }
   }
+  // 2026-12-18 评审修正：覆盖已存在的 UTF-16 文件时**按原编码写回**（原文件有 BOM 就带同样的 BOM，LE/BE 一致），
+  // 不再拒绝——以前 read_file 认 UTF-16、edit_file 和 write_file 都拒，模型两头都被挡。
+  // 'unknown'（GBK 等）：允许覆盖。整体重写是模型的明确意图（它自己知道要写什么码），不存在「按错的编码改一笔」的风险。
   // 修复回路（③）：覆盖已存在文件 → 写盘前快照旧内容（新建文件无旧内容不快照）
   let snapshotId = null;
   if (!created) {
@@ -294,8 +382,10 @@ export async function writeFileTool({ path: p, content } = {}) {
       if (snap && snap.snapId) snapshotId = snap.snapId;
     } catch { /* 快照失败不阻断写入 */ }
   }
+  // unknown 保持写 UTF-8（原来的字节已经不可信，重写就当新文件），只在返回里告知
+  const keepEncoding = !created && (oldEncoding === 'utf-16le' || oldEncoding === 'utf-16be');
   try {
-    await atomicWrite(abs, content);
+    await atomicWrite(abs, keepEncoding ? encodeText(content, oldEncoding, oldBom) : content);
   } catch (e) {
     return { error: `写入失败：${e.message}`, path: abs };
   }
@@ -304,6 +394,7 @@ export async function writeFileTool({ path: p, content } = {}) {
     file: path.basename(abs),
     path: abs,
     created,
+    ...(created || oldEncoding === 'utf8' ? {} : { encoding: keepEncoding ? oldEncoding : 'utf8', previousEncoding: oldEncoding }),
     added: d.added,
     removed: d.removed,
     diff: d.lines,

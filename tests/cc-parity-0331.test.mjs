@@ -208,7 +208,9 @@ test('计划审批卡：kind=plan 透传给界面，且不占 ask_user 每回合
 test('计划模式接线：渲染层传 planMode、无人值守不进计划模式、schema 原地换成完整工具表、界面有开关和审批卡', () => {
   const ia = read('desktop/src/main/ipc/ipc-agent.mjs');
   assert.match(ia, /planMode: opts\?\.planMode === true/);
-  assert.match(ia, /const restricted = unattended \|\| Boolean\(job\);/);
+  // 0.40.5：wakeup / background 走正常回合（restricted=false），只有 listener / long / unattended 仍受限
+  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background'\);/);
+  assert.match(ia, /const restricted = unattended \|\| \(Boolean\(job\) && !fullToolTurn\);/);
   assert.match(ia, /const planGate = planMode && !restricted/);
   assert.match(ia, /turnSchema\.splice\(0, turnSchema\.length, \.\.\.fullSchema\(\)\)/);
   assert.match(ia, /toolsSchema: turnSchema,/);

@@ -118,7 +118,7 @@ import { writeStepTranscript, readStepTranscript, pruneRuns, trimTranscriptMessa
 import { createAskUserRegistry } from '../ask-user.mjs';
 import { createTodoRegistry } from '../todo-list.mjs';
 import { expandMentions, appendMentionBlocks } from '../mentions.mjs';
-import { analyzeTurnIntent, desktopIntent, isDesktopTool, CU_NOT_REQUESTED, CU_STOPPED_BY_USER } from '../desktop-intent.mjs';
+import { analyzeTurnIntent, desktopIntent, isDesktopTool, CU_NOT_REQUESTED, CU_STOPPED_BY_USER, WAKEUP_NO_DESKTOP } from '../desktop-intent.mjs';
 import { durableOutcome } from '../durable-runs.mjs';
 import { createBgTaskManager } from '../bg-tasks.mjs';
 import { getGpuInfo, gpuLine } from '../gpu-info.mjs';
@@ -875,7 +875,17 @@ export function registerAgentIpc({
     // 否则一条 issue 里写个 @session:<id> 就能把别的会话全文带进这个无人值守回合。
     const externalEvent = [...messages].reverse().find((m) => m.role === 'user')?.source === 'listener-event';
     const cfg = await store.loadConfig();
-    const restricted = unattended || Boolean(job);
+    // 系统触发的回合按来源分权：
+    //   · wakeup（用户 / 本会话自己设的定时唤醒——到点该做什么就做什么）与 background（后台任务完成、[ALERT]）
+    //     = 正常回合：工具集、MCP、权限模式、allow 规则、沙箱、hooks、askUser 都用会话平时的配置。
+    //     以前只要 job 存在就一律 restricted，真机表现为「到点醒来后说本回合没有浏览器工具」，
+    //     该做的互动没做、也没法设下一轮唤醒。
+    //   · listener（监听器递进来的 issue / 网页内容）仍然受限：外部文本不能指挥全工具。
+    //   · long / unattended（持久任务、无人值守）保持原状，不在这次放开范围内。
+    const fullToolTurn = unattended ? false : (job?.kind === 'wakeup' || job?.kind === 'background');
+    const restricted = unattended || (Boolean(job) && !fullToolTurn);
+    // 唤醒 / 后台事件回合不给 computer_*（会动用户真实鼠标键盘，用户可能正在用电脑或打游戏）；browser_* 照常。
+    const noDesktopControl = fullToolTurn;
     const canRequestEdits = job?.kind === 'long' && Boolean(turnProjectPath);
     if (!restricted) permissions.setMode(cfg.permissionMode);
     const turnPermissions = restricted ? {
@@ -893,7 +903,34 @@ export function registerAgentIpc({
         if (input?.tool === 'run_command' && isDurableSafeCommand(String(input?.command || input?.summary || ''))) return Promise.resolve('allowed-once');
         return permissions.requestApproval({ ...input, forcePrompt: true, signal: chatAbort.signal });
       }
+    } : noDesktopControl ? {
+      // 定时唤醒 / 后台任务事件：权限模式、allow 规则、session 授权都与会话平时完全一致——
+      // 平时会自动放行的（allow 规则 / full 模式 / 本会话已授权）照样放行；平时会弹确认的照样弹。
+      // 这里只多两件事：弹出时发任务栏 / 托盘提醒（到点时用户可能不在电脑前）；
+      // 以及没人点、按既有超时结束时记下这一项，回合收尾写进回答与会话。
+      // 注意：弹出（onPrompt）不记账——用户可能马上就点了允许，记下来就会在收尾时冤枉成「没做」。
+      ...permissions,
+      requestApproval: (input) => permissions.requestApproval({
+        ...input,
+        signal: chatAbort.signal,
+        onPrompt: () => {
+          try { attention?.markAttention?.(getWin(), 'question', 'FinalCheck：有一步在等你确认'); } catch { /* 提醒失败不影响审批 */ }
+        },
+        onTimeout: (payload) => {
+          rememberConfirmation(payload);
+          try { attention?.markAttention?.(getWin(), 'question', 'FinalCheck：等你确认的那一步没做'); } catch { /* 提醒失败不影响回合 */ }
+        }
+      })
     } : permissions;
+    // 唤醒 / 后台回合里「确认超时、没人点」的操作：收尾时写进回答与会话记录，不静默失败。
+    // 只收超时的那些——用户点了允许 / 拒绝的都在审批台账里有结论，不该再出现在「等你确认」清单里。
+    const pendingConfirmations = [];
+    function rememberConfirmation(input = {}) {
+      const tool = String(input.tool || '').trim() || '某一步操作';
+      const what = String(input.summary || input.target || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const item = what ? `${tool}（${what}）` : tool;
+      if (!pendingConfirmations.includes(item)) pendingConfirmations.push(item);
+    }
     // 0.33.0 持久权限规则：deny 对所有回合生效（含子代理、工作流 gate、无人值守）；
     // allow 在无人值守回合不生效——0.32.7 定下「没人看着时不自动写文件/跑命令」，规则不能把它放开。
     let permissionRules = null;
@@ -1616,6 +1653,15 @@ export function registerAgentIpc({
         content: '持久任务：从用户需要的实际结果出发，先核对当前状态，再分步执行。独立步骤继续做，遇到失败先诊断并尝试可逆修复。可用 todo_write 时为多步骤任务列出验收项。用实际文件、命令结果或对照数据验证交付；失败、缺少授权或无法验证时如实说明。恢复任务时先核对已有产物和记录，避免重做有副作用的步骤。'
       }, ...messages];
     }
+    // 唤醒 / 后台事件回合：确认条可能没人点。不要反复重试同一条等确认的操作（会刷一屏失败卡），
+    // 做不到的写清楚「等你确认 XX、没做」，其余能做的先做完。
+    if (noDesktopControl) {
+      messages = [{
+        role: 'system',
+        content: '本回合可能需要用户确认：确认条已经弹给用户了，弹一次就够。用户没点时按超时结束那一项，不要换写法反复重试，也不要假装已经做完——把「等你确认 XX、没做」写进最终回答，其余步骤照常做完。\n'
+          + '本回合没有 computer_*（桌面操控会动用户的真实鼠标键盘；用户可能正在用电脑或打游戏）。网页上的事用 browser_*（内置浏览器，不动真实鼠标），文件和命令用 read_file / run_command / edit_file。'
+      }, ...messages];
+    }
     let turnSkillsBuiltin = 0;
     let turnSkillsExtra = [];
     let turnTools = null; // 回合工具集（turn-context 快照列清单用；创建于下方 runAgentTurn 参数处）
@@ -1625,8 +1671,10 @@ export function registerAgentIpc({
     const turnStartedAt = Date.now();
     let cuActiveNow = false;
     try { cuActiveNow = !!(await loadDesktopTools())?.computerUse?.isComputerUseActive?.(); } catch { /* 纯 Node 环境 */ }
-    const cuIntent = restricted ? { allowed: false } : desktopIntent(messages, { cuActive: cuActiveNow && !!sessionId && desktopSessionOwner === sessionId });
+    const cuIntent = restricted || noDesktopControl ? { allowed: false } : desktopIntent(messages, { cuActive: cuActiveNow && !!sessionId && desktopSessionOwner === sessionId });
     const desktopGate = () => {
+      // 唤醒 / 后台事件回合明确拒绝（措辞要说明原因：用户可能在用键鼠、在打游戏）
+      if (noDesktopControl) return WAKEUP_NO_DESKTOP;
       if (!cuIntent.allowed || steerRevokedDesktop || isReadOnly() || queuedUserIntent()) return CU_NOT_REQUESTED;
       if ((state.cuStoppedAt || 0) >= turnStartedAt) return CU_STOPPED_BY_USER;
       desktopSessionOwner = sessionId;
@@ -2144,6 +2192,19 @@ export function registerAgentIpc({
         } catch { /* 闸自身异常不阻断回答 */ }
       }
     }
+    // 唤醒 / 后台回合：确认超时、没人点的那几步写进回答与会话（用户点了允许的不算）。
+    // 条数按实际数量说，不要写死「两步」。
+    if (noDesktopControl && pendingConfirmations.length) {
+      const n = pendingConfirmations.length;
+      const lines = pendingConfirmations.map((item) => `- 等你确认 ${item}，没做（确认条超时收起了；要做就在对话里再说一次）`);
+      const notice = `**${t('有 {n} 步在等你确认', { n })}**\n${lines.join('\n')}`;
+      out.answer = typeof out.answer === 'string' && out.answer.trim()
+        ? `${out.answer}\n\n---\n${notice}` : notice;
+      if (sessionId) {
+        // 会话里单独留一条通知：右侧消息流能直接看到「到点那次没做成的那一步」，不用翻工具卡片。
+        void sessions.appendNotice(sessionId, `⏰ 定时唤醒 / 后台任务在等你确认：\n${lines.join('\n')}`, 'wakeup').catch(() => { /* 通知落盘失败不影响回合 */ });
+      }
+    }
     if (sessionId) {
       // dsh 语义：中断的输出也要落盘（content 已含已流出部分），会话历史不丢内容
       // model 落库：回放时据此在消息流里画「模型切换」分隔线（round9，对齐 ZCode 的模型切换提示）
@@ -2283,7 +2344,7 @@ export function registerAgentIpc({
         : row.kind === 'background' ? 'background-task'
         : row.kind === 'listener' ? 'listener-event' : undefined;
       const directive = source === 'scheduled-wakeup'
-        ? '【定时唤醒】这是系统触发的例行检查。只检查当前项目或本会话的后台任务，并汇报结果。\n'
+        ? '【定时唤醒】到点了，这是你之前设的提醒，按下面要做的事正常完成（和用户发消息时一样可以用全部工具）：\n'
         : source === 'background-task' ? '【后台任务】这是系统事件，请检查任务状态并汇报。\n' : '';
       const messages = [...buildSendHistory(session.messages).wire, { role: 'user', content: directive + row.prompt, ...(source ? { source } : {}) }];
       const result = await executeChat({ messages, sessionId: row.sessionId, job: row, chatAbort });

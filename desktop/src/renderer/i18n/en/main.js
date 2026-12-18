@@ -85,6 +85,16 @@ export const EN_MAIN = {
   '输出被截断，取证不完整': 'Output was truncated; evidence is incomplete',
   '网关不支持 tool_choice（HTTP {status}），已去掉该字段重试': 'The gateway does not support tool_choice (HTTP {status}); retrying without it',
   '工具执行失败': 'Tool execution failed',
+  // ---- agent-service.mjs（2026-12-18：网关拒绝请求内容 / 历史残缺 / 脏字符）----
+  '[该工具调用未完成，结果丢失]': '[This tool call did not complete; its result was lost]',
+  '：{reason}': ': {reason}',
+  '历史记录里的工具调用不完整（补了 {added} 条结果、删了 {removed} 条孤立结果），已自动修补（否则网关会拒绝整条请求）': 'The tool calls in the history were incomplete ({added} result(s) added, {removed} orphaned result(s) removed); repaired automatically, otherwise the gateway rejects the whole request',
+  '历史记录里有 {n} 处网关不接受的字符（控制字符 / 半个字符），已清理后重发': 'The history contained {n} character(s) the gateway rejects (control characters / lone surrogate halves); cleaned up before resending',
+  '网关报告上下文超长（{reason}），已压缩历史并重发（只自动重试一次）': 'The gateway reported the context is too long ({reason}); the history was compacted and resent (auto-retried only once)',
+  '网关报告上下文超长（{reason}），但历史里已没有可压缩的内容': 'The gateway reported the context is too long ({reason}), but there is nothing left in the history to compact',
+  '网关拒绝了这次请求内容：{reason}（HTTP {status}{retry}）。历史记录里可能有网关不接受的内容：控制字符、半个字符（落单代理对）或残缺的工具调用。工具调用配对已自动修补、脏字符已清理，仍未解决时可以压缩上下文或新开对话继续。': 'The gateway rejected this request body: {reason} (HTTP {status}{retry}). The history may contain something the gateway does not accept: control characters, half characters (lone surrogate halves) or incomplete tool calls. Tool-call pairing has been repaired and bad characters cleaned; if it still fails, compact the context or continue in a new conversation.',
+  '网关没有给出原因': 'the gateway did not give a reason',
+  '，已重试 {n} 次': ' (retried {n} time(s))',
   '子代理收尾请求失败 {error}': 'Subagent wrap-up request failed: {error}',
   '子代理用完工具轮次仍没有给出结论': 'The subagent used all its tool rounds without reaching a conclusion',
   '没有 verify 覆盖，confirmed 降为 lead': 'No verify coverage; confirmed downgraded to lead',
@@ -399,6 +409,8 @@ export const EN_MAIN = {
 
   // ---- ipc-agent.mjs 报告闸不合格提示 ----
   '报告不合格（验收单闸）': 'Report rejected (checklist gate)',
+  // 定时唤醒 / 后台任务事件：确认超时、没人点的那几步（{n} 是实际条数）
+  '有 {n} 步在等你确认': '{n} step(s) awaiting your confirmation',
 
   // ---- agent-service.mjs 工具参数 JSON 错误（英文界面不再回退中文）----
   '（第 {pos} 字符附近）': ' (near character {pos})',

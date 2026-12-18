@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.5] - 2026-12-18
+
+### Fixed
+
+- Fixed scheduled wake-ups saying "no browser tools this turn" and doing nothing: turns started by a scheduled wake-up or a background-task alert used to get read-only tools only, and couldn't even schedule the next wake-up. They now get the same tools as a normal message (built-in browser, file edits, scheduling, …) under your usual permission mode. They never drive your real mouse and keyboard (you may be using the PC), a step that needs your confirmation flags the taskbar, and if nobody answers the reply says what was left undone. Listener events, which carry outside content, stay read-only.
+- Fixed one chat failing forever with "gateway connection failed: HTTP 400" while new chats work: the gateway's actual reason used to be dropped and you were told to check your network and proxy; the real reason is now shown. Before every request, broken tool-call history is repaired and characters gateways reject (control characters, half-cut emoji) are cleaned; when the gateway says the context is too long, the history is compacted and the request resent once.
+- Fixed UTF-16 files reading as garbage (a null between every character): they are now detected and decoded, and edits write them back in the same encoding. GBK and other encodings still open, with a note that the text may be garbled.
+
 ## [0.40.4] - 2026-12-17
 
 ### Fixed
