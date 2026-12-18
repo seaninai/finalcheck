@@ -10,7 +10,12 @@ import { t } from '../../renderer/i18n/core.mjs';
 export function registerDiagnosticsIpc({ ipcMain, getWin, getDataRoot, repoRoot, app, store }) {
   ipcMain.handle('finalcheck:usage:stats', async (_e, payload = {}) => {
     const requested = typeof payload === 'number' ? payload : payload?.days;
-    const days = Number(requested) === 30 ? 30 : 7;
+    // days 只决定「趋势 / 热力图」的窗口长度（上限 365）；总量 / 峰值 / 模型占比永远是全部历史
+    // （日桶 + 最近 14 天逐条，由 usage-ledger.computeStats 合并后给）。
+    const raw = Math.trunc(Number(requested));
+    const days = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 365) : 7;
+    // sessions 只为旧接口兼容传入：longestSessionMs 现在按请求间隔算（>30 分钟切新会话），
+    // 不再用会话行的 createdAt/updatedAt 跨度（那会把隔几天回来的会话算成几百小时）。
     let sessionList = [];
     try { sessionList = await sessions.listSessions(); } catch { /* 会话目录不可读不影响用量统计 */ }
     return computeStats({ days, sessions: sessionList });

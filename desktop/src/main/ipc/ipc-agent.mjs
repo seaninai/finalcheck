@@ -94,10 +94,60 @@ export function isDurableSafeCommand(command) {
     .every((part) => /^cd\s+\S+$/i.test(part) || safeArgv(part));
 }
 const DURABLE_CONCURRENCY = 2;
-const READ_ONLY_TOOLS = new Set([
-  'read_file', 'list_dir', 'grep_code', 'glob_files', 'view_image', 'review_diff', 'web_search', 'web_fetch', 'ask_user'
+// 只读回合额外放行的 git 子命令（真机：用户只要求「看一下」时，git status / git log / git diff
+// 这些只读检查也要能跑；以前整个 run_command 被一口拒，连仓库状态都看不到）。
+const READONLY_GIT_SUBCMDS = new Set([
+  'status', 'log', 'diff', 'show', 'branch', 'rev-parse', 'worktree', 'remote', 'blame',
+  'ls-files', 'describe', 'shortlog', 'tag', 'reflog', 'cat-file', 'ls-tree', 'show-ref',
+  'for-each-ref', 'count-objects', 'diff-tree', 'merge-base', 'name-rev', 'whatchanged'
 ]);
-const READ_ONLY_DENIED = { error: '用户要求本回合只读。请用只读工具调查并直接回答。', deniedBy: 'user-intent' };
+/** 单段是否 `git <只读子命令>`（严格限制带写开关的用法）。 */
+function isReadOnlyGitPart(part) {
+  const m = /^git\s+(\S+)(.*)$/i.exec(part);
+  if (!m) return false;
+  const sub = m[1].toLowerCase();
+  const rest = (m[2] || '').trim();
+  if (!READONLY_GIT_SUBCMDS.has(sub)) return false;
+  // 写输出 / 执行外部程序 / 逐行执行：一律不当只读
+  if (/--output|--ext-diff|--exec|\s-e\s/i.test(rest)) return false;
+  if (sub === 'worktree') return /^list\b/i.test(rest);
+  if (sub === 'remote') return !rest || /^(?:-v|--verbose|show|get-url)\b/i.test(rest);
+  if (sub === 'branch') return !rest || /^(?:-a|-r|-v|-vv|-av|--all|--list|--show-current)\b/i.test(rest);
+  if (sub === 'tag') return !rest || /^(?:-l|--list|-n\d*)\b/i.test(rest);
+  return true;
+}
+/**
+ * 只读回合允许的命令：自动回合白名单（isDurableSafeCommand）+ git 只读子命令。
+ * 写重定向 / 命令替换 / 后台符 / xargs / 写开关一律不放在这里——那套判据与自动回合共用。
+ */
+export function isReadOnlyAllowedCommand(command) {
+  const s = String(command || '').trim();
+  if (!s) return false;
+  if (DURABLE_SHELL_META.test(s) || DURABLE_UNSAFE_TOKENS.test(s) || WRITE_FLAG.test(s)) return false;
+  if (/\bxargs\b|\|\s*(?:tee|sh|bash|cmd|powershell|pwsh)\b/i.test(s)) return false;
+  if (isDurableSafeCommand(s)) return true;
+  const parts = s.split(/&&|\|\||;|\r?\n/).map((part) => part.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => /^cd\s+\S+$/i.test(part) || isReadOnlyGitPart(part));
+}
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'list_dir', 'grep_code', 'glob_files', 'view_image', 'review_diff', 'web_search', 'web_fetch', 'run_command', 'ask_user'
+]);
+// 只读回合的拒绝文案必须写出依据（被判只读的那句原话）。只说「用户要求本回合只读」时，
+// 模型会以为是平台故障——真机上它就这么连续试了 3 次、整轮写「我做不到」。
+function readOnlyDenied(evidence, { command = '' } = {}) {
+  const why = String(evidence || '').trim();
+  const basis = why ? `（依据：『${why}』）` : '';
+  const cmdHelp = command
+    ? `这条命令（${String(command).slice(0, 80)}）不属于只读检查命令，所以被拒；`
+    : '';
+  return {
+    error: `本回合被判为只读${basis}：${cmdHelp}只能用只读工具调查并直接回答。`
+      + '如果判错了（例如用户其实是让你修改），请用户在对话里再发一句「开始改」——这一句会解除本回合的只读限制；'
+      + '这是本产品按意图判定只读，不是平台故障。',
+    deniedBy: 'user-intent',
+    ...(why ? { readOnlyEvidence: why } : {})
+  };
+}
 const DURABLE_APPROVED_TOOLS = new Set(['edit_file', 'write_file', 'run_command']);
 import { randomUUID } from 'node:crypto';
 import { applyAgentEvent } from '../../renderer/lib/process-events.mjs';
@@ -1639,11 +1689,31 @@ export function registerAgentIpc({
     const roleMode = !restricted && intent.repositoryAudit ? 'audit' : 'dev';
     let steerReadOnly = false;
     let steerRevokedDesktop = false;
+    // 用户在本回合的确认卡里亲口同意动手 → 解除只读（见下面 liftReadOnly）
+    let readOnlyLifted = false;
     const queuedUserIntent = () => {
       const steering = (state.steerBuffers.get(sessionId) || []).at(-1);
       return steering ? { role: 'user', content: steering } : null;
     };
-    const isReadOnly = () => intent.readOnly || steerReadOnly || analyzeTurnIntent([queuedUserIntent()]).readOnly;
+    const isReadOnly = () => !readOnlyLifted && (intent.readOnly || steerReadOnly || analyzeTurnIntent([queuedUserIntent()]).readOnly);
+    // 只读回合里用户亲口同意动手 → 本回合解除只读，并把工具表原地换成完整版（与计划模式批准后同一个做法）。
+    // 只认明确的动手词：开始改 / 改吧 / 可以改 / 动手 / 开干 / 执行修改 / go ahead and change / start editing / do it。
+    // 单独的「好 / 行 / 对 / 是的 / 没问题 / ok / yes」不算——模型问「这个分析对吗」时用户答「对」，
+    // 那是在确认内容，不是让你动手（真机上就这么把「对」当成解禁了）。
+    const DENY_ACTION = /(?:不要|不用|不需要|别|先别|暂不|先不|继续(?:只)?|只(?:分析|看|读|解释))|\b(?:no|don't|do not|not now|later|only|keep\s+(?:read|analyz))/i;
+    const CONFIRM_ACTION = /(?:开始?改|改吧|可以改|动手|开干|执行修改|去改|改一下|现在改)|\b(?:go ahead and (?:change|edit|fix|implement)|start (?:editing|changing|implementing)|do it|please do)\b/i;
+    const confirmsAction = (answer) => {
+      const s = String(answer || '').trim();
+      if (!s || DENY_ACTION.test(s)) return false;
+      return CONFIRM_ACTION.test(s);
+    };
+    const liftReadOnly = (answer) => {
+      if (!isReadOnly() || !confirmsAction(answer)) return false;
+      readOnlyLifted = true;
+      try { turnSchema.splice(0, turnSchema.length, ...fullSchema()); } catch { /* schema 未就绪：下一请求重算 */ }
+      sendEvent({ kind: 'notice', message: '用户在确认里同意动手：本回合解除只读，写文件 / 跑写命令的工具已可用。' });
+      return true;
+    };
     const operationIds = new Map();
     // 监听器事件回合（0.37.0）不加这段：它是「读外部内容并汇报」，不是分步执行的持久任务；
     // 该注意什么已写在事件正文和回合提醒里，再叠一段「分步执行、验证交付」只会把它带偏。
@@ -1861,7 +1931,13 @@ export function registerAgentIpc({
         aclSandbox: typeof store.aclSandboxOf === 'function' ? store.aclSandboxOf(cfg) : undefined,
         onActivity: sendEvent,
         // 只有主 agent 有 ask_user；子代理/工作流 gate 不注册（避免并行弹多张卡）
-        askUser: restricted ? null : (args, ctx) => askUsers.ask({ ...(args || {}), sessionId, signal: ctx?.signal || chatAbort.signal }),
+        askUser: restricted ? null : async (args, ctx) => {
+          const r = await askUsers.ask({ ...(args || {}), sessionId, signal: ctx?.signal || chatAbort.signal });
+          // 只读回合里用户在确认卡里说「可以 / 开始改 / 改吧 / 动手 / 执行」→ 本回合解除只读
+          // （工具表原地换成完整版，下一次模型请求就拿到写工具）。
+          if (!r?.error) liftReadOnly(r?.answer);
+          return r;
+        },
         // 验收单同理：todo_write 只在主 agent 工具表；台账按会话存，回合末跑报告闸
         todoWrite: (args) => todos.write(sessionId, args),
         // 轻量子代理（spawn_agent）：只给主 agent；子代理工具表不含它（不会套娃）
@@ -2096,8 +2172,18 @@ export function registerAgentIpc({
 
         }
         for (const [name, handler] of Object.entries(turnTools)) {
-          if (!READ_ONLY_TOOLS.has(name) && (!isDesktopTool(name) || intent.readOnly)) {
-            turnTools[name] = (args, ctx) => isReadOnly() ? READ_ONLY_DENIED : handler(args, ctx);
+          if (!READ_ONLY_TOOLS.has(name) || name === 'run_command') {
+            // 只读回合：run_command 不能整条拒——git status / git log / ls / stat / ffprobe
+            // 这些只读检查命令要能跑（复用自动回合的白名单，同一套安全判据），
+            // 写命令（rm / 写重定向 / npm install 等）与写文件工具仍然拒。
+            turnTools[name] = (args, ctx) => {
+              if (isReadOnly()) {
+                if (name === 'run_command' && isReadOnlyAllowedCommand(String(args?.command || ''))) return handler(args, ctx);
+                return readOnlyDenied(intent.readOnlyEvidence, name === 'run_command' ? { command: String(args?.command || '') } : {});
+              }
+              if (isDesktopTool(name) && intent.readOnly) return readOnlyDenied(intent.readOnlyEvidence);
+              return handler(args, ctx);
+            };
           }
         }
         return turnTools;

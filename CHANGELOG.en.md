@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.6] - 2026-12-19
+
+### Fixed
+
+- Fixed coding requests being wrongly locked into read-only mode so the AI could not run any command: phrases like "don't only look" or scoped limits such as "fix this bug, don't commit / don't change the API" used to mark the whole turn read-only and block even read-only commands like `git status`. Read-only mode now triggers only when you explicitly ask to inspect without editing, allows safe read-only commands while quoting the matched phrase on blocked writes, and unlocks from follow-ups only on an explicit go-ahead.
+- Fixed usage stats losing older days after heavy use and "longest session" showing hundreds of hours: the usage ledger used to cap at 5,000 raw records and drop the oldest ones; it now keeps full per-request details for the last 14 days, rolls older days into daily totals kept for 3 years, and splits the longest-session metric whenever there is more than a 30-minute gap between requests.
+
 ## [0.40.5] - 2026-12-18
 
 ### Fixed

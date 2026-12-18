@@ -17,9 +17,44 @@ function userMessages(messages) {
   return (Array.isArray(messages) ? messages : []).filter((message) => message?.role === 'user');
 }
 
-const READ_ONLY = /(?:只|仅)(?:需要|要)?(?:读|读取|看(?:一眼|一下)?|检查|解释|分析|回答|汇报|列出|对比)(?:看)?|(?:别|不要|不许|无需|不需要|先别)(?:实际|动手|对.{0,6})?(?:修改|改动|更改|改(?:任何东西|东西|代码|文件|文档|配置|项目|$)|动(?:文件|代码|项目)?|写入|操作任何东西|运行|执行|提交|安装|发[送布])|\bread[- ]only\b|\b(?:just|only)\s+(?:explain|describe|review|inspect|read)\b|\b(?:do not|don't|never)\s+(?:edit|modify|write|change|run|execute|touch)\b/i;
+// ---- 只读判定拆成两类 ----
+// 弱只读：用户只是让你「看 / 分析 / 检查」，没明确禁止动手。
+//   「不只看 / 并不只看 / 而不只看 / 不仅看」都是「不仅看」，不是只读（所以负向后行排除紧邻的「不」）。
+//   EXPLICIT_ACT（改成 / 补测试 / 实现…）可以推翻这一类。
+const WEAK_READ_ONLY = /(?<!不)(?:只|仅)(?:需要|要)?(?:读|读取|看(?:一眼|一下)?|检查|解释|分析|回答|汇报|列出|对比)(?:看)?|\bread[- ]only\b|\b(?:just|only)\s+(?:explain|describe|review|inspect|read)\b/i;
+// 强只读：只认「禁止修改本身」。判法：禁止词 + 改/动，后面只能是
+//   · 什么都不跟（「不要改，…」「别改」），或
+//   · 泛指对象（代码 / 东西 / 文件 / 项目 / 源码 / 配置 / 任何东西）。
+// 后面跟具体对象（接口签名 / 公共 API / README / 测试）的是**附带限制**：用户在意的是范围，
+// 不是禁止动手（真机：「修复这个 bug，不要改动接口签名」「不要改测试，修复实现让测试通过」）。
+//  注意：这里不能带 g 标志——带 g 的正则 .exec() 会留下 lastIndex，
+//  而 String.matchAll 会从它的 lastIndex 开始，同一进程连续判多句时就会漏判（实测第 2、3 句直接变 false）。
+//  注意：动词后面禁跟「手」——「不要动手」里的「手」是动词的一部分，不是具体宾语。
+const STRONG_VERB = /(?:别|不要|不许|无需|不需要|先别|请勿|勿)(?:实际|动手|再|去|乱|随便)?\s*(?:改变?|修改|改动|更改|动|碰)(?!手)(?:任何|什么)?\s*([^\s，。；,;!!?？:：、（）()\[\]]*)/i;
+const GENERIC_OBJECT = /^(?:代码|东西|文件|项目|配置|源码|文件们|任何|什么)?$/;
+/** 禁止词后跟泛指对象或什么都不跟 = 禁止修改本身（强只读）；跟具体对象 = 附带限制。 */
+function hasStrongReadOnly(text) {
+  const all = new RegExp(STRONG_VERB.source, 'gi');   // 局部副本带 g：不动共享正则的 lastIndex
+  for (const m of String(text || '').matchAll(all)) {
+    if (GENERIC_OBJECT.test(m[1] || '')) return true;
+  }
+  return false;
+}
+// 「动手 / 动手改」本身就是禁止动手，与宾语无关。
+const STRONG_NO_ACTION = /(?:别|不要|不许|无需|不需要|先别|请勿|勿)(?:实际|再|去|乱|随便)?动手|\b(?:do not|don't|never)\s+(?:edit|modify|change|fix|implement)\b/i;
+// 主谓倒置（「代码别动」「文件别改」）+ 英文，宾语已在句式里限定，直接算强只读。
+const STRONG_READ_ONLY_INVERTED = /(?:代码|文件|项目|东西|源码|配置)\s*(?:别|不要|不许|先别)\s*(?:动|改变?|修改|碰)|\bread[- ]only\b/i;
+// 附带限制：「不要提交 / 别发布 / 不要安装 / 不要运行 / 不要执行 / 不要写 X / 不要删 X」。
+// 这不是禁止动手——用户是在给范围（改动做，但别提交）。只有整句没有任何动手词时才按只读处理（旧行为）。
+// 真机：「修一下这个 bug，不要提交」「修复这个函数，不要写注释」以前都被这分支判成整轮只读。
+const INCIDENTAL_RESTRICTION = /(?:别|不要|不许|无需|不需要|先别|请勿|勿)(?:再|去)?\s*(?:提交|发布|安装|执行|运行|写\S*|删\S*|删除\S*)|\b(?:do not|don't|never)\s+(?:commit|push|publish|install|run|execute|delete|write)\b/i;
 const EXPLAIN_ONLY = /^(?:请|帮我|先)?\s*(?:只|仅)(?:解释|回答|分析)|\b(?:just|only)\s+(?:explain|describe)\b/i;
 const THEN_ACT = /(?:然后|接着|之后|再|并且?)(?:帮我|给我|把.{1,24})?(?:修复|修改|改掉|改完|写入|落盘|执行|运行|安装|发布)|\b(?:then|and then)\s+(?:fix|edit|write|run|install|deploy)\b/i;
+// 明确的「要你动手」信号：出现这些词就说明用户在提修改需求，而不是让你只读。
+// 真机：一份 4000 字的修改需求里有「改成：…」「补测试」「新增」「实现」，旧版一个都不认，
+// 于是同一句「而不只看存活时长」把整轮判成只读，所有 run_command（连 git status）都被拒。
+// 只在 userDirective() 清理过的正文上匹配——引号、代码块、反引号里的例子不算。
+const EXPLICIT_ACT = /(?:改(?:成|为)|改成|改为|补(?:个|上)?测试|补齐测试|加测试|新增|加进|加到|加入|实现|修复|修一下|写(?:个)?测试|加上测试|跑(?:一下|完)?测试|跑单测|开改|改吧|动手改)|\b(?:change\s+(?:it|this|that|them)?\s*to|change\s+to|add|implement|fix|write\s+tests?|run\s+tests?|make\s+(?:it|this)\s+do)\b/i;
 const AUDIT_REQUEST = /(?:^|[，。；,;\n])\s*(?:请|麻烦|现在|直接|帮我|给我|做一次|做一下|先|对|给|给这个|给当前|把|再|做|跑|来一次|\s)*(?:(?:当前|这个|整个|全仓|该)?(?:代码库|项目|仓库|程序|应用)(?:做一次|做一下|做个|做|跑|进行|的)?\s*)?(?:代码审计|源码审计|代码体检|项目体检|项目审计|审计|体检|验收|压测)(?!(?:报告|文档|文件|列表|工具|是什么|是什么意思))|\b(?:please\s+)?(?:audit|review|inspect)\s+(?:the|this|my)\s+(?:source|codebase|repository|repo|project)\b/i;
 
 // 0.36.1：「帮我验收一下这个功能 / PR / 分支，有问题直接修」是功能验收（跑测试、找边界、修 bug），不是安全审计。
@@ -30,16 +65,41 @@ const FEATURE_ACCEPTANCE = /验收.{0,16}(?:功能|改动|修改|修复|PR|分�
 const SECURITY_SCOPE = /审计|体检|压测|渗透|安全|漏洞|L[123]\b|档位|全维度|\b(?:audit|security|pentest)\b/i;
 const INFORMATIONAL = /^(?:(?:请|帮我|先)?\s*(?:解释|说明|告诉我(?:怎么|如何|怎样)|什么是|怎样|怎么|如何)|(?:how\s+(?:do|can|should|would)\s+i|how\s+to|what\s+(?:is|does|would)|explain|describe)\b)/i;
 
+/**
+ * 取出被判为只读的那句原话（给拒绝文案用）。模型看不到依据时会以为是平台故障，
+ * 只说「用户要求本回合只读」等于让它瞎猜——真机上它就是这么误判整轮只读的。
+ * 只取命中点前后一小段，不把整篇需求回贴给模型。
+ */
+function readOnlyEvidenceOf(text) {
+  const strong = STRONG_NO_ACTION.exec(text) || STRONG_VERB.exec(text) || STRONG_READ_ONLY_INVERTED.exec(text);
+  const weak = WEAK_READ_ONLY.exec(text);
+  // 强只读优先（判定也是它优先）：依据要指向真正让它成只读的那一段
+  const m = strong || weak;
+  if (!m) return '';
+  const start = Math.max(0, (m.index || 0) - 24);
+  const end = Math.min(text.length, (m.index || 0) + m[0].length + 24);
+  return text.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
 export function analyzeTurnIntent(messages) {
   const latest = userMessages(messages).at(-1);
-  if (!latest || latest.source) return { repositoryAudit: false, readOnly: false, writesFiles: false };
+  if (!latest || latest.source) return { repositoryAudit: false, readOnly: false, writesFiles: false, readOnlyEvidence: '' };
   const text = userDirective(latest);
   const explicitEdit = /(?:只|仅)(?:需要|要)?(?:改|修|写|更新)|\b(?:just|only)\s+(?:edit|fix|write|update)\b/i.test(text);
-  const readOnly = READ_ONLY.test(text) && ((!explicitEdit && !THEN_ACT.test(text)) || EXPLAIN_ONLY.test(text));
+  // 明确的执行信号（改成 / 补测试 / 新增 / 加进 / 实现 / 修复 / 写测试 / 跑测试…）
+  // 只能推翻弱只读（只看 / 只分析）；明确禁止动手（强只读）推不翻。
+  const explicitAct = EXPLICIT_ACT.test(text);
+  const excepted = (!explicitEdit && !THEN_ACT.test(text)) || EXPLAIN_ONLY.test(text);
+  const strongReadOnly = (hasStrongReadOnly(text) || STRONG_NO_ACTION.test(text) || STRONG_READ_ONLY_INVERTED.test(text)) && excepted;
+  const weakReadOnly = !explicitAct && WEAK_READ_ONLY.test(text) && excepted;
+  // 附带限制（不要提交 / 别发布 / 不要跑 npm install…）：有动手词就不算只读，没动手词保持旧行为
+  const incidentalReadOnly = !explicitAct && INCIDENTAL_RESTRICTION.test(text) && excepted;
+  const readOnly = strongReadOnly || weakReadOnly || incidentalReadOnly;
+  const readOnlyEvidence = readOnly ? readOnlyEvidenceOf(text) : '';
   const featureAcceptance = FEATURE_ACCEPTANCE.test(text) && !SECURITY_SCOPE.test(text);
   const repositoryAudit = !featureAcceptance && !INFORMATIONAL.test(text) && AUDIT_REQUEST.test(text) && !/(?:不用|无需|不需要|别|不要|取消|停止|跳过|暂不).{0,6}(?:审计|体检|验收|压测)|\b(?:skip|don't|do not|no)\s+(?:the\s+)?(?:audit|review)\b/i.test(text);
   const writesFiles = !readOnly && /(?:改掉|修改|改动|替换|更新|新建|创建|删除|保存|落盘|写入|写|生成|改)\s*[^，。；,;\n]{0,20}(?:文件|源码|代码|配置|AGENTS\.md|\.[a-z0-9]{1,6}\b)|\b(?:write|edit|create|update|delete|patch)\b[^,;\n]{0,40}\b(?:file|files|source|config)\b/i.test(text);
-  return { repositoryAudit, readOnly, writesFiles };
+  return { repositoryAudit, readOnly, writesFiles, readOnlyEvidence };
 }
 
 

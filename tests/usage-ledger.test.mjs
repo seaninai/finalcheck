@@ -41,10 +41,11 @@ test('usage-ledger: 追加/读回，形状 version:1 + events', async (t) => {
   await appendUsage({ at: Date.now() - 1000, model: 'm1', providerId: 'p1', prompt: 10, completion: 5, cached: 3 });
   await appendUsage({ at: Date.now(), model: 'm2', providerId: 'p2', prompt: 20, completion: 7, cached: null });
   const raw = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(raw.version, 1);
+  assert.equal(raw.version, 2);
   assert.equal(raw.events.length, 2);
+  assert.ok(Array.isArray(raw.daily), 'version 2 带 daily 日桶');
   const ledger = await readUsage();
-  assert.equal(ledger.version, 1);
+  assert.equal(ledger.version, 2);
   assert.deepEqual(ledger.events.map((e) => e.model), ['m1', 'm2']);
   assert.deepEqual(ledger.events[0], {
     at: raw.events[0].at,
@@ -57,7 +58,7 @@ test('usage-ledger: 追加/读回，形状 version:1 + events', async (t) => {
   assert.equal(ledger.events[1].cached, null, '缺字段保持 null，不冒充 0');
 });
 
-test('usage-ledger: 追加时裁剪 180 天以前的事件', async (t) => {
+test('usage-ledger: 超过 14 天的逐条事件汇进日桶（总量不丢），不再直接丢弃', async (t) => {
   const file = await freshFile(t);
   const now = Date.now();
   await seed(file, [
@@ -66,11 +67,15 @@ test('usage-ledger: 追加时裁剪 180 天以前的事件', async (t) => {
   ]);
   await appendUsage({ at: now, model: 'new', providerId: 'p', prompt: 3, completion: 3, cached: null });
   const ledger = await readUsage();
-  assert.equal(ledger.events.length, 2);
-  assert.deepEqual(ledger.events.map((e) => e.model), ['mid', 'new']);
+  assert.equal(ledger.events.length, 1, '只剩今天的逐条事件');
+  assert.deepEqual(ledger.events.map((e) => e.model), ['new']);
+  assert.equal(ledger.daily.length, 2, '两条过期事件各成日桶');
+  assert.equal(ledger.daily.reduce((n, b) => n + (b.prompt || 0) + (b.completion || 0), 0), 6, '过期事件的 token 全在日桶里');
+  const stats = await computeStats({ days: 7 });
+  assert.equal(stats.totalTokens, 6 + 6, '总量包含日桶，不因过期而丢');
 });
 
-test('usage-ledger: 超过 5000 条时只留最近 5000 条', async (t) => {
+test('usage-ledger: 逐条超过安全上限时先把最旧的汇进日桶（不再按 5000 条直接砍）', async (t) => {
   const file = await freshFile(t);
   const now = Date.now();
   const base = now - (MAX_EVENTS + 100) * 1000;
@@ -87,9 +92,11 @@ test('usage-ledger: 超过 5000 条时只留最近 5000 条', async (t) => {
   assert.equal(result.count, MAX_EVENTS);
   const ledger = await readUsage();
   assert.equal(ledger.events.length, MAX_EVENTS);
-  // 最旧两条被挤掉，第一条应为 seed 里的第 3 条
+  // 最旧两条被挤出逐条区：但必须进日桶，不能丢
   assert.equal(ledger.events[0].at, base + 2000);
   assert.equal(ledger.events.at(-1).at, now);
+  assert.equal(ledger.daily.reduce((n, b) => n + b.requests, 0), 2, '被挤出的 2 条都进了日桶');
+  assert.equal(ledger.daily.reduce((n, b) => n + (b.prompt || 0) + (b.completion || 0), 0), 0 + 1, '被挤出的两条 token（prompt 0 与 1）在日桶里');
 });
 
 test('usage-ledger: 坏文件回退空账本并 warning，随后仍可追加', async (t) => {
@@ -101,7 +108,7 @@ test('usage-ledger: 坏文件回退空账本并 warning，随后仍可追加', a
   let ledger;
   try {
     ledger = await readUsage();
-    assert.deepEqual(ledger, { version: 1, events: [] });
+    assert.deepEqual(ledger, { version: 2, events: [], daily: [] });
   } finally {
     console.warn = origWarn;
   }
@@ -154,20 +161,22 @@ test('usage-ledger: computeStats 的 total/peak/streak/days/models', async (t) =
   assert.equal(stats30.totalTokens, 1467);
 });
 
-test('usage-ledger: longestSessionMs 可由会话 updatedAt-createdAt 估计', async (t) => {
+test('usage-ledger: longestSessionMs 按请求间隔算（不再用会话 updatedAt-createdAt）', async (t) => {
   await freshFile(t);
   await seed(usageFilePath(), [
     { at: atOffsetDays(0), model: 'm', providerId: 'p', prompt: 1, completion: 1, cached: null }
   ]);
   const stats = await computeStats({
     days: 7,
+    // 旧接口仍接受 sessions 入参，但口径已改为「请求间隔 > 30 分钟切新会话」：
+    // 只有一条请求时最长会话是 0（旧实现会算成 60000）
     sessions: [
       { createdAt: 1000, updatedAt: 61000 },
       { createdAt: 500, updatedAt: 2500 },
       { createdAt: 0, updatedAt: 0 }
     ]
   });
-  assert.equal(stats.longestSessionMs, 60000);
+  assert.equal(stats.longestSessionMs, 0, '只有一条请求 = 没有可度的会话跨度');
 });
 
 test('usage-ledger: 并发 append 串行执行，不丢事件/不写坏文件', async (t) => {
@@ -181,7 +190,7 @@ test('usage-ledger: 并发 append 串行执行，不丢事件/不写坏文件', 
     cached: null
   })));
   const raw = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(raw.version, 1);
+  assert.equal(raw.version, 2);
   const ledger = await readUsage();
   assert.equal(ledger.events.length, 20);
   assert.deepEqual(ledger.events.map((e) => e.prompt).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i));

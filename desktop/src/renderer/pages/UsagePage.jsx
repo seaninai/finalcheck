@@ -153,7 +153,10 @@ export function normalizeUsageStats(raw, windowDays) {
 
   const windowTotal = sum(series.map((s) => s.total));
   const providedTotal = numOrNull(rec.totalTokens);
+  // 后端 totalTokens 已是「日桶 + 逐条事件」合并后的全历史（两层存储）；
+  // 旧后端 / 缺字段时退回窗口内合计。
   const totalTokens = providedTotal != null ? providedTotal : (windowTotal || sum(modelRows.map((m) => m.tokens)));
+  // 单日峰值同理：后端已把日桶合并进 peakTokens（不能只读窗口内最高，否则老历史永远不参与）
   const peakTokens = numOrNull(rec.peakTokens) ?? Math.max(0, ...series.map((s) => s.total));
 
   // streak：后端有就直用；旧数据缺字段时按窗口估算
@@ -181,7 +184,8 @@ export function normalizeUsageStats(raw, windowDays) {
     trendModels = [{ model: 'all models', color: PALETTE[0], all: true }];
   }
 
-  const activeDays = series.filter((s) => s.total > 0).length;
+  // 活跃天数：后端已按「日桶 + 逐条」算好窗口内的活跃天数（旧后端才前端现算）
+  const activeDays = numOrNull(rec.activeDays) ?? series.filter((s) => s.total > 0).length;
   const bestDay = series.reduce((best, s) => (s.total > (best?.total || 0) ? s : best), null);
   const avgDaily = activeDays > 0 ? windowTotal / activeDays : 0;
 
