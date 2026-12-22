@@ -86,7 +86,7 @@ export function createBgTaskManager({ now = () => Date.now(), onChange = () => {
   }
 
   /** 登记一个后台任务。超过并发上限返回 { error }（调用方据此退回前台执行或告诉模型）。 */
-  function start({ sessionId, kind = 'command', title = '', detail = '', command = '', pid = null, stop: stopFn = null, agentId = null } = {}) {
+  function start({ sessionId, kind = 'command', title = '', detail = '', command = '', pid = null, stop: stopFn = null, steer: steerFn = null, agentId = null } = {}) {
     const sid = String(sessionId ?? '');
     if (running(sid) >= maxRunning) {
       return { error: `后台任务已达上限（同时最多 ${maxRunning} 个）。先用 background_task 等其中一个结束，或 stop 掉不需要的。` };
@@ -106,6 +106,7 @@ export function createBgTaskManager({ now = () => Date.now(), onChange = () => {
       pid: pid || null,
       agentId: agentId || null,
       stopFn: typeof stopFn === 'function' ? stopFn : null,
+      steerFn: typeof steerFn === 'function' ? steerFn : null,
       out: '',
       dropped: 0,
       result: '',
@@ -160,6 +161,7 @@ export function createBgTaskManager({ now = () => Date.now(), onChange = () => {
     if (fields.pid) task.pid = fields.pid;
     if (fields.agentId) task.agentId = fields.agentId;
     if (typeof fields.stop === 'function') task.stopFn = fields.stop;
+    if (typeof fields.steer === 'function') task.steerFn = fields.steer;
     emit(task);
   }
 
@@ -198,6 +200,24 @@ export function createBgTaskManager({ now = () => Date.now(), onChange = () => {
     task.stoppedBy = by === 'model' ? 'model' : 'user'; // 0.33.7：面板写清是谁中断的
     finish(id, { status: 'stopped', error: by === 'model' ? '已按你的要求停止' : '用户在任务面板里停止了它' });
     return { ok: true, status: 'stopped' };
+  }
+
+  /**
+   * 主 agent 中途改方向：直接中断后台子代理当前这一轮，用新指示开一个新回合。
+   * （以前是软注入、等下一次模型请求；用户定案改成和界面 Steer 按钮一样：中断 + 重开。）
+   * 真正的「abort → 重跑」由调用方注入的 steerFn 做（它手里有 AbortController）。
+   * 返回 { ok, steering }；任务已结束 / 不是子代理任务 / 没注入 steerFn → { ok:false, error }。
+   */
+  function steer(id, text) {
+    const task = tasks.get(String(id));
+    if (!task) return { ok: false, error: `没有这个后台任务：${id}` };
+    if (task.kind !== 'agent') return { ok: false, error: '只有后台子代理能中途改方向；后台命令请用 output / stop' };
+    if (TERMINAL.has(task.status)) return { ok: false, error: '这个子代理已经结束了，不能再改方向' };
+    const msg = String(text ?? '').trim().slice(0, 4000);
+    if (!msg) return { ok: false, error: '改方向的指示不能为空' };
+    if (typeof task.steerFn !== 'function') return { ok: false, error: '这个子代理不支持中途改方向' };
+    try { task.steerFn(msg); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    return { ok: true, steering: true };
   }
 
   function stopSession(sessionId) {
@@ -316,7 +336,7 @@ export function createBgTaskManager({ now = () => Date.now(), onChange = () => {
     return parts.join('\n');
   }
 
-  return { start, append, setOutput, patch, finish, stop, stopSession, wait, output, get, list, running, takeUndelivered, hasUndelivered, noticeText: (id) => { const tk = tasks.get(String(id)); return tk ? noticeText(tk) : ''; } };
+  return { start, append, setOutput, patch, finish, stop, stopSession, wait, output, get, list, running, takeUndelivered, hasUndelivered, steer, noticeText: (id) => { const tk = tasks.get(String(id)); return tk ? noticeText(tk) : ''; } };
 }
 
 function statusZh(status) {

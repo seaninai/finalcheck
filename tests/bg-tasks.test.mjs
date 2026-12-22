@@ -231,6 +231,77 @@ test('全链路：命令转后台 → 模型结束本轮 → 完成通知界面 
   }
 });
 
+test('全链路：主 agent 中途给后台子代理改方向（background_task steer）→ 直接中断当前这一轮，用新指示开新回合', async () => {
+  const subBodies = [];      // 每一轮子代理请求的 messages
+  const firstReady = { release: null };
+  const firstHold = new Promise((r) => { firstReady.release = r; });
+  const gw = await startGateway({
+    mode: 'script',
+    respond: async (body, { kind }) => {
+      const msgs = body.messages;
+      const last = msgs[msgs.length - 1];
+      if (kind === 'subagent') {
+        subBodies.push(msgs);
+        if (subBodies.length === 1) {
+          await firstHold; // 第一轮子代理卡在请求里（hang），等主 agent 来 steer 把它打断
+          return { hang: true };
+        }
+        // 新回合首轮会强制 tool_choice=required（取证要求）：先回一个工具调用，再回正文
+        if (subBodies.length === 2) return { toolCalls: [{ name: 'list_dir', args: {} }] };
+        return { content: '按新指示改成查 B 了' };
+      }
+      if (kind !== 'main') return null;
+      const users = msgs.filter((m) => m.role === 'user').map((m) => String(m.content));
+      const q = users.filter((u) => !u.startsWith('【')).at(-1) || '';
+      if (q.includes('后台调研')) {
+        if (last.role === 'tool') return { content: '已派后台子代理。' };
+        return { toolCalls: [{ name: 'spawn_agent', args: { description: '查调用', prompt: '找出所有调用 foo 的地方', background: true } }] };
+      }
+      if (q.includes('改查 B')) {
+        if (last.role === 'tool') return { content: '已让它改方向。' };
+        return { toolCalls: [{ name: 'background_task', args: { action: 'steer', id: 'bg-1', message: '别查 A 了，改查 B' } }] };
+      }
+      return { content: '收到。' };
+    }
+  });
+  const sim = await createSimClient({ label: 'bg-steer', gateway: gw, config: { permissionMode: 'full' } });
+  try {
+    const s = await sim.newSession();
+    const r1 = await sim.send(s, '后台调研一下 foo');
+    assert.match(r1.answer, /后台子代理/);
+    const listed = await sim.invoke('finalcheck:bg-tasks-list', s);
+    const sub = listed.tasks.find((x) => x.kind === 'agent');
+    assert.ok(sub, '后台子代理已登记');
+    // 主 agent 让子代理改方向：bgTasks.steer → steerFn → ac.abort() → 中断 + 新回合
+    const r2 = await sim.send(s, '让那个子代理改查 B');
+    assert.match(r2.answer, /改方向/);
+    firstReady.release();
+    const deadline = Date.now() + 10000;
+    while (subBodies.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(subBodies.length >= 2, '第一轮被中断后，子代理开了新的一轮（第二个请求）');
+    const firstUser = String(subBodies[0].find((m) => m.role === 'user')?.content || '');
+    assert.ok(!firstUser.includes('中途改方向'), '第一轮还是原任务');
+    const newRound = subBodies[1];
+    const secondUser = String(newRound.find((m) => m.role === 'user')?.content || '');
+    assert.ok(secondUser.includes('【中途改方向】'), '新回合的提示要标明是中途改方向：' + secondUser.slice(0, 120));
+    assert.ok(secondUser.includes('别查 A 了，改查 B'), '新回合要带上新指示');
+    assert.ok(secondUser.includes('找出所有调用 foo 的地方'), '新回合要带上原任务');
+    assert.ok(!newRound.some((m) => m.role === 'tool'), '新回合是干净上下文（不带上一轮的工具消息）');
+    // 等子代理结束，确认状态 done（不是 failed / stopped）
+    const d2 = Date.now() + 10000;
+    while ((await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent')?.status !== 'done' && Date.now() < d2) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const after = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent');
+    assert.equal(after?.status, 'done');
+  } finally {
+    firstReady.release();
+    await sim.backend()?.shutdown?.();
+    await sim.close();
+    await gw.close?.();
+  }
+});
+
 test('界面：胶囊统计与面板保留，后台任务由主进程安排只读续跑', () => {
   assert.deepEqual(bgChipSummary([{ status: 'running' }, { status: 'failed' }, { status: 'done' }]), { total: 3, running: 1, failed: 1, done: 2 });
   const ml = readFileSync(new URL('../desktop/src/renderer/components/MessageList.jsx', import.meta.url), 'utf8');
@@ -242,6 +313,43 @@ test('界面：胶囊统计与面板保留，后台任务由主进程安排只�
   assert.match(main, /kind: 'background'/);
 });
 
+
+test('账本：后台子代理中途改方向（steer）= 调 steerFn 中断重开；后台命令 / 已结束 / 没注入 steerFn → 报错', () => {
+  const m = createBgTaskManager();
+  const calls = [];
+  const a = m.start({ sessionId: 's1', kind: 'agent', title: '调研 X', stop() {}, steer: (msg) => calls.push(msg) });
+  const r1 = m.steer(a.id, '改成只看 C 盘');
+  assert.deepEqual(r1, { ok: true, steering: true });
+  assert.deepEqual(calls, ['改成只看 C 盘'], 'steer 把新指示交给 steerFn（由它 abort 并重开）');
+  assert.equal(m.get(a.id).status, 'running', 'steer 本身不改任务状态（重开由调用方接管）');
+  // 空消息 / 后台命令 / 已结束 / 不存在 / 没注入 steerFn → 明确报错
+  assert.match(m.steer(a.id, '   ').error, /不能为空/);
+  const c = m.start({ sessionId: 's1', kind: 'command', title: 'npm test' });
+  assert.match(m.steer(c.id, 'x').error, /只有后台子代理/);
+  const noFn = m.start({ sessionId: 's1', kind: 'agent', title: '无 steerFn' });
+  assert.match(m.steer(noFn.id, 'x').error, /不支持中途改方向/);
+  m.finish(a.id, { status: 'done', result: '完了' });
+  assert.match(m.steer(a.id, 'x').error, /已经结束/);
+  assert.match(m.steer('bg-999', 'x').error, /没有这个后台任务/);
+});
+
+test('工具层：background_task steer 调 bgTasks.steer（中断重开），不是收件箱', async () => {
+  permsMod.setMode('full');
+  const bg = createBgTaskManager();
+  const tools = createAgentTools({ repoRoot: process.cwd(), sessionId: 'sess-steer', bgTasks: bg, permissions: { noteTarget() {}, commandPrefix: (c) => permsMod.commandPrefix(c), consumeGrant: permsMod.consumeGrant, sessionAllowed: permsMod.sessionAllowed, requestApproval: permsMod.requestApproval } });
+  const steered = [];
+  const sub = bg.start({ sessionId: 'sess-steer', kind: 'agent', title: '调研', stop() {}, steer: (msg) => steered.push(msg) });
+  const r = await tools.background_task({ action: 'steer', id: sub.id, message: '别查 A 了，改查 B' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.steering, true);
+  assert.deepEqual(steered, ['别查 A 了，改查 B']);
+  assert.match(r.note, /中断/);
+  assert.match((await tools.background_task({ action: 'steer', id: sub.id })).error, /需要 message/);
+  // schema 里 action 枚举含 steer、message 字段存在
+  const schema = AGENT_TOOLS_SCHEMA.find((s) => s.function.name === 'background_task');
+  assert.ok(schema.function.parameters.properties.action.enum.includes('steer'));
+  assert.ok(schema.function.parameters.properties.message);
+});
 
 // 0.33.7：「完成就是完成，中断是中断」——停掉的任务记下是谁停的；面板终端窗口要显示真实命令
 test('0.33.7 账本：stopped 记录是谁中断的（你 / AI），命令原文保留给终端窗口', () => {

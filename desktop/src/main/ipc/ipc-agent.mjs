@@ -1555,24 +1555,73 @@ export function registerAgentIpc({
     const spawnAgent = async ({ description, prompt, type, isolation = null, background = false, browserIsolation = 'shared' }, ctx = {}) => {
       if (!background || !sessionId) return runSpawn({ description, prompt, type, isolation, browserIsolation }, ctx);
       // 0.33.5 后台子代理：登记 → 脱离本回合跑（自己的 AbortController，回合结束 / 用户停止回合都不影响它）
-      const ac = new AbortController();
-      const reg = bgTasks.start({ sessionId, kind: 'agent', title: description, detail: String(prompt).slice(0, 400), stop: () => ac.abort() });
+      // 0.40.7：中途改方向（background_task steer）= 直接中断当前这一轮、用新指示开一个新回合
+      // （和界面排队卡上的 Steer 按钮同一语义：不是等下一次模型请求的软注入）。
+      let ac = new AbortController();
+      // 中断请求：steer 时记下新指示；stop 时置 stopped（不再重开）。
+      let pendingSteer = null;
+      let stopped = false;
+      const reg = bgTasks.start({
+        sessionId, kind: 'agent', title: description, detail: String(prompt).slice(0, 400),
+        stop: () => { stopped = true; pendingSteer = null; ac.abort(); },
+        steer: (msg) => { const steerText = String(msg || '').trim(); if (steerText) pendingSteer = pendingSteer ? `${pendingSteer}\n${steerText}` : steerText; if (pendingSteer) ac.abort(); }
+      });
       if (reg.error) return { description, type, error: reg.error };
       let agentIdOut = '';
-      const started = new Promise((resolve) => {
-        void runSpawn({ description, prompt, type, isolation, browserIsolation }, { ...ctx, signal: ac.signal }, {
-          detached: true,
-          onStart: (agentId) => { agentIdOut = agentId; bgTasks.patch(reg.id, { agentId }); resolve(); }
-        }).then((out) => {
-          resolve();
-          const wtLine = out?.worktree?.summary ? `\n\n${out.worktree.summary}` : '';
-          bgTasks.finish(reg.id, {
-            status: ac.signal.aborted ? 'stopped' : out?.error ? 'failed' : 'done',
-            result: `${String(out?.report || '')}${wtLine}`,
-            error: out?.error ? String(out.error) : ''
+      let resolveStarted = null;
+      const started = new Promise((resolve) => { resolveStarted = resolve; });
+      const runRound = async (roundPrompt) => {
+        ac = new AbortController();
+        let roundOut = null;
+        try {
+          roundOut = await runSpawn({ description, prompt: roundPrompt, type, isolation, browserIsolation }, { ...ctx, signal: ac.signal }, {
+            detached: true,
+            idOverride: agentIdOut || null,
+            onStart: (agentId) => {
+              if (!agentIdOut) agentIdOut = agentId;
+              bgTasks.patch(reg.id, { agentId });
+              // 第一轮真正起跑（拿到 agentId）就返回给主 agent，不等它做完
+              try { resolveStarted?.(); } catch { /* 忽略 */ }
+            }
           });
-        }).catch((e) => { resolve(); bgTasks.finish(reg.id, { status: 'failed', error: String(e?.message || e) }); });
-      });
+        } catch (e) {
+          roundOut = { error: String(e?.message || e) };
+        }
+        return roundOut;
+      };
+      void (async () => {
+        let currentPrompt = prompt;
+        let lastOut = null;
+        let lastError = '';
+        try {
+          for (;;) {
+            const roundOut = await runRound(currentPrompt);
+            lastOut = roundOut;
+            if (pendingSteer && !stopped) {
+              // 被 steer 中断的这一轮：不当作失败/完成，直接用新指示开新回合。
+              // 新回合是干净上下文：带上原任务 + 上一轮被中断时的进度摘要（salvage），已做的工作不丢。
+              const taskHint = String(prompt || '').replace(/\s+/g, ' ').slice(0, 1200);
+              const digest = String(lastOut?.report || '').trim().slice(0, 4000);
+              currentPrompt = `【中途改方向】你上一轮被中断了。\n原任务：${taskHint}\n`
+                + (digest ? `上一轮中断前的进度摘要：\n${digest}\n` : '')
+                + `新的指示（按这个来）：${pendingSteer}`;
+              pendingSteer = null;
+              continue;
+            }
+            if (roundOut?.error && !ac.signal.aborted) lastError = String(roundOut.error);
+            break;
+          }
+        } catch (e) {
+          lastError = String(e?.message || e);
+        }
+        try { resolveStarted?.(); } catch { /* 忽略 */ }
+        const wtLine = lastOut?.worktree?.summary ? `\n\n${lastOut.worktree.summary}` : '';
+        bgTasks.finish(reg.id, {
+          status: stopped ? 'stopped' : lastError ? 'failed' : 'done',
+          result: `${String(lastOut?.report || '')}${wtLine}`,
+          error: lastError
+        });
+      })();
       await started; // 等子代理真正起跑（拿到 agentId，界面卡片能对上），不等它做完
       return {
         agentId: agentIdOut,
@@ -1584,9 +1633,9 @@ export function registerAgentIpc({
         note: `子代理已在后台运行（任务 ${reg.id}）。不要等它、不要轮询：它做完系统会自动把报告送给你。现在继续你手头的事；没有别的要做就直接结束本轮，简短告诉用户后台在跑什么（用户可以接着和你聊别的）。`
       };
     };
-    const runSpawn = async ({ description, prompt, type, isolation = null, browserIsolation = 'shared' }, ctx = {}, { detached = false, onStart = null } = {}) => {
+    const runSpawn = async ({ description, prompt, type, isolation = null, browserIsolation = 'shared' }, ctx = {}, { detached = false, onStart = null, idOverride = null } = {}) => {
       spawnSeq++;
-      const id = spawnAgentStepId(ctx.callId, spawnSeq); // 界面按同一规则推出 id，点「打开子代理过程」直接对上
+      const id = idOverride || spawnAgentStepId(ctx.callId, spawnSeq); // 界面按同一规则推出 id，点「打开子代理过程」直接对上
       const t0 = Date.now();
       try { onStart?.(id); } catch { /* 忽略 */ }
       // 后台子代理在回合结束后才收尾：那时回合事件流已经关了，不再往里推事件

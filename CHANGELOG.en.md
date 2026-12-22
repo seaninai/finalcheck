@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.40.7] - 2026-12-22
+
+### Added
+
+- When a background subagent goes off track or you have new requirements, the main agent can redirect it mid-run with `background_task` `steer`: it interrupts the subagent's current round and starts a fresh round carrying the original task, a progress summary from the interrupted round and the new instruction (finished work is not lost, and there is no need to stop and respawn).
+
 ## [0.40.6] - 2026-12-19
 
 ### Fixed

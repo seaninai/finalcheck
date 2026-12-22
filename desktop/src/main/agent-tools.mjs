@@ -2527,6 +2527,15 @@ ${expr.slice(0, 400)}`, ...approvalScope });
         return { id, status: info.status, secs: Math.round(info.ms / 1000), output: bgTasks.output(id, { tail: Number(a.tail_chars) || 8000 }), ...(info.result ? { report: info.result } : {}) };
       }
       if (action === 'stop') return { id, ...bgTasks.stop(id, { by: 'model' }) };
+      // 主 agent 给后台子代理改方向：直接中断当前这一轮，用新指示开一个新回合（和界面 Steer 按钮同一语义）。
+      // 已做的工作不丢：新回合的提示里带上原任务 + 上一轮中断前的进度摘要。
+      if (action === 'steer') {
+        const message = String(a.message ?? a.text ?? a.steer ?? '').trim();
+        if (!message) return { error: 'steer 需要 message：写清要子代理改做什么 / 补充什么' };
+        const r = bgTasks.steer(id, message);
+        if (!r.ok) return { id, error: r.error };
+        return { id, ok: true, steering: true, note: '已中断子代理当前这一轮，正在用这条新指示开新回合（原任务 + 上一轮进度摘要会带进新回合）。它跑完照常通知你。' };
+      }
       if (action === 'wait') {
         const ms = Math.max(1000, Math.min(600000, Number(a.timeout_ms) || 120000));
         const r = await bgTasks.wait(id, ms, ctx?.signal || signal || null);
