@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.41.1] - 2026-12-24
+
+### Fixed
+
+- Fixed the window turning completely black with no message after releasing a selection box quickly while commenting in the right rail: a render error used to unmount the whole interface and leave only the flat dark background. It now shows the error and a Reload button, and logs the stack plus renderer-process crashes so the root cause can be found next time.
+
 ## [0.41.0] - 2026-12-23
 
 ### Fixed

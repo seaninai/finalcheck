@@ -407,6 +407,19 @@ function createWindow() {
   if (trayReady()) attachHideOnClose(win);
   // 0.29.2：CU 模式激活期间渲染层重载后重注入停止横幅（唯一停止入口不能丢）
   win.webContents.on('did-finish-load', () => { if (cuModeOn) injectCuBanner(); });
+  // 0.41.1：渲染进程崩溃（整窗黑屏的另一种原因）也写日志，不再静默；崩溃后自动重载一次
+  // （一分钟内最多 3 次，防崩溃循环）。
+  let rendererReloads = [];
+  win.webContents.on('render-process-gone', (_e, details) => {
+    writeLog(`[renderer] 渲染进程异常退出：${details?.reason || 'unknown'} exitCode=${details?.exitCode ?? '?'}`);
+    if (details?.reason === 'clean-exit') return;
+    const now = Date.now();
+    rendererReloads = rendererReloads.filter((t) => now - t < 60000);
+    if (rendererReloads.length >= 3) { writeLog('[renderer] 一分钟内崩溃太多次，不再自动重载'); return; }
+    rendererReloads.push(now);
+    setTimeout(() => { try { if (win && !win.isDestroyed()) win.webContents.reload(); } catch { /* 已关 */ } }, 300);
+  });
+  win.webContents.on('unresponsive', () => writeLog('[renderer] 页面无响应'));
   if (process.env.FINALCHECK_WINDOW_BG === '1') {
     win.once('ready-to-show', () => { try { win?.showInactive(); } catch { /* 销毁竞态忽略 */ } });
   } else if (showWindow) win.show();
@@ -467,6 +480,12 @@ app.whenReady().then(async () => {
   mobileAccess.captureIpc(ipcMain);
   // 所有 IPC handler 统一错误边界：抛错 → { error, code: 'IPC_FAILED' }（不再把栈丢给用户）
   installSafeIpc(ipcMain, { log: writeLog });
+  // 0.41.1：渲染层异常 / 崩溃日志——黑屏时能直接从 main.log 看到堆栈与原因
+  ipcMain.handle('finalcheck:renderer-error', (_e, p = {}) => {
+    const line = `[renderer] ${String(p.message || '').slice(0, 3000)}\n${String(p.componentStack || '').slice(0, 3000)}`;
+    writeLog(line);
+    return { ok: true };
+  });
 
   // 项目文件夹：默认项目（D:\finalcheck 或 C:\Users\...\finalcheck），旧全局会话迁入；
   // 启动时恢复上次选中的项目

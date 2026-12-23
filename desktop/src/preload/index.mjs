@@ -151,6 +151,8 @@ contextBridge.exposeInMainWorld('finalcheck', {
   // AI 或用户打开网页时主进程推一次 → 右栏自动跳到浏览器 tab
   onBrowserRailOpen: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:browser-rail-open', h); return () => ipcRenderer.removeListener('finalcheck:browser-rail-open', h); },
   testProvider: (p) => ipcRenderer.invoke('finalcheck:test-provider', p),
+  // 0.41.1：渲染层异常上报（ErrorBoundary / 全局 error）→ 主进程 main.log
+  rendererError: (payload) => ipcRenderer.invoke('finalcheck:renderer-error', payload),
   // 0.32.5：自检模式标记（主进程在 FINALCHECK_UI_SELFCHECK=1 时注入 __FC_SELFCHECK__）。
   // 渲染层据此打开「右栏更新轨迹」这类零成本排障（生产环境恒关）。
   uiSelfcheck: () => { try { return String(process.env.FINALCHECK_UI_SELFCHECK || '') === '1'; } catch { return false; } },

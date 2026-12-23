@@ -272,4 +272,8 @@ export const EN_APP = {
   '继续执行下一步…': 'Continuing with the next step…',
   '本轮仍缺少后续执行结果，任务尚未完成。': 'The current turn ended without the remaining execution results. The task is still incomplete.',
   '此操作在继续前已经成功执行，已跳过重复调用。请核对现状或执行下一步。': 'This operation succeeded before the continuation, so the duplicate was skipped. Check the current state or proceed to the next step.',
+  // 0.41.1 渲染层错误兜底（黑屏时不再空白）
+  '界面出错了': 'Something broke in the interface',
+  '重新加载界面': 'Reload the interface',
+  '出错信息已写入日志，重新加载后可以继续使用。': 'The error was written to the log; reload to continue.',
 };
