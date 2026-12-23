@@ -175,6 +175,8 @@ import { getGpuInfo, gpuLine } from '../gpu-info.mjs';
 import { t } from '../../renderer/i18n/core.mjs';
 
 // 附件里的图片 → OpenAI 多模态 content parts（本机网关已验证支持 image_url data:）
+// 不设张数 / 单张大小上限：我们是客户端，用户可能接任意网关，能收多少张由网关自己决定
+// （网关嫌大时会自己报 413 之类的错，回答里原样显示）；只跳过读不出来的文件。
 async function attachImagesToLastUser(messages, imageMime) {
   const idx = [...messages].map((m, i) => (m?.role === 'user' ? i : -1)).filter((i) => i >= 0).pop();
   if (idx == null || idx < 0) return messages;
@@ -185,10 +187,9 @@ async function attachImagesToLastUser(messages, imageMime) {
   const images = paths.filter((p) => imageMime[path.extname(p).toLowerCase()]);
   if (!images.length) return messages;
   const parts = [{ type: 'text', text: content }];
-  for (const p of images.slice(0, 4)) {
+  for (const p of images) {
     try {
       const buf = await readFile(p);
-      if (buf.length > 10 * 1024 * 1024) continue;
       const mime = imageMime[path.extname(p).toLowerCase()];
       parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${buf.toString('base64')}` } });
     } catch { /* 单张失败跳过 */ }
@@ -1287,7 +1288,7 @@ export function registerAgentIpc({
     // SSE 流式 / 两级压缩 / 默认 40 轮 / usage）；这里只做工具装配、transcript 落盘与按请求记账。
     // override：工作流面板里改过「子代理模型」时传入（baseUrl/apiKey/model），否则用会话模型
     // spawn（0.26 轻量子代理）：{ systemPrompt, toolNames, requireTools } 覆盖工作流子代理的默认提示词 / 工具集 / 取证要求
-    const callSubagent = async ({ id, name, role, prompt, kind, originalName = null, runId = null, signal: stepSignal = null, spawn = null, detached = false } = {}, override = null) => {
+    const callSubagent = async ({ id, name, role, prompt, kind, originalName = null, runId = null, signal: stepSignal = null, spawn = null, detached = false, mayContinue = false } = {}, override = null) => {
       const P = override?.baseUrl ? override : { baseUrl: prov.baseUrl, apiKey: prov.apiKey, model, providerId: prov.id };
       let transcript = [];
       let salvage = null; // subagent-salvage 的确定性拼接函数（catch 分支兜底用）
@@ -1326,7 +1327,6 @@ export function registerAgentIpc({
         try {
           if (!sessionId || !transcript.length) return;
           const bag = state.workflowTranscripts.get(sessionId) || {};
-          const prev = bag[id];
           bag[id] = {
             stepId: id,
             name: name || id,
@@ -1337,7 +1337,9 @@ export function registerAgentIpc({
             truncated,
             warnings,
             messages: snapshotMessages(),
-            done: done || !!prev?.done
+            // 0.40.8：不再让 done 粘住上一轮（以前 `done || prev.done` 一旦为 true 就不再回落）：
+            // 后台子代理被 steer 重开后，新一轮还在跑时面板会误以为已完成而停止轮询。
+            done: !!done
           };
           state.workflowTranscripts.set(sessionId, bag);
           persistTranscript(!!done);
@@ -1454,7 +1456,9 @@ export function registerAgentIpc({
           } : null,
           onTranscript: (msgs, meta = {}) => {
             transcript = msgs;
-            saveTranscript(!!meta.done);
+            // mayContinue = 这一轮之后还可能被 steer 重开（后台子代理）：不把 done 写成 true，
+            // 否则面板会以为已经结束、停止轮询（新一轮在跑却显示「已完成」）。
+            saveTranscript(!!meta.done && !mayContinue);
           },
           // 按请求记账：子代理每完成一次模型请求就追加一条（不再等主回合结束用 usageTotal 补一条，
           // 否则长工作流跑 30 分钟账本一动不动；也不会计重复）。provider/model 取该次请求的实际值。
@@ -1531,7 +1535,7 @@ export function registerAgentIpc({
           if (sessionId && transcript.length) {
             const bag = state.workflowTranscripts.get(sessionId) || {};
             const prev = bag[id] || {};
-            bag[id] = { ...prev, stepId: id, name: name || id, role: role || '', startedAt: stepStartedAt, ms: Date.now() - stepStartedAt, toolCount, truncated, warnings, messages: snapshotMessages(), done: true };
+            bag[id] = { ...prev, stepId: id, name: name || id, role: role || '', startedAt: stepStartedAt, ms: Date.now() - stepStartedAt, toolCount, truncated, warnings, messages: snapshotMessages(), done: !mayContinue };
             state.workflowTranscripts.set(sessionId, bag);
           }
         } catch { /* 上下文记录失败不影响执行 */ }
@@ -1570,6 +1574,20 @@ export function registerAgentIpc({
       let agentIdOut = '';
       let resolveStarted = null;
       const started = new Promise((resolve) => { resolveStarted = resolve; });
+      // 0.40.8：worktree 只建一次，steer 重开的每一轮共用同一个 worktree / 分支；
+      // 只在最后一轮结束时才 finishAgentWorktree。
+      // （以前每轮各建一个新 worktree：第一轮被 steer 时已提交/清理，新回合看不到上一轮未提交的改动。）
+      let sharedWt;
+      if (isolation === 'worktree' && turnProjectPath) {
+        const { createAgentWorktree } = await import(engineUrl('desktop/src/main/worktree.mjs'));
+        sharedWt = await createAgentWorktree({ projectPath: turnProjectPath, id: `${Date.now().toString(36)}-${spawnSeq + 1}` });
+      }
+      if (sharedWt && sharedWt.ok === false) {
+        try { resolveStarted?.(); } catch { /* 忽略 */ }
+        bgTasks.finish(reg.id, { status: 'failed', error: String(sharedWt.error) });
+        await started;
+        return { description, type, error: sharedWt.error };
+      }
       const runRound = async (roundPrompt) => {
         ac = new AbortController();
         let roundOut = null;
@@ -1577,6 +1595,11 @@ export function registerAgentIpc({
           roundOut = await runSpawn({ description, prompt: roundPrompt, type, isolation, browserIsolation }, { ...ctx, signal: ac.signal }, {
             detached: true,
             idOverride: agentIdOut || null,
+            // 这一轮之后可能被 steer 重开：先不把 transcript 写成 done；
+            // 跨轮共用同一个 worktree，这里也不做 worktree 收尾。
+            mayContinue: true,
+            wt: sharedWt,
+            finalizeWorktree: false,
             onStart: (agentId) => {
               if (!agentIdOut) agentIdOut = agentId;
               bgTasks.patch(reg.id, { agentId });
@@ -1615,7 +1638,24 @@ export function registerAgentIpc({
           lastError = String(e?.message || e);
         }
         try { resolveStarted?.(); } catch { /* 忽略 */ }
-        const wtLine = lastOut?.worktree?.summary ? `\n\n${lastOut.worktree.summary}` : '';
+        // 最后一轮了：worktree 在这里统一收尾（有改动 → 提交到分支；无改动 → 清理）
+        let wtLine = '';
+        if (sharedWt && sharedWt.ok) {
+          try {
+            const { finishAgentWorktree, worktreeSummary } = await import(engineUrl('desktop/src/main/worktree.mjs'));
+            const fin = await finishAgentWorktree(sharedWt, { message: `fc-agent: ${description}` });
+            wtLine = `\n\n${worktreeSummary(fin)}`;
+          } catch (e) {
+            wtLine = `\n\nworktree 收尾失败：${String(e?.message || e)}`;
+          }
+        }
+        // transcript 现在真的结束了：补上 done（面板轮询才会停）。
+        try {
+          const bag = state.workflowTranscripts.get(sessionId) || {};
+          if (agentIdOut && bag[agentIdOut]) {
+            state.workflowTranscripts.set(sessionId, { ...bag, [agentIdOut]: { ...bag[agentIdOut], done: true } });
+          }
+        } catch { /* 标记 done 失败不影响任务收尾 */ }
         bgTasks.finish(reg.id, {
           status: stopped ? 'stopped' : lastError ? 'failed' : 'done',
           result: `${String(lastOut?.report || '')}${wtLine}`,
@@ -1633,7 +1673,7 @@ export function registerAgentIpc({
         note: `子代理已在后台运行（任务 ${reg.id}）。不要等它、不要轮询：它做完系统会自动把报告送给你。现在继续你手头的事；没有别的要做就直接结束本轮，简短告诉用户后台在跑什么（用户可以接着和你聊别的）。`
       };
     };
-    const runSpawn = async ({ description, prompt, type, isolation = null, browserIsolation = 'shared' }, ctx = {}, { detached = false, onStart = null, idOverride = null } = {}) => {
+    const runSpawn = async ({ description, prompt, type, isolation = null, browserIsolation = 'shared' }, ctx = {}, { detached = false, onStart = null, idOverride = null, mayContinue = false, wt: wtIn = undefined, finalizeWorktree = true } = {}) => {
       spawnSeq++;
       const id = idOverride || spawnAgentStepId(ctx.callId, spawnSeq); // 界面按同一规则推出 id，点「打开子代理过程」直接对上
       const t0 = Date.now();
@@ -1641,8 +1681,12 @@ export function registerAgentIpc({
       // 后台子代理在回合结束后才收尾：那时回合事件流已经关了，不再往里推事件
       const turnAlive = () => !detached || state.activeChats.get(sessionId) === chatAbort;
       // 0.33.1 worktree 隔离：先建好 worktree，失败就直接告诉模型（不悄悄退回主工作区去改）
+      // 0.40.8：调用方可以传入已建好的 wt（后台子代理跨 steer 轮次共用同一个 worktree，不重建）。
       let wt = null;
-      if (isolation === 'worktree') {
+      if (wtIn !== undefined) {
+        wt = wtIn;
+        if (wt && wt.ok === false) return { agentId: id, description, type, error: wt.error };
+      } else if (isolation === 'worktree') {
         const { createAgentWorktree } = await import(engineUrl('desktop/src/main/worktree.mjs'));
         wt = await createAgentWorktree({ projectPath: turnProjectPath, id: `${Date.now().toString(36)}-${spawnSeq}` });
         if (!wt.ok) return { agentId: id, description, type, error: wt.error };
@@ -1659,6 +1703,7 @@ export function registerAgentIpc({
         runId: `spawn-${chatAbort.snapshot.runId}`,
         signal: ctx.signal || null,
         detached,
+        mayContinue,
         spawn: {
           systemPrompt: spawnSystemPrompt(type) + wtNote,
           toolNames: type === 'general' ? null : type === 'browser' ? SPAWN_BROWSER_TOOLS : SPAWN_READONLY_TOOLS,
@@ -1671,7 +1716,7 @@ export function registerAgentIpc({
         try { (await loadDesktopTools())?.browserUse?.releaseAgent?.(sessionId, id); } catch { /* 纯 Node */ }
       }
       let worktree = null;
-      if (wt) {
+      if (wt && finalizeWorktree) {
         try {
           const { finishAgentWorktree, worktreeSummary } = await import(engineUrl('desktop/src/main/worktree.mjs'));
           const fin = await finishAgentWorktree(wt, { message: `fc-agent: ${description}` });

@@ -35,6 +35,12 @@ import { toToolResult as toMcpToolResult } from './mcp-client.mjs';
 import { evaluateRules as evaluatePermissionRules } from './permission-rules.mjs';
 import { globFiles, listDir } from './fs-find.mjs';
 import { webFetch, webSearch } from './web-tools.mjs';
+// 越界「问用户」/ 会话级授权的纯逻辑（0.40.x 从本文件搬出，导出名不变；单例 Map 只在新模块里那一份）
+import { isEscalatable, POLICY_SESSION_GRANTS, policyGrantKey, commandProgramKey, policyAskQuestion, POLICY_ASK_OPTIONS } from './agent-tool-policy.mjs';
+export { ESCALATABLE_RULES, isEscalatable, policyGrantKey, commandProgramKey, resetPolicyGrants, policyAskQuestion } from './agent-tool-policy.mjs';
+// run_command 的纯输出辅助（0.40.x 从本文件搬出，导出名不变）
+import { backgroundNote, idleNote, RUNNING_PING_START_MS, RUNNING_PING_EVERY_MS, planRunningPings, COMMAND_STDOUT_CAP, COMMAND_STDERR_CAP, appendKeepEnds, markOmitted } from './agent-tool-output.mjs';
+export { RUN_COMMAND_BACKGROUND_HINT, RUNNING_PING_START_MS, RUNNING_PING_EVERY_MS, planRunningPings, COMMAND_STDOUT_CAP, COMMAND_STDERR_CAP, appendKeepEnds, markOmitted } from './agent-tool-output.mjs';
 
 /** 提问卡里给用户看的主机名（非法 URL 就退回截断原文，绝不把整条 URL 塞进问题里） */
 function safeHost(url) {
@@ -59,91 +65,7 @@ function policyDenyResult(check) {
   };
 }
 
-// ---- 0.33.9 越界改成「问用户」而不是直接拒绝 ----
-// 用户：「不要直接拒绝 llm，比如他要读你的私钥，这个时候应该经过用户同意就行；我想让他直接部署到服务器，这也限制就会很麻烦」。
-// 能问的：敏感路径（私钥、.ssh、凭据）、项目外路径、删除/改名项目外或敏感文件。
-// 不能问、照旧拒绝的：只读模式、路径无效、文件名非法、灾难命令黑名单（格式化磁盘 / 关机 / 改防火墙这类）。
-// 没有提问通道（子代理、工作流 gate）时照旧拒绝，但告诉模型要回到主对话请用户同意。
-export const ESCALATABLE_RULES = new Set(['sensitive', 'outside', 'sensitive-path', 'path-outside', 'destructive-outside', 'destructive-sensitive']);
-export function isEscalatable(check) {
-  return !!check && check.ok === false && ESCALATABLE_RULES.has(check.matchedRule);
-}
-// 「这个会话都允许」的记忆：createAgentTools 每回合重建，所以放在模块级，按会话分
-const POLICY_SESSION_GRANTS = new Map(); // sessionId -> Set<key>
-/**
- * 会话级授权的记账键。
- *
- * 0.34.0 修两个真缺陷（都有实测复现）：
- *  ① **读权限会顺带放开写**：旧实现把 rule 归成 sensitive / destructive / outside 三类，
- *     整个 `sensitive` 桶共用一个键 → 「允许读这把私钥」之后 `write_file` 覆盖它
- *     **不再问、直接写进去**（实测：文件被改成模型内容）。
- *     现在按动作分成 read / write / exec 三个互不相通的桶。
- *  ② **命令类授权按整条命令原文记账**：部署时十条 ssh/scp 写法各异，等于每条都要问一次。
- *     现在命令类只按「程序名 + 命中的那个路径」记账。
- *
- * 0.34.1 修第三个真缺陷（用户截图实证）：
- *  ③ **按完整文件路径记账 → 同目录兄弟文件各问一遍**。
- *     用户点了 12 次「这个会话都允许」之后，AI 读同一目录下的 validate.mjs / draft.mjs / review.mjs
- *     还是弹三张卡（截图里那三条 Your input is needed）。这属于「完全不痛不痒的」询问，纯噪音。
- *     现在：对**项目外**（outside / path-outside）按**目录**记账，授权一个目录就覆盖它下面所有文件；
- *     敏感路径仍按具体文件记账（私钥目录里允许一把不该顺带放开另一把）。
- *
- * 键的形态：`<kind>|<mode>|<路径或目录>`，命令类再加程序名：`<kind>|exec|<程序名>|<路径>`。
- * 路径统一小写、反斜杠归一成正斜杠（Windows 大小写不敏感）。
- */
-export function policyGrantKey(rule, target, { mode = null, program = '', root = '' } = {}) {
-  const ruleText = String(rule || '');
-  const kind = /sensitive/.test(ruleText) ? 'sensitive' : /destructive/.test(ruleText) ? 'destructive' : 'outside';
-  const act = mode || (/destructive/.test(ruleText) ? 'write' : 'read');
-  const prog = String(program || '').replace(/\\/g, '/').toLowerCase();
-  const norm = String(target || '').replace(/\\/g, '/').toLowerCase();
-
-  // 项目外（且非命令类、非删除）：**退到目标所在的父目录**记账。
-  // 为什么不是"项目根下的第一层"：项目外文件根本不在项目根之下，那个判断永远不成立
-  // （第一版就是这么写的，测试立刻抓到：同目录兄弟文件仍然各问一遍）。
-  // 改成"父目录"后：D:/other/lib/validate.mjs 与 .../draft.mjs 共用一个键 D:/other/lib。
-  // 敏感路径不退 —— 那是凭据，逐把钥匙授权才安全。
-  // 删除类（destructive）不退 —— 删整个目录比读整个目录危险得多，必须逐个确认。
-  if (kind === 'outside' && !prog) {
-    const i = norm.lastIndexOf('/');
-    const dir = i > 0 ? norm.slice(0, i) : norm;
-    return `${kind}|${act}|${dir}`;
-  }
-  void root;
-  return prog ? `${kind}|${act}|${prog}|${norm}` : `${kind}|${act}|${norm}`;
-}
-/**
- * 命令类授权用的「程序名」：命令段里的第一个词（去掉引号、转成小写、剥掉 .exe）。
- * 复合命令（`a && b`）取第一段的程序名——语义上「我允许你用 ssh 拿这把 key」就够了，
- * 具体对哪台机器做什么由用户自己在对话里把关。
- *
- * 0.34.0：ssh 家族归成一个桶。部署一次要交替用 ssh / scp / rsync / sftp，
- * 逐个程序记账等于每次部署都多问三遍——而用户的授权意图本来就是「这个会话可以用这把钥匙连服务器」。
- */
-const REMOTE_PROGRAMS = new Set(['ssh', 'scp', 'sftp', 'rsync', 'ssh-add', 'ssh-keygen', 'ssh-copy-id', 'plink', 'pscp']);
-export function commandProgramKey(command) {
-  const first = String(command || '').split(/&&|\|\||[;|&\n]/)[0].trim();
-  const quoted = /^"([^"]+)"/.exec(first) || /^'([^']+)'/.exec(first);
-  const head = quoted ? quoted[1] : (first.split(/\s+/)[0] || '');
-  const prog = head.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
-  return REMOTE_PROGRAMS.has(prog) ? 'remote-shell' : prog;
-}
-export function resetPolicyGrants(sessionId = null) {
-  if (sessionId == null) POLICY_SESSION_GRANTS.clear(); else POLICY_SESSION_GRANTS.delete(String(sessionId));
-}
-/** 给用户看的问题：说清楚 AI 要碰什么、为什么危险，让用户能判断 */
-export function policyAskQuestion({ rule, target, reason, tool, command = '' }) {
-  const what = command ? `运行命令：\n${String(command).slice(0, 400)}` : `${tool === 'read_file' || tool === 'list_dir' || tool === 'grep_code' || tool === 'glob_files' ? '读取' : '写入'}：${String(target || '').slice(0, 200)}`;
-  const why = /sensitive/.test(rule)
-    ? '这是敏感文件（私钥 / 凭据 / 登录信息之类）。只在你清楚 AI 要拿它做什么时才允许，比如用你的密钥部署到你自己的服务器。'
-    : /destructive/.test(rule)
-      ? '这会删除或改名项目外面的文件，删了可能找不回来。'
-      : '这在当前项目外面。';
-  // 原拦截理由里的「禁止访问」在问卡里自相矛盾，只留命中的规则名
-  const hit = String(reason || '').replace(/禁止访问|已拒绝/g, '').trim().slice(0, 200);
-  return `AI 想${what}\n\n${why}${hit ? `\n（触发规则：${hit}）` : ''}`;
-}
-const POLICY_ASK_OPTIONS = [{ label: '允许这一次' }, { label: '这个会话都允许' }, { label: '不允许' }];
+// 越界「问用户」与会话级授权的记账逻辑已搬到 ./agent-tool-policy.mjs（纯搬迁，导出名不变）
 
 // ---- run_command 可中断执行：signal 触发 → Windows 杀整棵进程树并立即 resolve cancelled ----
 // 与 shell.mjs 的护栏保持一致（灾难命令 / 超时 clamp / 输出截断 / System32 PATH），
@@ -289,21 +211,6 @@ export function tailLogFile(file, onChunk, { intervalMs = 1000, maxChunk = 256 *
   return { stop, readNow };
 }
 
-export const RUN_COMMAND_BACKGROUND_HINT = '启动常驻服务请直接用 background:true，不要在命令里用 Start-Process / start /b 然后等它返回。';
-
-function idleLabel(ms) {
-  if (ms < 1000) return `${ms} 毫秒`;
-  const sec = ms / 1000;
-  return `${Number.isInteger(sec) ? sec : sec.toFixed(1)} 秒`;
-}
-
-function backgroundNote(pid) {
-  return `已在后台启动（PID=${pid}）。不会等待输出；需要停止时用 taskkill /PID ${pid} /T /F。${RUN_COMMAND_BACKGROUND_HINT}`;
-}
-
-function idleNote(pid, idleMs) {
-  return `命令仍在运行，但已 ${idleLabel(idleMs)}无输出，已转入后台（PID=${pid}）。进程没有被终止；需要停止时用 taskkill /PID ${pid} /T /F。${RUN_COMMAND_BACKGROUND_HINT}`;
-}
 
 function terminateTree(proc) {
   if (!proc) return;
@@ -315,43 +222,6 @@ function terminateTree(proc) {
     }
   } catch { /* 已退出 */ }
   try { proc.unref?.(); } catch { /* 忽略 */ }
-}
-
-// 长命令可见性（F7）：不设默认硬超时（用户明确要求），但「还在跑」必须看得见。
-// idle_ms:0 = 关掉空闲转后台兜底 → 命令可能长时间无输出；从 60s 起每 30s 推一条活动提示，
-// 只带「仍在运行 Ns」，不带任何输出内容（不把大对象塞进 IPC）。
-export const RUNNING_PING_START_MS = 60000;
-export const RUNNING_PING_EVERY_MS = 30000;
-
-/** 第 n 次活动提示应该在什么时刻（相对命令开始，毫秒）；不在提示点上时返回下一个提示点 */
-export function planRunningPings(elapsedMs, startMs = RUNNING_PING_START_MS, everyMs = RUNNING_PING_EVERY_MS) {
-  const el = Math.max(0, Number(elapsedMs) || 0);
-  const start = Math.max(0, Number(startMs) || 0);
-  const every = Math.max(1, Number(everyMs) || 1);
-  if (el < start) return { due: null, nextAt: start };
-  const due = start + Math.floor((el - start) / every) * every;
-  return { due, nextAt: due + every };
-}
-
-// 命令输出的收集上限：超过就保留头尾、省略中间（报错/测试汇总往往在末尾，不能只留开头）。
-// 给模型时由 agent-service 统一处理：≤2 万字符原样给；更长的全文落盘、上下文里放头 + 尾 + 落盘路径。
-// 0.26 以前这里是 slice(0, 8000)：只留前 8000 字符、末尾整段丢掉、也不提示被截（模拟客户端工具层测试抓到的）。
-export const COMMAND_STDOUT_CAP = 400000;
-export const COMMAND_STDERR_CAP = 100000;
-
-/** 头尾保留的增量拼接：返回新串与累计省略字符数 */
-export function appendKeepEnds(cur, chunk, cap, dropped = 0) {
-  const next = cur + chunk;
-  if (next.length <= cap) return { text: next, dropped };
-  const half = Math.floor(cap / 2);
-  return { text: next.slice(0, half) + next.slice(next.length - (cap - half)), dropped: dropped + (next.length - cap) };
-}
-
-/** 有省略时在头尾交界处标注省略了多少 */
-export function markOmitted(text, dropped, cap) {
-  if (!dropped) return text;
-  const half = Math.floor(cap / 2);
-  return text.slice(0, half) + `\n…[输出过长，中间省略 ${dropped} 字符]…\n` + text.slice(half);
 }
 
 export function runCommandWithSignal(command, {

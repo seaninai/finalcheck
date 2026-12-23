@@ -193,6 +193,24 @@ export function ensureBrowserRailTab(rail, payload = {}) {
   return { ...cur, tabs: cur.tabs.map((t) => (t.key === existing.key ? { ...t, payload: merged } : t)) };
 }
 
+/**
+ * 0.39.0 P0（真机）：AI 报「浏览器打开了」，用户屏幕上却压根没有右栏。
+ *
+ * 根因不在「tab 没加进去」，而在**右栏折叠着**：折叠态是 38px 窄条
+ * （localStorage fc.railCollapsed='1'，重启保持），ensureBrowserRailTab 把浏览器 tab
+ * 加进了 rail，却没有任何地方把 railCollapsed 置回 false —— 用户看到的还是一根窄条，
+ * 于是「提醒了也不一定弄好」。App 里 artifact-present 那条通道一直有
+ * setRailCollapsed(false)，两条浏览器 rail-open 通道都没有。
+ *
+ * 「开网页时右栏该怎么变」写成纯函数，两条通道共用：
+ *   · rail：走 ensureBrowserRailTab 的语义（已有浏览器 tab 就不抢用户正在看的产物/图片）
+ *   · expand：右栏折叠着就必须展开（调用方 setRailCollapsed(false)）
+ * @returns {{rail: object, expand: boolean}}
+ */
+export function browserRailOpen(rail, { collapsed = false, payload = {} } = {}) {
+  return { rail: ensureBrowserRailTab(rail, payload), expand: collapsed === true };
+}
+
 /** 右栏是否该显示（有 tab 就显示，全关就收起）。 */
 export function shouldShowRail(rail) {
   return Boolean(rail && Array.isArray(rail.tabs) && rail.tabs.length > 0);

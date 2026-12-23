@@ -4,6 +4,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { refitComposerValue, refitComposerWidth } from '../lib/composer-size.mjs';
 import { effectiveVision } from '../../main/model-config.mjs';
+import { pickActiveProvider, providerMenuList } from '../lib/provider-menu.mjs';
 import { api } from '../lib/ui.jsx';
 import { t, getLanguage } from '../i18n/core.mjs';
 import {
@@ -86,15 +87,33 @@ export default function Composer({
 }) {
   // ---- 输入框下方的模型 / 思考强度 / 技能菜单（按当前会话的配置显示） ----
   const allProviders = cfg?.providers || [];
-  const providers = allProviders.filter((p) => p.enabled !== false);
-  const activeProv = allProviders.find((p) => p.id === sessCfg.providerId) || providers[0] || null;
+  // 供应商列表要「全展示出供应商」（用户 0.41）：列表=全部，含 enabled===false 的停用项
+  // （停用项在列表里弱化显示并标「已停用」，点它照样能查看模型）。
+  // 生效供应商的挑法抽到 lib/provider-menu.mjs（纯函数可单测）：会话指定 → 第一家启用的 → null。
+  const providers = allProviders;
+  const activeProv = pickActiveProvider(allProviders, sessCfg.providerId);
   const activeModelIds = modelIdsOf(activeProv);
   const activeModel = (sessCfg.model && activeModelIds.includes(sessCfg.model)) ? sessCfg.model : (activeModelIds[0] || '');
-  const activeModelEntries = modelEntriesOf(activeProv);
   const effort = sessCfg.effort || cfg?.thinkingEffort || 'max';
   const effortIndex = Math.max(0, EFFORTS.findIndex((x) => x.v === effort));
   const sliderPos = effortPos ?? effortIndex;
   const effortLabel = EFFORTS[Math.round(sliderPos)]?.label || 'Max';
+  // 0.41：模型面板里「正在查看的供应商」。鼠标移到供应商头就弹出供应商列表；
+  // 点某个供应商只是把面板切到它的模型列表（查看该供应商的模型），不再直接采用它的第一个模型。
+  const [viewProvId, setViewProvId] = useState(null);
+  const viewProv = providers.find((p) => p.id === viewProvId) || activeProv;
+  const viewModelEntries = modelEntriesOf(viewProv);
+  // 供应商列表条目（全部列，含停用；disabled / isEmpty / isActive / isViewed 标记由 lib 算）。
+  const providerMenuEntries = providerMenuList(allProviders, { activeId: activeProv?.id ?? null, viewedId: viewProv?.id ?? null });
+  const viewModel = (viewProv && activeProv && viewProv.id === activeProv.id && activeModelIds.includes(activeModel)) ? activeModel : null;
+  const providerCloseTimer = useRef(0);
+  const openProviderMenu = () => { clearTimeout(providerCloseTimer.current); setProviderMenu(true); };
+  const scheduleProviderClose = () => {
+    clearTimeout(providerCloseTimer.current);
+    providerCloseTimer.current = setTimeout(() => setProviderMenu(false), 180);
+  };
+  useEffect(() => () => clearTimeout(providerCloseTimer.current), []);
+  useEffect(() => { if (menu !== 'model') setViewProvId(null); }, [menu]);
   // 语言每次渲染都现读（Composer 随 App 重渲染）；不做模块级缓存，切换语言后菜单立即跟着变
   const lang = getLanguage();
   const slashMatch = input.match(/(^|\s)\/([a-z0-9-]*)$/i);
@@ -190,9 +209,10 @@ export default function Composer({
     const label = model
       ? modelDisplayLabel(providerId ? `${providerId}/${model}` : model, allProviders)
       : t('未配置模型');
+    // kind='model-switch'：发消息重建消息列表时也保留这条提示（一直停留）
     onNotice(busy
       ? t('已切换：后续步骤与下一条消息使用 {model}；本条正在输出的内容不中断', { model: label })
-      : t('已切换：后续消息与步骤使用 {model}', { model: label }));
+      : t('已切换：后续消息与步骤使用 {model}', { model: label }), 'model-switch');
   };
   const persistSessionCfg = async (patch, { close = true, notify = true } = {}) => {
     const next = { ...sessCfg, ...patch };
@@ -207,16 +227,12 @@ export default function Composer({
   };
   const chooseModel = (providerId, model) => persistSessionCfg({ providerId, model });
   const chooseEffort = (thinkingEffort, opts) => persistSessionCfg({ effort: thinkingEffort }, { ...(opts || {}), notify: false });
-  const pickProvider = (p) => {
-    setProviderMenu(false);
-    persistSessionCfg({ providerId: p.id, model: modelIdsOf(p)[0] || '' });
-  };
 
   // ---- 附件：粘贴截图 / 拖拽文件 / 加号选择 ----
+  // 0.41：不设单文件大小上限（用户：客户端接任意 API，收不收由网关定）；保存失败会原样报错。
   const addFiles = async (files) => {
     if (!y?.saveAttachment) return;
     for (const f of Array.from(files || [])) {
-      if (f.size > 20 * 1024 * 1024) continue;
       try {
         const dataBase64 = await readBase64(f);
         const saved = await y.saveAttachment({ name: f.name || 'pasted.png', dataBase64 });
@@ -575,24 +591,24 @@ export default function Composer({
                 </button>
                 {menu === 'model' && (
                   <div className="glass-pop absolute bottom-full mb-2 right-0 w-[300px] rounded-2xl z-50 pop-in">
-                    {/* 供应商头：点一下切到供应商列表 */}
-                    <button onClick={() => setProviderMenu(!providerMenu)}
+                    {/* 供应商头：鼠标移上来就弹供应商列表（点一下也能开/关）；点供应商只是切到它的模型列表 */}
+                    <button onMouseEnter={openProviderMenu} onMouseLeave={scheduleProviderClose} onFocus={openProviderMenu} onClick={() => setProviderMenu(!providerMenu)}
                       className="w-full flex items-center gap-2 px-3 py-2.5 hover:bg-lift/5 transition-colors text-left">
                       <span className="w-5 h-5 rounded-md bg-gold/15 border border-gold/40 flex items-center justify-center text-[11px] text-goldSoft">⌬</span>
-                      <span className="text-[13px] text-ink/90 truncate">{activeProv?.name || t('未配置供应商')}</span>
+                      <span className="text-[13px] text-ink/90 truncate">{viewProv?.name || t('未配置供应商')}</span>
                       <span className="text-[9px] px-1 py-0.5 rounded border border-edge text-mute/55">API</span>
                       <svg className="ml-auto shrink-0 text-mute/50" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 18l6-6-6-6" /></svg>
                     </button>
 
                     <div className="px-3 pt-2 pb-1 text-[10px] text-mute/50">Models</div>
                     <div className="max-h-56 overflow-y-auto px-1.5 pb-1">
-                      {activeModelEntries.map((m) => (
-                        <button key={m.id} onClick={() => chooseModel(activeProv.id, m.id)}
-                          className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-mono transition-colors ${m.id === activeModel ? 'bg-lift/[0.06] text-ink' : 'text-ink/75 hover:bg-lift/5'}`}>
+                      {viewModelEntries.map((m) => (
+                        <button key={m.id} onClick={() => chooseModel(viewProv.id, m.id)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-mono transition-colors ${m.id === viewModel ? 'bg-lift/[0.06] text-ink' : 'text-ink/75 hover:bg-lift/5'}`}>
                           <span className="truncate">{m.id}</span>
-                          {effectiveVision(m, activeProv) ? <span className="text-[9px] px-1.5 py-0.5 rounded-full border border-edge text-mute/60 font-sans shrink-0">Vision</span> : null}
+                          {effectiveVision(m, viewProv) ? <span className="text-[9px] px-1.5 py-0.5 rounded-full border border-edge text-mute/60 font-sans shrink-0">Vision</span> : null}
                           {/* 当前项只打一个勾（2026-11-20 用户要求：不要额外一行 Current，重复信息占位） */}
-                          {m.id === activeModel
+                          {m.id === viewModel
                             ? <span className="ml-auto shrink-0 flex items-center gap-1.5">
                               <span className="text-[10px] font-sans text-goldSoft">{effortLabel}</span>
                               <span className="text-jade">✓</span>
@@ -600,7 +616,7 @@ export default function Composer({
                             : null}
                         </button>
                       ))}
-                      {activeModelEntries.length === 0 && (
+                      {viewModelEntries.length === 0 && (
                         <div className="px-2.5 py-3 text-[11px] text-mute">
                           {t('该供应商还没有模型')}
                           <button onClick={() => { setMenu(null); onGoSettings(); }} className="ml-2 text-goldSoft hover:underline underline-offset-2">{t('去添加')}</button>
@@ -627,16 +643,18 @@ export default function Composer({
 
                     {/* 供应商列表：浮在面板左侧，切换不用跳去模型设置 */}
                     {providerMenu && (
-                      <div className="glass-pop absolute right-full top-0 mr-2 w-56 rounded-2xl p-1.5 z-[60] pop-in">
-                        <div className="px-2.5 py-1.5 text-[10px] text-mute/50">{t('供应商（{n}）', { n: providers.length })}</div>
-                        {providers.length === 0 && <div className="px-2.5 py-3 text-[11px] text-mute">{t('还没有供应商，请到「模型设置」添加')}</div>}
-                        {providers.map((p) => (
-                          <button key={p.id} onClick={() => pickProvider(p)}
-                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs transition-colors ${p.id === activeProv?.id ? 'bg-lift/[0.06] text-ink' : 'text-ink/75 hover:bg-lift/5'}`}>
+                      <div onMouseEnter={openProviderMenu} onMouseLeave={scheduleProviderClose}
+                        className="glass-pop absolute right-full top-0 mr-2 w-56 rounded-2xl p-1.5 z-[60] pop-in">
+                        <div className="px-2.5 py-1.5 text-[10px] text-mute/50">{t('供应商（{n}）', { n: providerMenuEntries.length })}</div>
+                        {providerMenuEntries.length === 0 && <div className="px-2.5 py-3 text-[11px] text-mute">{t('还没有供应商，请到「模型设置」添加')}</div>}
+                        {providerMenuEntries.map((p) => (
+                          <button key={p.id} onClick={() => { setViewProvId(p.id); setProviderMenu(false); }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs transition-colors ${p.isViewed ? 'bg-lift/[0.06] text-ink' : (p.disabled ? 'text-mute/45 hover:bg-lift/5' : 'text-ink/75 hover:bg-lift/5')}`}>
                             <span className="truncate">{p.name}</span>
                             <span className="text-[9px] px-1 py-0.5 rounded border border-edge text-mute/50">API</span>
-                            {(p.models || []).length === 0 ? <span className="text-[9px] text-amber-400/80">{t('无模型')}</span> : null}
-                            {p.id === activeProv?.id ? <span className="ml-auto text-jade">✓</span> : null}
+                            {p.disabled ? <span className="text-[9px] px-1 py-0.5 rounded border border-edge/70 text-mute/45">{t('已停用')}</span> : null}
+                            {p.isEmpty ? <span className="text-[9px] text-amber-400/80">{t('无模型')}</span> : null}
+                            {p.isActive ? <span className="ml-auto text-jade">✓</span> : null}
                           </button>
                         ))}
                         <button onClick={() => { setMenu(null); onGoSettings(); }}

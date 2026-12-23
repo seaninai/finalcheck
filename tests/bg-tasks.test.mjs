@@ -3,6 +3,7 @@
 //           但如果这个脚本几秒钟跑完了，那就没必要停」「派出一个子 agent，主 agent 自己干自己的活」。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -294,6 +295,143 @@ test('全链路：主 agent 中途给后台子代理改方向（background_task 
     }
     const after = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent');
     assert.equal(after?.status, 'done');
+  } finally {
+    firstReady.release();
+    await sim.backend()?.shutdown?.();
+    await sim.close();
+    await gw.close?.();
+  }
+});
+
+test('全链路：被 steer 的后台子代理，新一轮还在跑时 transcript 的 done 必须是 false（面板不提前停轮询）', async () => {
+  const subBodies = [];
+  const firstReady = { release: null };
+  const firstHold = new Promise((r) => { firstReady.release = r; });
+  const secondReady = { release: null };
+  const secondHold = new Promise((r) => { secondReady.release = r; });
+  const gw = await startGateway({
+    mode: 'script',
+    respond: async (body, { kind }) => {
+      const msgs = body.messages;
+      const last = msgs[msgs.length - 1];
+      if (kind === 'subagent') {
+        subBodies.push(msgs);
+        if (subBodies.length === 1) { await firstHold; return { hang: true }; }
+        if (subBodies.length === 2) { await secondHold; return { toolCalls: [{ name: 'list_dir', args: {} }] }; }
+        return { content: '按新指示改成查 B 了' };
+      }
+      if (kind !== 'main') return null;
+      const users = msgs.filter((m) => m.role === 'user').map((m) => String(m.content));
+      const q = users.filter((u) => !u.startsWith('【')).at(-1) || '';
+      if (q.includes('后台调研')) {
+        if (last.role === 'tool') return { content: '已派后台子代理。' };
+        return { toolCalls: [{ name: 'spawn_agent', args: { description: '查调用', prompt: '找出所有调用 foo 的地方', background: true } }] };
+      }
+      if (q.includes('改查 B')) {
+        if (last.role === 'tool') return { content: '已让它改方向。' };
+        return { toolCalls: [{ name: 'background_task', args: { action: 'steer', id: 'bg-1', message: '别查 A 了，改查 B' } }] };
+      }
+      return { content: '收到。' };
+    }
+  });
+  const sim = await createSimClient({ label: 'bg-steer-done', gateway: gw, config: { permissionMode: 'full' } });
+  try {
+    const s = await sim.newSession();
+    await sim.send(s, '后台调研一下 foo');
+    const sub = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent');
+    assert.ok(sub?.agentId, '后台子代理已登记，带 agentId');
+    await sim.send(s, '让那个子代理改查 B');
+    firstReady.release();
+    const d1 = Date.now() + 10000;
+    while (subBodies.length < 2 && Date.now() < d1) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(subBodies.length >= 2, '第一轮被中断后开了新回合');
+    // 新回合卡在模型请求里（还在跑）：这时 transcript 不能是 done
+    const mid = await sim.invoke('finalcheck:workflow-step', s, sub.agentId);
+    assert.ok(mid, 'workflow-step 能读到子代理的 transcript');
+    assert.equal(mid.done, false, '新回合仍在跑时 done 必须为 false（否则面板停止轮询、显示已完成）');
+    secondReady.release();
+    let status = '';
+    const d2 = Date.now() + 10000;
+    while (Date.now() < d2) {
+      status = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent')?.status || '';
+      if (status === 'done') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(status, 'done');
+    const end = await sim.invoke('finalcheck:workflow-step', s, sub.agentId);
+    assert.equal(end?.done, true, '子代理真的结束后 done 才变 true');
+  } finally {
+    firstReady.release();
+    secondReady.release();
+    await sim.backend()?.shutdown?.();
+    await sim.close();
+    await gw.close?.();
+  }
+});
+
+test('全链路：worktree 隔离的后台子代理被 steer 后，新回合同一个 worktree（分支与路径不变）', async () => {
+  const firstReady = { release: null };
+  const firstHold = new Promise((r) => { firstReady.release = r; });
+  let round1Sys = '';
+  let round2Sys = '';
+  const gw = await startGateway({
+    mode: 'script',
+    respond: async (body, { kind }) => {
+      const msgs = body.messages;
+      const last = msgs[msgs.length - 1];
+      if (kind === 'subagent') {
+        const sys = String(msgs.find((m) => m.role === 'system')?.content || '');
+        const isRound2 = msgs.some((m) => m.role === 'user' && String(m.content || '').includes('中途改方向'));
+        if (!isRound2) {
+          round1Sys = sys;
+          await firstHold;
+          return { hang: true };
+        }
+        round2Sys = sys;
+        if (last.role === 'tool') return { content: '改好了' };
+        return { toolCalls: [{ name: 'list_dir', args: {} }] };
+      }
+      if (kind !== 'main') return null;
+      const users = msgs.filter((m) => m.role === 'user').map((m) => String(m.content));
+      const q = users.filter((u) => !u.startsWith('【')).at(-1) || '';
+      if (q.includes('后台改文件')) {
+        if (last.role === 'tool') return { content: '已派后台子代理。' };
+        return { toolCalls: [{ name: 'spawn_agent', args: { description: '改文件', prompt: '写点东西', type: 'general', isolation: 'worktree', background: true } }] };
+      }
+      if (q.includes('换个方向')) {
+        if (last.role === 'tool') return { content: '已让它改方向。' };
+        return { toolCalls: [{ name: 'background_task', args: { action: 'steer', id: 'bg-1', message: '换个方向' } }] };
+      }
+      return { content: '收到。' };
+    }
+  });
+  const sim = await createSimClient({ label: 'bg-steer-wt', gateway: gw, config: { permissionMode: 'full' }, project: { name: 'wtproj', files: { 'a.txt': 'main' } } });
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
+  try {
+    g(sim.projectDir, 'init', '-q');
+    g(sim.projectDir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A');
+    g(sim.projectDir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+    const s = await sim.newSession();
+    await sim.send(s, '后台改文件');
+    const sub = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent');
+    assert.ok(sub?.agentId, '后台子代理已登记');
+    await sim.send(s, '让它换个方向');
+    firstReady.release();
+    let status = '';
+    const d2 = Date.now() + 10000;
+    while (Date.now() < d2) {
+      status = (await sim.invoke('finalcheck:bg-tasks-list', s)).tasks.find((x) => x.kind === 'agent')?.status || '';
+      if (status === 'done') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(status, 'done');
+    assert.match(round1Sys, /隔离工作区/, '第一轮应该在隔离 worktree 里跑');
+    const m1 = round1Sys.match(/git worktree 里工作：(.+?)（分支 (.+?)）/);
+    assert.ok(m1, '第一轮提示词带 worktree 路径与分支：' + round1Sys.slice(0, 200));
+    const m2 = round2Sys.match(/git worktree 里工作：(.+?)（分支 (.+?)）/);
+    assert.ok(m2, '新回合也要在隔离工作区里（不能退回主工作区）：' + round2Sys.slice(0, 200));
+    assert.equal(m2[1], m1[1], 'steer 重开的新回合必须复用同一个 worktree 路径');
+    assert.equal(m2[2], m1[2], '分支也不能变（不能换一个新 worktree）');
   } finally {
     firstReady.release();
     await sim.backend()?.shutdown?.();

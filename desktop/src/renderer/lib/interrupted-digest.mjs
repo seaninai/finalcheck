@@ -58,13 +58,20 @@ ${line}` : line;
  * display：本地渲染用（出错回合保留）；wire：发给主进程的 role/content（出错回合换成进展摘要，没进展的丢掉）。
  */
 export function buildSendHistory(baseMessages) {
+  // 0.41：模型切换提示（kind === 'model-switch'）保留在界面历史（display）里，绝不发给模型（wire）。
+  // 用户反馈「切换模型提示显示一次，发消息就消失了」：发送时用 display 重建整条消息列表，
+  // 以前所有 notice 都被过滤掉，切换提示在发出瞬间就没了。普通 notice 照旧不进历史。
   const kept = (Array.isArray(baseMessages) ? baseMessages : [])
-    .filter((m) => !m.local && !m.steer && (m.role === 'user' || m.role === 'assistant'))
+    .filter((m) => m && !m.steer && (
+      (!m.local && (m.role === 'user' || m.role === 'assistant'))
+      || (m.role === 'notice' && m.kind === 'model-switch')
+    ))
     // 只剥流式瞬态字段；已完成消息的 events（含每轮思考）必须保留——以前一起剥掉，
     // 发下一条消息后上一轮的模型输出从界面消失，只剩工具（用户实测）
     .map((m) => { const { streaming, startedAt, ...rest } = m; if (streaming) delete rest.events; return rest; });
   const wire = [];
   for (const m of kept) {
+    if (m.role === 'notice') continue; // 界面提示不进发给模型的历史
     // 出错中断 / 手动停止且已经干了活的回合：都换成进展摘要（停止的回合以前只带已流出的半句正文，AI 不知道做过什么）
     const stoppedWithWork = m.role === 'assistant' && m.interrupted && Array.isArray(m.trace) && m.trace.length > 0;
     if (m.error || stoppedWithWork) {

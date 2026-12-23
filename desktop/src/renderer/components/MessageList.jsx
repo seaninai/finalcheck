@@ -271,7 +271,8 @@ function MessageList({
             const mk = JSON.stringify([activeId ?? null, m.mid || m.id || `local-${m.role}-${m.startedAt || ''}-${String(m.content || '').slice(0, 24)}-${i}`]);
             return (
           m.role === 'notice' ? (
-            <div key={mk} className="flex items-center gap-3 py-1 text-[11px] text-mute/60">
+            <div key={mk} data-testid={m.kind === 'model-switch' ? 'model-switch-notice' : undefined}
+              className={`flex items-center gap-3 py-1 text-[11px] ${m.kind === 'model-switch' ? 'text-goldSoft/70' : 'text-mute/60'}`}>
               <span className="h-px flex-1 bg-edge" />
               <span className="max-w-[80%] text-center whitespace-pre-wrap">{m.content}</span>
               <span className="h-px flex-1 bg-edge" />

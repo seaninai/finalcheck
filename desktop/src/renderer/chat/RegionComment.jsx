@@ -120,16 +120,28 @@ export function RegionComment({ targetRef, active, resetKey = '', hint, onSend, 
 
   return (
     <div data-testid="region-comment"
-      className="absolute inset-0 z-30 cursor-crosshair select-none"
+      className="absolute inset-0 z-30 cursor-crosshair select-none overflow-hidden"
       onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}>
       {!box ? (
         <div className="pointer-events-none absolute left-1/2 top-2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-[11px] text-[#fff] shadow">
           {hint || t('拖一个框，选中要改的地方（Esc 退出）')}
         </div>
       ) : (
-        <div data-testid="region-comment-box"
-          className="absolute border-2 border-gold bg-gold/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.18)]"
-          style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />
+        <>
+          {/* 框外压暗：用四块半透明遮罩围出「洞」，不用 box-shadow 的 9999px 巨幅扩散——
+              那种阴影会要求 GPU 光栅化上万像素的图层（大窗口/大框时整窗黑屏，用户实测）。 */}
+          <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.18]"
+            style={{ left: 0, top: 0, right: 0, height: Math.max(0, box.y) }} />
+          <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.18]"
+            style={{ left: 0, top: box.y + box.h, right: 0, bottom: 0 }} />
+          <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.18]"
+            style={{ left: 0, top: box.y, width: Math.max(0, box.x), height: box.h }} />
+          <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.18]"
+            style={{ left: box.x + box.w, top: box.y, right: 0, height: box.h }} />
+          <div data-testid="region-comment-box"
+            className="pointer-events-none absolute border-2 border-gold bg-gold/15"
+            style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />
+        </>
       )}
       {box && !box.dragging ? createPortal(
         <div data-testid="region-comment-popover"

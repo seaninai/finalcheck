@@ -1067,6 +1067,15 @@ async function ensureEmbeddedContents(state) {
   finally { if (state.opening === opening) state.opening = null; }
 }
 
+/**
+ * 0.39.0：宿主此刻是不是真的把画面摆到用户眼前（真值，不是「理论上应该」）。
+ * browser-view-host 的 hostInfo().visible = 面板想显示 && 没被全屏遮罩盖住；
+ * 没有 rect / 右栏折叠着 / 全屏遮罩期间都是 false。
+ */
+function railShowing(state) {
+  try { return Boolean(state?.host?.hostInfo?.()?.visible); } catch { return false; }
+}
+
 export async function navigate(url, { show = false, width = 1280, height = 900, waitMs = 0, observe = false, policy = null } = {}) {
   const target = assertNavigableUrl(url);
   const state = ensureWindow({ width, height }, policy);
@@ -1116,7 +1125,10 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
     if (state.host) {
       result.embedded = true;
       result.tabId = state.tabId || null;
-      result.shownInRail = true; // 右栏已把画面摆出来了（用户能看见）
+      // 0.39.0 P0（真机）：这里以前写死 true——「AI 报打开了、用户屏幕上没有右栏」就是这么来的。
+      // 只报宿主自己记的真值（hostInfo().visible）：折叠着的右栏 / 还没上报 rect /
+      // 全屏遮罩期间都是 false，结模型一个可信的观察（不然它会对用户“已经打开了”）。
+      result.shownInRail = Boolean(railShowing(state));
     }
     if (observe) result.snapshot = await readSnapshot(state);
     if (state !== currentScope().active || state.request !== request || state.generation !== generation) {

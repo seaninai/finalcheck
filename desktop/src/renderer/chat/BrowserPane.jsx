@@ -355,8 +355,25 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
         {pick ? (
           <div className="absolute inset-0 z-20 overflow-hidden" data-testid="browser-pick-frozen">
             <img src={pick.image} alt="" draggable={false} className="absolute inset-0 h-full w-full select-none" />
+            {/* 选区外压暗：四块遮罩围出洞（不用 box-shadow 9999px 巨幅扩散——会让 GPU 光栅化上万像素图层、大窗口下整窗黑屏） */}
+            {(() => {
+              const vw = Math.max(1, pick.viewport.width);
+              const vh = Math.max(1, pick.viewport.height);
+              const L = `${Math.max(0, Math.min(100, (pick.rect.x / vw) * 100))}%`;
+              const T = `${Math.max(0, Math.min(100, (pick.rect.y / vh) * 100))}%`;
+              const W = `${Math.max(0, Math.min(100, (pick.rect.width / vw) * 100))}%`;
+              const H = `${Math.max(0, Math.min(100, (pick.rect.height / vh) * 100))}%`;
+              return (
+                <>
+                  <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.22]" style={{ left: 0, top: 0, right: 0, height: T }} />
+                  <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.22]" style={{ left: 0, top: `calc(${T} + ${H})`, right: 0, bottom: 0 }} />
+                  <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.22]" style={{ left: 0, top: T, width: L, height: H }} />
+                  <div aria-hidden="true" className="pointer-events-none absolute bg-black/[0.22]" style={{ left: `calc(${L} + ${W})`, top: T, right: 0, height: H }} />
+                </>
+              );
+            })()}
             <div data-testid="browser-pick-box"
-              className="pointer-events-none absolute border-2 border-gold bg-gold/15 shadow-[0_0_0_9999px_rgba(0,0,0,0.22)]"
+              className="pointer-events-none absolute border-2 border-gold bg-gold/15"
               style={{
                 left: `${(pick.rect.x / Math.max(1, pick.viewport.width)) * 100}%`,
                 top: `${(pick.rect.y / Math.max(1, pick.viewport.height)) * 100}%`,

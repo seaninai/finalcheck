@@ -24,7 +24,7 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     const b64 = String(payload.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
     const buf = Buffer.from(b64, 'base64');
     if (!buf.length) throw new Error(t('附件为空'));
-    if (buf.length > 20 * 1024 * 1024) throw new Error(t('附件过大（上限 20MB）'));
+    // 0.41：不再限制单个附件大小（用户：客户端接任意 API，收不收由网关定）
     await mkdir(attachDir(), { recursive: true });
     const file = path.join(attachDir(), `${Date.now()}-${randomUUID().slice(0, 6)}-${name}`);
     await writeFile(file, buf);

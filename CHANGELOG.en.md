@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.41.0] - 2026-12-23
+
+### Fixed
+
+- Fixed the whole window turning black when you drag a selection box while commenting on a PDF or image in the right rail: the shadow used to dim the area outside the selection expanded into a huge layer tens of thousands of pixels wide, which crushed the GPU on large windows and blanked the window. The selection is now highlighted with four translucent masks (the same change applies to commenting on web page elements).
+- Fixed the right rail not showing up at all when the AI opens a page in the built-in browser: the “page opened” notification used to add a tab to the rail without expanding it when it was collapsed, and the “shown in rail” result was hard-coded, so the AI thought the page was visible. The rail now expands automatically and the result reports whether the page was actually shown.
+- Fixed only the first 4 attached images being sent to the AI, and images over 10 MB being skipped (attachments over 20 MB could not be saved either). There is no per-message image or size limit now — whatever your gateway accepts is sent.
+- Fixed the subagent panel going stale after a background subagent was redirected mid-run: the subagent used to mark its progress as finished when the first round ended, so the panel stopped updating even though the redirected round was still running and it looked frozen. Progress now keeps refreshing during the new round and is only marked done when the work really finishes.
+- Fixed losing the previous round's changes when a background subagent running in an isolated workspace (git worktree) was redirected mid-run: every new round used to start from a fresh workspace, so edits and commits from the earlier round vanished. All rounds of the same task now share one workspace, so changes accumulate.
+
+### Improved
+
+- The model-switch notice now stays in the conversation: it used to disappear as soon as you sent the next message. It remains until the model changes again and no longer duplicates the divider line of the next round.
+- The provider picker in the model panel opens on hover and lists all providers (including disabled ones). Clicking a provider now just shows its model list instead of switching to it immediately.
+- The delete button for a provider in Model settings is now a visible red button on every row instead of only appearing on hover, and the delete confirmation uses the app's own dialog instead of a Windows system prompt.
+- Split pure stateless logic out of four files that were over 1,000 lines long into small standalone modules (workflow budget/deadlines, workflow script constants and parsing, tool-argument JSON repair, tool authorization and output helpers, model form helpers for settings), keeping public interfaces and existing behavior unchanged.
+
 ## [0.40.7] - 2026-12-22
 
 ### Added

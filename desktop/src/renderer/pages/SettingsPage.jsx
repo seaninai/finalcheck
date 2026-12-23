@@ -2,7 +2,6 @@
 // 配置 schema v2：{ providers: [{ id, name, baseUrl, apiFormat, apiKey, models, enabled }], activeProviderId }
 // models 兼容 string[] 与混合对象数组：{ id, contextWindow?, maxOutputTokens?, vision? }
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { effectiveVision } from '../../main/model-config.mjs';
 import { api, Card, ErrorNote } from '../lib/ui.jsx';
 import McpSettings from '../components/McpSettings.jsx';
 import PermissionRules from '../components/PermissionRules.jsx';
@@ -10,6 +9,7 @@ import WebSearchSettings from '../components/WebSearchSettings.jsx';
 import HooksSettings from '../components/HooksSettings.jsx';
 import MobileAccessSettings from '../components/MobileAccessSettings.jsx';
 import ZoomSettings from '../components/ZoomSettings.jsx';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import { initialUpdateState, reduceUpdateEvent, describeUpdate } from '../lib/updater-state.mjs';
 import { changelogView, pickChangelogEntries } from '../lib/changelog.mjs';
 import UsagePage from './UsagePage.jsx';
@@ -18,6 +18,18 @@ import { t, setLanguage as applyLanguage, resolveLanguage } from '../i18n/core.m
 import { useLanguage } from '../i18n/index.jsx';
 // 主题：外观节的两个选项（dark 墨黑鎏金 / light 宣纸暖白）
 import { THEMES, normalizeTheme, readCachedTheme, writeCachedTheme, applyThemeToDocument } from '../lib/theme.mjs';
+// 每模型上下文窗口 / 表单校验：纯函数已搬到 lib/settings-model-form.mjs（具名导出见下方 re-export）
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  asPositiveInt,
+  modelEntryView,
+  formatWindowBadge,
+  detectSmartWindow,
+  validateModelForm,
+  buildModelObject,
+  toModelObjects
+} from '../lib/settings-model-form.mjs';
 
 const API_FORMATS = [
   { value: 'chat-completions', label: 'chat-completions（OpenAI 兼容）' },
@@ -57,138 +69,20 @@ const CHANGELOG_SECTIONS = [['added', '新增'], ['fixed', '修复'], ['improved
 const newId = () => `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/* ---- 每模型上下文窗口：解析 / 徽标 / 智能识别 / 表单校验（纯函数，供页面与自测复用） ---- */
-export const DEFAULT_CONTEXT_WINDOW = 1000000;
-export const DEFAULT_MAX_OUTPUT_TOKENS = 32000;
-
-const asPositiveInt = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
-};
-
-// 单条模型（字符串或对象）→ 显示视图：窗口/输出/vision 按 model > provider > 默认 解析
-export function modelEntryView(entry, provider) {
-  const p = provider && typeof provider === 'object' ? provider : {};
-  const providerWindow = asPositiveInt(p.contextWindow);
-  const providerMaxOut = asPositiveInt(p.maxOutputTokens);
-  const vision = effectiveVision(entry, p);
-  const providerVisionSource = typeof p.vision === 'boolean' ? 'provider' : 'default';
-  if (typeof entry === 'string') {
-    return {
-      id: entry.trim(),
-      window: providerWindow ?? null,
-      windowSource: providerWindow != null ? 'provider' : 'default',
-      maxOutputTokens: providerMaxOut ?? null,
-      maxOutputTokensSource: providerMaxOut != null ? 'provider' : 'default',
-      vision,
-      visionSource: providerVisionSource,
-      ownContextWindow: null,
-      ownMaxOutputTokens: null,
-      ownVision: null,
-      legacy: true
-    };
-  }
-  const o = entry && typeof entry === 'object' ? entry : {};
-  const ownWindow = asPositiveInt(o.contextWindow);
-  const ownMaxOut = asPositiveInt(o.maxOutputTokens);
-  const ownVision = typeof o.vision === 'boolean' ? o.vision : null;
-  return {
-    id: typeof o.id === 'string' ? o.id.trim() : '',
-    window: ownWindow ?? providerWindow ?? null,
-    windowSource: ownWindow != null ? 'model' : (providerWindow != null ? 'provider' : 'default'),
-    maxOutputTokens: ownMaxOut ?? providerMaxOut ?? null,
-    maxOutputTokensSource: ownMaxOut != null ? 'model' : (providerMaxOut != null ? 'provider' : 'default'),
-    vision,
-    visionSource: ownVision != null ? 'model' : providerVisionSource,
-    ownContextWindow: ownWindow,
-    ownMaxOutputTokens: ownMaxOut,
-    ownVision,
-    legacy: false
-  };
-}
-
-// 徽标文案：1000000 → 1M，200000 → 200K，128000 → 128K，未配置 → 默认
-export function formatWindowBadge(n) {
-  const v = asPositiveInt(n);
-  if (v == null) return '默认';
-  if (v >= 1000000) {
-    const m = v / 1000000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, '')}M`;
-  }
-  if (v >= 1000) {
-    const k = Math.round(v / 1000);
-    return k >= 1000 ? '1M' : `${k}K`;
-  }
-  return String(v);
-}
-
-// Smart configuration：按模型名里的 128k / 200k / 1m 等推导窗口（前后须有分隔符，避免 gpt-4o 误判）
-export function detectSmartWindow(modelId) {
-  const s = String(modelId || '').trim();
-  const m = s.match(/(?:^|[^A-Za-z0-9])(\d+(?:\.\d+)?)\s*([kKmM])(?=$|[^A-Za-z0-9])/);
-  if (!m) return null;
-  const n = Math.round(Number(m[1]) * (m[2].toLowerCase() === 'm' ? 1000000 : 1000));
-  return n > 0 ? n : null;
-}
-
-// 表单数字：空 = 继承；只接受正整数（拒绝 NaN/负数/小数/科学计数法）
-export function parseTokenCountInput(raw) {
-  const s = String(raw == null ? '' : raw).trim();
-  if (!s) return { ok: true, value: null };
-  if (!/^\d+$/.test(s)) return { ok: false, value: null, error: '需为大于 0 的整数（token 数）' };
-  const n = Number(s);
-  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, value: null, error: '需为大于 0 的整数（token 数）' };
-  return { ok: true, value: n };
-}
-
-export function validateModelForm({ id, contextWindow, maxOutputTokens, otherIds = [] }) {
-  const errors = {};
-  const modelId = String(id == null ? '' : id).trim();
-  if (!modelId) errors.id = '请填写 Model ID';
-  else if ((otherIds || []).some((x) => String(x || '').trim() === modelId)) errors.id = '该模型 ID 已存在';
-  const ctx = parseTokenCountInput(contextWindow);
-  if (!ctx.ok) errors.contextWindow = t('上下文窗口：{msg}', { msg: t(ctx.error) });
-  const out = parseTokenCountInput(maxOutputTokens);
-  if (!out.ok) errors.maxOutputTokens = t('最大输出 tokens：{msg}', { msg: t(out.error) });
-  return {
-    ok: Object.keys(errors).length === 0,
-    errors,
-    id: modelId,
-    contextWindow: ctx.value,
-    maxOutputTokens: out.value
-  };
-}
-
-// 保存形状：{ id, contextWindow?, maxOutputTokens?, vision? }；空/非法字段不写，保持继承供应商
-export function buildModelObject({ id, contextWindow, maxOutputTokens, vision }) {
-  const out = { id: String(id || '').trim() };
-  const cw = asPositiveInt(contextWindow);
-  if (cw != null) out.contextWindow = cw;
-  const mo = asPositiveInt(maxOutputTokens);
-  if (mo != null) out.maxOutputTokens = mo;
-  if (typeof vision === 'boolean') out.vision = vision;
-  return out;
-}
-
-// 整份 models 写回对象形状；非法/空条目丢弃，未知字段不保留
-export function toModelObjects(models) {
-  return (Array.isArray(models) ? models : []).flatMap((entry) => {
-    if (typeof entry === 'string') {
-      const id = entry.trim();
-      return id ? [{ id }] : [];
-    }
-    if (!entry || typeof entry !== 'object') return [];
-    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
-    if (!id) return [];
-    const out = { id };
-    const cw = asPositiveInt(entry.contextWindow);
-    if (cw != null) out.contextWindow = cw;
-    const mo = asPositiveInt(entry.maxOutputTokens);
-    if (mo != null) out.maxOutputTokens = mo;
-    if (typeof entry.vision === 'boolean') out.vision = entry.vision;
-    return [out];
-  });
-}
+/* ---- 每模型上下文窗口：解析 / 徽标 / 智能识别 / 表单校验（纯函数，已搬到 ../lib/settings-model-form.mjs） ---- */
+// 具名导出保持向后兼容（页面内部用的是文件顶部的 import）
+export {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  asPositiveInt,
+  modelEntryView,
+  formatWindowBadge,
+  detectSmartWindow,
+  parseTokenCountInput,
+  validateModelForm,
+  buildModelObject,
+  toModelObjects
+} from '../lib/settings-model-form.mjs';
 
 export default function SettingsPage({ onBack, initialSection = 'models', running = false, theme: controlledTheme, onThemeChange }) {
   const y = api();
@@ -226,6 +120,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
   const [changelogLoading, setChangelogLoading] = useState(false);
   const [diagExporting, setDiagExporting] = useState(false);
   const [diagMsg, setDiagMsg] = useState(null);
+  const [pendingDelete, setPendingDelete] = useState(null); // { id, name }：等用户确认的供应商删除（黑金弹窗，不用原生 confirm）
   const modelTriggerRef = useRef(null); // 打开模型弹窗的按钮，关闭弹窗后焦点回到这里
 
   // App 通过 initialSection 指定落点（如 page='usage'）；同一组件内切换分节不卸载草稿
@@ -386,9 +281,17 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
     touch();
   };
 
+  // 点删除只登记待删项，弹软件自带的黑金确认框（系统原生确认弹窗是 OS 皮肤，风格不搭）
   const removeProvider = (id) => {
     const p = providers.find((x) => x.id === id);
-    if (!window.confirm(t('删除供应商「{name}」？', { name: p?.name || id }))) return;
+    setPendingDelete({ id, name: p?.name || id });
+  };
+
+  // 确认框里点了「删除」才真的删；取消/ Esc / 点遮罩都走这里，什么都不做
+  const confirmRemoveProvider = () => {
+    const id = pendingDelete?.id;
+    setPendingDelete(null);
+    if (id == null) return;
     const rest = providers.filter((x) => x.id !== id);
     setProviders(rest);
     if (activeId === id) setActiveId(rest.find((x) => x.enabled)?.id ?? rest[0]?.id ?? null);
@@ -953,22 +856,24 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                     const sel = p.id === selectedId;
                     return (
                       <div key={p.id} onClick={() => { setSelectedId(p.id); setTestRes(null); }}
-                        className={`group relative cursor-pointer rounded-lg pl-3 pr-7 py-2 border transition-all duration-200 ${
+                        className={`flex items-center gap-1.5 cursor-pointer rounded-lg pl-3 pr-2 py-1.5 border transition-all duration-200 ${
                           sel ? 'border-lift/[0.10] bg-lift/[0.07]' : 'border-transparent hover:bg-lift/[0.04]'}`}>
-                        <div className="flex items-center gap-2 min-w-0">
-                          {/* 绿点 = 已启用（与 ZCode 一致） */}
-                          <span title={p.enabled !== false ? t('已启用') : t('已停用')}
-                            className={`w-2 h-2 rounded-full shrink-0 ${p.enabled !== false ? 'bg-jade' : 'bg-mute/30'}`} />
-                          <span className={`text-sm truncate ${sel ? 'text-ink font-medium' : 'text-ink/80'}`}>{p.name || t('未命名供应商')}</span>
-                        </div>
+                        {/* 绿点 = 已启用（与 ZCode 一致） */}
+                        <span title={p.enabled !== false ? t('已启用') : t('已停用')}
+                          className={`w-2 h-2 rounded-full shrink-0 ${p.enabled !== false ? 'bg-jade' : 'bg-mute/30'}`} />
+                        <span className={`min-w-0 flex-1 truncate text-sm ${sel ? 'text-ink font-medium' : 'text-ink/80'}`}>{p.name || t('未命名供应商')}</span>
                         {p.id === activeId && (
-                          <span className="badge bg-gold/15 text-goldSoft border border-gold/30 !px-1.5 !text-[10px] absolute right-1.5 top-1.5">{t('当前')}</span>
+                          <span className="badge bg-gold/15 text-goldSoft border border-gold/30 !px-1.5 !text-[10px] shrink-0">{t('当前')}</span>
                         )}
-                        <button title={t('删除供应商')} onClick={(e) => { e.stopPropagation(); removeProvider(p.id); }}
-                          className="absolute right-1.5 bottom-1 p-1 rounded-md text-mute/50 opacity-0 group-hover:opacity-100 hover:text-red-400 hover:bg-red-500/10 transition-all duration-200">
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        {/* 删除：固定在行内右侧、始终可见的红色小按钮（以前是 hover 才出现的小图标，用户找不到） */}
+                        <button type="button" title={t('删除供应商')} aria-label={t('删除供应商')}
+                          data-testid="provider-delete"
+                          onClick={(e) => { e.stopPropagation(); removeProvider(p.id); }}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/[0.08] px-1.5 py-1 text-[10px] leading-none text-red-300/90 hover:text-red-200 hover:bg-red-500/20 hover:border-red-500/55 transition-colors duration-150">
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                           </svg>
+                          {t('删除')}
                         </button>
                       </div>
                     );
@@ -1218,6 +1123,20 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
           returnFocusRef={modelTriggerRef}
         />
       )}
+
+      {/* 删除供应商确认：软件自带的黑金弹窗（不用系统原生确认对话框） */}
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={t('删除供应商')}
+        message={pendingDelete ? t('删除供应商「{name}」？', { name: pendingDelete.name }) : ''}
+        hint={t('确认删除后，点「保存」才会写入配置。')}
+        confirmLabel={t('确定删除')}
+        cancelLabel={t('取消')}
+        danger
+        onConfirm={confirmRemoveProvider}
+        onCancel={() => setPendingDelete(null)}
+        testId="confirm-dialog"
+      />
     </div>
   );
 }

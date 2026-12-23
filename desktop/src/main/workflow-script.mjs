@@ -25,59 +25,75 @@ import { ADVERSARIAL_VERIFY_ID, ADVERSARIAL_VERIFY_NAME, ADVERSARIAL_VERIFY_PROM
 import { REPORT_ADVERSARIAL_RULE, applyVerdicts, buildSwarmPrompt, claimsToJsonl, collectClaims, deriveNodeErrorCode, errorCodeLabel, lintClaims, lintReport, parseAgentJson } from './swarm.mjs';
 import { DELIVERY_DISCIPLINE } from './swarm.mjs';
 import { buildHolesPromptSection, collectHoles, isSalvageText, salvageSubagentContent } from './subagent-salvage.mjs';
-import { appendVerifyConclusions, buildUpstreamOnlyVerifyPrompt, clipStoredContent, existingNodeOutputPath, withFullOutputHint, writeNodeOutput } from './workflow-outputs.mjs';
+import { appendVerifyConclusions, buildUpstreamOnlyVerifyPrompt, clipStoredContent, existingNodeOutputPath, writeNodeOutput } from './workflow-outputs.mjs';
 import { audit } from '../../../src/audit.mjs';
 import { checkQuality } from '../../../src/checks/quality.mjs';
 import { reviewDiff } from '../../../src/review-diff.mjs';
 import { t } from '../renderer/i18n/core.mjs';
 import { agentTitleFor, agentTitleForFanout, isRoleLikeName } from './agent-titles.mjs';
+// 叶子模块（无环）：常量/正则/基础助手、纯插值/条件判定、over 列表解析与聚合。
+// 本文件对其中原本导出的名字保持同名 re-export（见下方 export { ... } from）。
+import {
+  AGGREGATE_KEYS,
+  EMPTY_STATE,
+  GATE_TOOL_NAMES,
+  ID_RE,
+  MAX_PROMPT_CHARS,
+  OP_KINDS,
+  SCRIPT_AGGREGATE_BY,
+  SCRIPT_AGGREGATE_TOP_DEFAULT,
+  SCRIPT_AGGREGATE_TOP_MAX,
+  SCRIPT_AUTO_REPORT_ID,
+  SCRIPT_DEFAULT_CONCURRENCY,
+  SCRIPT_DEFAULT_FANOUT_LIMIT,
+  SCRIPT_FANOUT_PROMPT_PREVIEW,
+  SCRIPT_FANOUT_SKIP_PREVIEW,
+  SCRIPT_GATE_TOOLS,
+  SCRIPT_LOOP_MAX_ROUNDS,
+  SCRIPT_MAX_CONCURRENCY,
+  SCRIPT_MAX_DEPTH,
+  SCRIPT_MAX_FANOUT,
+  SCRIPT_MAX_IF_FANOUT_DEPTH,
+  SCRIPT_MAX_NODES,
+  SCRIPT_OPS,
+  SCRIPT_RECURSE_MAX_DEPTH,
+  VAR_RE,
+  abortScript,
+  isObj,
+  text,
+} from './workflow-script-consts.mjs';
+import { interpolateScriptText, matchScriptCondition } from './workflow-script-interp.mjs';
+import {
+  aggregateGroups,
+  aggregateItemsOf,
+  extractOverItemsFromText,
+  isStrictOverArray,
+  parseOverJsonItems,
+  parseStringList,
+} from './workflow-script-over.mjs';
 
-export const SCRIPT_MAX_NODES = 200;
-// 硬上限：字面量 / 运行时解析出的扇出列表超过这个数直接报错（脚本写错了，不是规模问题）。
-export const SCRIPT_MAX_FANOUT = 50;
-// 默认软上限：没写 limit 时只跑前 20 项。实测事故里模型把侦察出的 32 个入口全量铺开，
-// 并发 4 跑了 25 分钟、一个字报告都没有；默认截断 + 显式 limit 让「扇出规模」变成
-// 可审查的脚本参数，而不是靠模型自觉。
-export const SCRIPT_DEFAULT_FANOUT_LIMIT = 20;
-// 截断文案里预览多少个未覆盖条目（总数始终写出来，避免文案被长列表撑爆）
-export const SCRIPT_FANOUT_SKIP_PREVIEW = 8;
-// 自动补的 report prompt 里最多列多少个未覆盖条目（超出写「等共 N 项」，报告仍可点名）
-export const SCRIPT_FANOUT_PROMPT_PREVIEW = 40;
-// 自动补的 report 节点 id（与 workflow.mjs 的 ADVERSARIAL_VERIFY_ID 同一命名约定）
-export const SCRIPT_AUTO_REPORT_ID = '__report__';
-// fanout 子节点之间的并发上限：一次 L3 验收会展开十几个独立审查，串行跑等于把每个
-// 子代理的 2-6 分钟直接相加（实测 20 个节点要一个多小时）。默认 10（2026-12 从 4 上调：
-// 本地实测 10 路 CPU/内存仍有余量，真正的瓶颈是网关限流）；运行中还能在卡片设置里 1..14 调整。
-export const SCRIPT_DEFAULT_CONCURRENCY = 10;
-export const SCRIPT_MAX_CONCURRENCY = 14;
-export const SCRIPT_MAX_DEPTH = 8;
-// if 分支里再套 fanout：最多 2 层 if（含最外层）
-export const SCRIPT_MAX_IF_FANOUT_DEPTH = 2;
-export const SCRIPT_LOOP_MAX_ROUNDS = 20;
-export const SCRIPT_RECURSE_MAX_DEPTH = 4;
-export const SCRIPT_AGGREGATE_TOP_MAX = 20;
-export const SCRIPT_AGGREGATE_TOP_DEFAULT = 10;
-
-export const SCRIPT_OPS = ['step', 'fanout', 'if', 'gate', 'verify', 'report', 'loop', 'recurse', 'aggregate'];
-export const SCRIPT_GATE_TOOLS = ['audit_project', 'quality_gate', 'review_diff'];
-export const SCRIPT_AGGREGATE_BY = ['severity', 'rule', 'file', 'status'];
-
-const OP_KINDS = new Set(SCRIPT_OPS);
-const GATE_TOOL_NAMES = new Set(SCRIPT_GATE_TOOLS);
-const AGGREGATE_KEYS = new Set(SCRIPT_AGGREGATE_BY);
-const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const NODE_ID_RE = /^[A-Za-z0-9_.#-]{1,96}$/;
-const VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
-const MAX_PROMPT_CHARS = 6000;
-const EMPTY_STATE = { status: 'pending', reused: false, startedAt: null, ms: null, error: null, tools: 0 };
-
-function isObj(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function text(value) {
-  return String(value ?? '').trim();
-}
+// 常量 / 正则 / 基础助手已搬到叶子模块（见文件顶部 import）：
+// - workflow-script-consts.mjs：SCRIPT_* 上限与默认值、OP_KINDS / ID_RE / VAR_RE / EMPTY_STATE 等
+//   + isObj / text / abortScript；下面这 17 个常量保持同名 re-export，对外导出名不变。
+export {
+  SCRIPT_MAX_NODES,
+  SCRIPT_MAX_FANOUT,
+  SCRIPT_DEFAULT_FANOUT_LIMIT,
+  SCRIPT_FANOUT_SKIP_PREVIEW,
+  SCRIPT_FANOUT_PROMPT_PREVIEW,
+  SCRIPT_AUTO_REPORT_ID,
+  SCRIPT_DEFAULT_CONCURRENCY,
+  SCRIPT_MAX_CONCURRENCY,
+  SCRIPT_MAX_DEPTH,
+  SCRIPT_MAX_IF_FANOUT_DEPTH,
+  SCRIPT_LOOP_MAX_ROUNDS,
+  SCRIPT_RECURSE_MAX_DEPTH,
+  SCRIPT_AGGREGATE_TOP_MAX,
+  SCRIPT_AGGREGATE_TOP_DEFAULT,
+  SCRIPT_OPS,
+  SCRIPT_GATE_TOOLS,
+  SCRIPT_AGGREGATE_BY,
+} from './workflow-script-consts.mjs';
 
 function refArray(value, field, opId) {
   if (typeof value === 'string' && value.trim()) return { refs: [value.trim()] };
@@ -1093,48 +1109,9 @@ function walkOps(ops, ctx, outItems, outNodes) {
   return null;
 }
 
-/**
- * 只做两种字符串插值：
- *  - ${name}：当前 fanout / loop / recurse 变量（vars[name]）
- *  - ${nodeId.content}：已执行节点的正文（失败节点给 [失败] 文本）
- * 其他语法原样保留；只替换一遍，替换出来的内容不会再次插值。
- */
-export function interpolateScriptText(template, vars = {}, results = new Map()) {
-  const input = String(template ?? '');
-  return input.replace(/\$\{([^{}]+)\}/g, (raw, expr) => {
-    const name = String(expr).trim();
-    if (VAR_RE.test(name) && Object.prototype.hasOwnProperty.call(vars, name)) {
-      return String(vars[name]);
-    }
-    const contentMatch = name.match(/^([A-Za-z0-9_.#-]{1,96})\.content$/);
-    if (contentMatch && NODE_ID_RE.test(contentMatch[1])) {
-      const found = results instanceof Map ? results.get(contentMatch[1]) : results?.[contentMatch[1]];
-      if (found) {
-        const body = found.ok ? String(found.content || '') : `[失败] ${found.error || '无结果'}`;
-        // 正文被截断时下沉「完整输出」路径，子代理可以用 read_file 读全文
-        return withFullOutputHint(body, found.fullOutputPath || null);
-      }
-    }
-    return raw;
-  });
-}
-
-/**
- * 条件判定：contains / equals / notEmpty 全部满足才算命中（AND）。
- * @returns {boolean}
- */
-export function matchScriptCondition(when, target) {
-  const content = String(target?.content ?? '');
-  const test = when && isObj(when.test) ? when.test : {};
-  let ok = true;
-  if (test.contains !== undefined) ok = ok && content.includes(String(test.contains));
-  if (test.equals !== undefined) ok = ok && content.trim() === String(test.equals).trim();
-  if (test.notEmpty !== undefined) {
-    const nonEmpty = content.trim().length > 0;
-    ok = ok && (test.notEmpty ? nonEmpty : !nonEmpty);
-  }
-  return ok;
-}
+// interpolateScriptText / matchScriptCondition 已搬到 workflow-script-interp.mjs（零状态纯函数），
+// 本文件从那里 import 使用，并保持同名 re-export 以便既有导入路径不变。
+export { interpolateScriptText, matchScriptCondition } from './workflow-script-interp.mjs';
 
 /**
  * 默认 gate 执行器：直接走现有引擎。
@@ -1173,193 +1150,14 @@ export async function runGateDefault(tool, args = {}, { projectPath = null } = {
   return { error: t('不支持的程序闸工具：{tool}', { tool }) };
 }
 
-function abortScript(message) {
-  const e = new Error(message);
-  e.scriptAbort = true;
-  return e;
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function parseStringList(content) {
-  const parsed = parseAgentJson(String(content || ''));
-  if (parsed?.error) return null;
-  if (!Array.isArray(parsed)) return null;
-  for (const item of parsed) {
-    if (typeof item !== 'string') return null;
-  }
-  return parsed;
-}
-
-/* ---------- over 引用：JSON 之外的「文本列表」兜底解析 ----------
-   子代理经常不按 JSON 输出：它写成「- 入口 /api/a.php」「1. 登录」「| 文件 | 说明 |」。
-   引擎以前只认 JSON 字符串数组，直接中止整条工作流；现在按以下顺序解析：
-   ① JSON（数组或 { items: [...] }）；② 代码块里的 JSON（parseAgentJson 已覆盖围栏）；
-   ③ 逐行文本提取（项目符号 / 编号 / 表格首列 / 独立成行的 URL·路径）；④ 仍为空才报错。
-   文本提取是启发式，必然有误提取风险：命中时带 overParsedFrom='text' 并写 warning。 */
-
-const OVER_TEXT_EXTS = 'jsx|tsx|mjs|cjs|php|js|ts|py|rb|go|java|cs|html|json|md|yml|yaml|toml|sql|sh|vue|svelte|astro|css|scss|txt|xml';
-const OVER_LEAD_TOKEN_RE = new RegExp(
-  `^(?:\`([^\`\\n]+)\`|((?:https?:\\/\\/|\\.{0,2}\\/)?[^\\s\`，。；、：:（）()]+?\\.(?:${OVER_TEXT_EXTS})(?::\\d+)?))(?=$|[\\s，。；、：:（）(),*_~—–\\-])`,
-  'i'
-);
-const OVER_TABLE_SEP_RE = /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/;
-
-/** 严格模式：只认 JSON 字符串数组（或 {items:[...]}）。用来决定「要不要为 fanout.over 纠正重试一次」。 */
-export function isStrictOverArray(content) {
-  const parsed = parseAgentJson(String(content || ''));
-  const arr = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : null);
-  if (!Array.isArray(arr) || !arr.length) return false;
-  return arr.every((x) => typeof x === 'string' && x.trim());
-}
-
-/** 清理单个文本条目：去 markdown 强调/反引号/复选框，行首是路径或行内代码时只取那个 token。 */
-function cleanOverTextItem(raw) {
-  let s = String(raw == null ? '' : raw).trim();
-  if (!s) return '';
-  s = s.replace(/^\[[ xX]\]\s+/, '');
-  s = s.replace(/^[*_~]+|[*_~]+$/g, '').trim();
-  const lead = s.match(OVER_LEAD_TOKEN_RE);
-  if (lead) s = String(lead[1] || lead[2] || '').trim();
-  s = s.replace(/^[`"'“”‘’]+|[`"'“”‘’]+$/g, '').trim();
-  s = s.replace(/[：:]+$/, '').trim();
-  return s;
-}
-
-/** 文本里「明说的数量」（共 8 个 / 8 项 / total: 8）——用于判断提取数是否偏离意图。 */
-function declaredOverCount(source) {
-  const src = String(source || '');
-  const patterns = [
-    /(?:共|总计|合计|一共|共计|总共)\s*[:：]?\s*(\d{1,4})/,
-    /(\d{1,4})\s*(?:个|项|条|处|只|份)\s*(?:入口|文件|页面|接口|路由|端点|参数|漏洞|问题|目标|项)/,
-    /\b(?:total|count)\b\s*[:：]?\s*(\d{1,4})/i,
-  ];
-  for (const re of patterns) {
-    const m = src.match(re);
-    if (m) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > 0) return n;
-    }
-  }
-  return null;
-}
-
-/**
- * 从人话正文里提取列表项：项目符号、编号、表格首列、独立成行的 URL/路径。
- * @returns {{items:string[], declaredCount:number|null}} items 已 trim/去重/丢弃 <2 字符
- */
-function extractOverItemsFromText(content) {
-  const source = String(content == null ? '' : content).replace(/\r\n?/g, '\n');
-  const found = [];
-  let lastLineWasTableRow = false;
-  let hasNumbered = false;
-  let maxNumbered = 0;
-  const pushRaw = (raw) => {
-    const item = cleanOverTextItem(raw);
-    if (item) found.push(item);
-  };
-  for (const line of source.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('```')) {
-      lastLineWasTableRow = false;
-      continue;
-    }
-    // 表格：首列才是条目；分隔行说明上一行是表头，丢掉那条
-    if (trimmed.startsWith('|')) {
-      if (OVER_TABLE_SEP_RE.test(trimmed)) {
-        if (lastLineWasTableRow && found.length) found.pop();
-        lastLineWasTableRow = false;
-        continue;
-      }
-      const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|');
-      pushRaw(cells[0] || '');
-      lastLineWasTableRow = true;
-      continue;
-    }
-    lastLineWasTableRow = false;
-    const bullet = trimmed.match(/^[-*+•·]\s+(.+)$/);
-    if (bullet) {
-      pushRaw(bullet[1]);
-      continue;
-    }
-    const numbered = trimmed.match(/^(\d{1,3})[.)、]\s+(.+)$/);
-    if (numbered) {
-      hasNumbered = true;
-      maxNumbered = Math.max(maxNumbered, Number(numbered[1]) || 0);
-      pushRaw(numbered[2]);
-      continue;
-    }
-    // 独立成行（整行没有空白）的 URL / 路径 / 带扩展名的文件
-    if (!/\s/.test(trimmed)) {
-      const bare = trimmed.replace(/^[`"'“”‘’]+|[`"'“”‘’]+$/g, '');
-      const looksPath = /^https?:\/\//i.test(bare)
-        || /^\/[^\s]*$/.test(bare)
-        || /^\.{1,2}\//.test(bare)
-        || new RegExp(`\\.(?:${OVER_TEXT_EXTS})$`, 'i').test(bare);
-      if (looksPath) pushRaw(bare);
-    }
-  }
-  const items = [];
-  const seen = new Set();
-  for (const item of found) {
-    const s = item.trim();
-    if (s.length < 2 || seen.has(s)) continue;
-    seen.add(s);
-    items.push(s);
-  }
-  let declared = declaredOverCount(source);
-  // 编号列表本身就是「意图数量」：1..N 编了号却只提取到更少条目，说明有行没吃进来
-  if (declared == null && hasNumbered && maxNumbered > items.length) declared = maxNumbered;
-  return { items, declaredCount: declared };
-}
-
-/** ① JSON（数组 / {items:[...]}）② 代码块 JSON 统一走 parseAgentJson；返回 null 表示不是 JSON 列表。 */
-function parseOverJsonItems(value, label) {
-  const parsed = parseAgentJson(String(value || ''));
-  if (parsed?.error) return null;
-  let list = null;
-  if (Array.isArray(parsed)) list = parsed;
-  else if (isObj(parsed) && Array.isArray(parsed.items)) list = parsed.items;
-  if (!list) return null;
-  for (const item of list) {
-    if (typeof item !== 'string') {
-      throw abortScript(t('{label} 的 over 里每项必须是字符串', { label }));
-    }
-  }
-  return list;
-}
-
-/** 从上游结果里抽 findings / claims / results 数组（也识别 JSON 正文） */
-function aggregateItemsOf(result) {
-  if (!result || typeof result !== 'object') return [];
-  if (Array.isArray(result.claims) && result.claims.length) return result.claims;
-  if (Array.isArray(result.findings) && result.findings.length) return result.findings;
-  if (Array.isArray(result.results) && result.results.length) return result.results;
-  if (typeof result.content === 'string' && result.content.trim()) {
-    const parsed = parseAgentJson(result.content);
-    if (!parsed?.error) {
-      if (Array.isArray(parsed)) return parsed;
-      if (isObj(parsed)) {
-        for (const key of ['claims', 'findings', 'results']) {
-          if (Array.isArray(parsed[key]) && parsed[key].length) return parsed[key];
-        }
-      }
-    }
-  }
-  return [];
-}
-
-function aggregateGroups(items, by) {
-  const counts = new Map();
-  for (const item of Array.isArray(items) ? items : []) {
-    const raw = item && typeof item === 'object' ? text(item[by]) : '';
-    const key = raw || 'unknown';
-    counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([key, count]) => ({ key, count }))
-    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-}
+// over 列表解析（parseStringList / isStrictOverArray / cleanOverTextItem / declaredOverCount
+// / extractOverItemsFromText / parseOverJsonItems）与 aggregate 的条目抽取/分组
+// （aggregateItemsOf / aggregateGroups）已搬到 workflow-script-over.mjs：
+// 纯函数、零闭包状态，只依赖 swarm.mjs 的 parseAgentJson 与 i18n 的 t()。
+// 其中原本导出的 isStrictOverArray 保持同名 re-export。
+export { isStrictOverArray } from './workflow-script-over.mjs';
 
 /**
  * 执行脚本模式工作流。

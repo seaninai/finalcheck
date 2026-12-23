@@ -18,9 +18,15 @@ export function withModelDividers(messages, labelOf = (from, to) => `⇄ 模型�
     if (m && m.role === 'assistant' && m.model) {
       const model = String(m.model);
       if (lastModel && model !== lastModel) {
-        // 回看：如果紧邻前面已有同一条 model-switch 分隔线（消息被重建过一次），不重复插。
-        const prev = out[out.length - 1];
-        const alreadyDivided = prev && prev.kind === 'model-switch';
+        // 回看：从当前位置往回扫到上一条 assistant（带 model）之间，如果已经有一条 model-switch 提示
+        // （用户切模型时界面推的「已切换：后续消息与步骤使用 X」也带 kind=model-switch，且发消息后会一直留在历史里）
+        // 就不再重复插分隔线。
+        let alreadyDivided = false;
+        for (let k = out.length - 1; k >= 0; k--) {
+          const p = out[k];
+          if (p && p.kind === 'model-switch') { alreadyDivided = true; break; }
+          if (p && p.role === 'assistant' && p.model) break;
+        }
         if (!alreadyDivided) out.push({ role: 'notice', kind: 'model-switch', content: labelOf(lastModel, model) });
       }
       lastModel = model;

@@ -98,6 +98,7 @@ export const EN_SETTINGS = {
   '当前': 'Current',
   '删除供应商': 'Delete provider',
   '删除供应商「{name}」？': 'Delete provider "{name}"?',
+  '确认删除后，点「保存」才会写入配置。': 'Confirming removes it here; click "Save" to write the change to the config.',
   '未命名供应商': 'Unnamed provider',
   '新供应商': 'New provider',
   '还没有模型供应商': 'No model providers yet',

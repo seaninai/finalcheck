@@ -12,7 +12,7 @@ import { filterAskCardsByTrace, hideAskTracesForCards } from './lib/ask-cards.mj
 import { applyAgentEvent, mergeTraceIntoEvents } from './lib/process-events.mjs';
 import { RightRail } from './chat/RightRail.jsx';
 // 0.32.0 右栏多标签归约（产物 / 内嵌浏览器 / 子代理并存）
-import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
+import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
 import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
@@ -318,6 +318,20 @@ export default function App() {
   }, [railCollapsed]);
   const railRef = useRef(rail);
   railRef.current = rail;
+  // 0.39.0 P0：事件回调里要判断「右栏现在折没折」——走 ref，避免闭包读到旧值
+  const railCollapsedRef = useRef(railCollapsed);
+  railCollapsedRef.current = railCollapsed;
+  // 0.39.0 P0：把 rail 认领到当前会话。
+  // rail-open 事件只对当前会话生效，但 activeId 还没提交时 railSessionRef 仍是上一个会话——
+  // 那会儿新建的 tab 会被下面那个 useLayoutEffect 当成旧会话的存档收走、再换成本会话的空右栏
+  // （新建会话第一句就「打开抖音」时正好撞上：AI 说打开了，右栏还是没有）。
+  const claimRailForSession = (sid) => {
+    const want = sid ?? null;
+    if (railSessionRef.current === want) return;
+    if (railSessionRef.current != null) railBySessionRef.current.set(String(railSessionRef.current), snapshotRail(railRef.current));
+    railSessionRef.current = want;
+    setRail(railForSession(want == null ? null : railBySessionRef.current.get(String(want))));
+  };
   // 0.37.6：present_artifact 自动打开右栏的「本回合已打开过」记忆（同回合不反复抢）
   const artifactAutoRef = useRef({ runKey: '', path: '' });
   // 0.32.4 P0：右栏跟着会话走——切走先存档、再换成目标会话的右栏（没存过就是空）。
@@ -1028,15 +1042,17 @@ export default function App() {
   //      提示属于「下一轮开始前的状态」，夹在轮与轮之间的分隔位置最合理，
   //      也不会把报错顶到视野外、让用户以为错误消失了。
   //   ③ 其他情况 → 追加到末尾
-  const pushNotice = (content) => {
+  const pushNotice = (content, kind = null) => {
     const text = String(content || '').trim();
     if (!text) return;
+    // kind === 'model-switch'：模型切换提示，发消息重建消息列表时要保留（见 buildSendHistory）
+    const row = kind ? { role: 'notice', kind, content: text } : { role: 'notice', content: text };
     setMessages((prev) => {
       const last = prev[prev.length - 1];
       if (last?.role === 'assistant' && last.streaming) {
-        return [...prev.slice(0, -1), { role: 'notice', content: text }, last];
+        return [...prev.slice(0, -1), row, last];
       }
-      return [...prev, { role: 'notice', content: text }];
+      return [...prev, row];
     });
   };
 
@@ -1113,8 +1129,12 @@ export default function App() {
       // 以前页面画在从不显示的隐藏窗口上，用户只看到白框，还被告知去扫一个看不见的二维码。
       if (ev.kind === 'browser-rail-open') {
         if (!sid || activeIdRef.current !== sid) return; // 后台会话不抢当前右栏
+        // 0.39.0 P0（真机）：AI 调 browser_navigate 返回 {ok, embedded, shownInRail}，用户屏幕上却没有右栏。
+        // 根因就是这里只加 tab、不展开：右栏折叠着（38px 窄条）→ tab 在 rail 里，用户看不见。
+        claimRailForSession(activeIdRef.current);
+        if (browserRailOpen(railRef.current, { collapsed: railCollapsedRef.current }).expand) setRailCollapsed(false);
         // 0.32.6：用 ensureBrowserRailTab——已有浏览器 tab 时不再抢走用户正在看的产物/图片
-        setRail((cur) => ensureBrowserRailTab(cur));
+        setRail((cur) => ensureBrowserRailTab(cur, { tabId: ev.tabId || '', url: ev.url || '' }));
         return;
       }
       // 上下文压缩：只更新「当前会话」的活动行状态，不并进过程时间线（它不是一个工具步骤）
@@ -1163,7 +1183,7 @@ export default function App() {
       if (ev.kind === 'model-switch') {
         if (sid && activeIdRef.current === sid) {
           const label = modelDisplayLabel(ev.providerId ? `${ev.providerId}/${ev.model}` : ev.model, providersRef.current);
-          pushNotice(t('已从这一步起切换为 {model}', { model: label }));
+          pushNotice(t('已从这一步起切换为 {model}', { model: label }), 'model-switch');
         }
         if (!sid) return;
       }
@@ -1276,8 +1296,11 @@ export default function App() {
     if (!y?.onBrowserRailOpen) return undefined;
     return y.onBrowserRailOpen((p) => {
       if ((p?.sessionId ?? null) !== activeIdRef.current) return;
+      // 0.39.0 P0：同上——折叠的右栏必须展开，否则 AI 说「打开了」用户只看到 38px 窄条
+      claimRailForSession(activeIdRef.current);
+      if (browserRailOpen(railRef.current, { collapsed: railCollapsedRef.current }).expand) setRailCollapsed(false);
       // 0.32.6：同上，用户自己在地址栏输网址时若已停在产物上，也不要把他的 tab 切走
-      setRail((cur) => ensureBrowserRailTab(cur));
+      setRail((cur) => ensureBrowserRailTab(cur, { tabId: p?.tabId || '', url: p?.url || '' }));
     });
   }, [y]);
 
