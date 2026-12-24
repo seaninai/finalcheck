@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { RegionComment } from './RegionComment.jsx';
+import { normalizePdfPage } from '../lib/pdf-page.mjs';
 
 let pdfjsPromise = null;
 function loadPdfjs() {
@@ -46,10 +47,11 @@ function PageCanvas({ doc, pageNo, width, className, onRendered, canvasRef = nul
   return <canvas ref={(el) => { ref.current = el; if (canvasRef) canvasRef.current = el; }} className={className} />;
 }
 
-export function PdfPager({ y, artifact, commenting = false, onComment = null, onExitComment = null }) {
+export function PdfPager({ y, artifact, commenting = false, onComment = null, onExitComment = null, initialPage = 0, onPageChange = null }) {
   const [doc, setDoc] = useState(null);
   const [err, setErr] = useState('');
-  const [page, setPage] = useState(1);
+  // 0.41.3：页码记忆——切会话/切标签再回来，从上次停留的那一页继续（initialPage 来自右栏 tab 的 payload.pdfPage）。
+  const [page, setPage] = useState(() => normalizePdfPage(initialPage, 0));
   const [width, setWidth] = useState(0);
   const boxRef = useRef(null);
   const stripRef = useRef(null);
@@ -59,7 +61,7 @@ export function PdfPager({ y, artifact, commenting = false, onComment = null, on
   useEffect(() => {
     let cancelled = false;
     let loaded = null;
-    setDoc(null); setErr(''); setPage(1);
+    setDoc(null); setErr(''); setPage(normalizePdfPage(initialPage, 0));
     (async () => {
       try {
         const [lib, bytes] = await Promise.all([loadPdfjs(), y.artifactBytes(artifact.pdfPath)]);
@@ -88,6 +90,9 @@ export function PdfPager({ y, artifact, commenting = false, onComment = null, on
   }, []);
 
   const go = (n) => setPage((p) => Math.min(Math.max(1, typeof n === 'function' ? n(p) : n), total || 1));
+  // 文档加载完/翻页后：把当前页夹进总页数，并回调给上层存进右栏 tab（切会话再回来页码不丢）
+  useEffect(() => { if (!doc) return; setPage((p) => normalizePdfPage(p, total)); }, [doc, total]);
+  useEffect(() => { if (doc) onPageChange?.(page); }, [doc, page, onPageChange]);
   useEffect(() => {
     const onKey = (e) => {
       if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return;

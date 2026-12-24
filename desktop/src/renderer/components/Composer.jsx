@@ -5,6 +5,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { refitComposerValue, refitComposerWidth } from '../lib/composer-size.mjs';
 import { effectiveVision } from '../../main/model-config.mjs';
 import { pickActiveProvider, providerMenuList } from '../lib/provider-menu.mjs';
+import { canSend } from '../lib/send-gate.mjs';
 import { api } from '../lib/ui.jsx';
 import { t, getLanguage } from '../i18n/core.mjs';
 import {
@@ -287,6 +288,10 @@ export default function Composer({
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
   };
+
+  // 0.41.3：发送键 / 排队键的可用性：有文字、有粘贴块、有点评、**或者只有附件（图片）** 都算有内容。
+  // 以前只数文字/粘贴/点评，只挂图片时发送键是灰的、点不动（用户实测：只有图片也要能发）。
+  const ready = canSend({ input, pastedBlocks, comments, attachments });
 
   return (
     /* 输入区（与消息区同宽） */
@@ -672,7 +677,7 @@ export default function Composer({
               <>
                 {/* 注意：这里必须转布尔。input 为空时 ('' || 0) 是数字 0，
                     React 的 {0 && <x/>} 会把「0」当成文本渲染出来（就是那个多余的 0） */}
-                {!!(input.trim() || pastedBlocks.length) && (
+                {!!(input.trim() || pastedBlocks.length || attachments.length) && (
                   <button onClick={() => send()} data-testid="queue-send"
                     title={t('排队发送（当前回合结束后自动发送）')}
                     className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center border border-gold/45 text-goldSoft hover:bg-gold/15 transition-colors duration-200">
@@ -692,7 +697,7 @@ export default function Composer({
                 </button>
               </>
             ) : (
-              <button onClick={() => send()} data-testid="composer-send" disabled={!y || (!input.trim() && !pastedBlocks.length && !comments.length)} title={t('发送')}
+              <button onClick={() => send()} data-testid="composer-send" disabled={!y || !ready} title={t('发送')}
                 className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center bg-gold text-[rgb(var(--fc-on-gold))] hover:bg-goldSoft disabled:opacity-60 transition-colors duration-200">
                 <IconSend />
               </button>

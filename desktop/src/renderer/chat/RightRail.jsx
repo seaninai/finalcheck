@@ -8,7 +8,7 @@
 //
 // 宽度策略沿用 panel-layout.mjs（MIN_MAIN_WIDTH = 420，用户拍板保持不变）；
 // 拖左边缘调宽、拖到头关闭、双击复位——与旧面板的手感一致。
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useWindowWidth } from '../lib/use-window-width.mjs';
 import { planPanelLayout, clampPanelWidth, shouldClosePanel } from '../lib/panel-layout.mjs';
 import { railTabLabel } from '../lib/rail-tabs.mjs';
@@ -36,7 +36,7 @@ function IconRailToggle({ collapsed }) {
   );
 }
 
-function RailArtifactPreview({ y, path, sidebarWidth, onClose = null, onComment = null }) {
+function RailArtifactPreview({ y, path, sidebarWidth, onClose = null, onComment = null, pdfPage = 0, onPdfPage = null }) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
 
@@ -66,6 +66,8 @@ function RailArtifactPreview({ y, path, sidebarWidth, onClose = null, onComment 
     onReload={() => setRevision((value) => value + 1)}
     onOpen={(file) => y?.artifactOpen?.(file)}
     onComment={onComment}
+    pdfPage={pdfPage}
+    onPdfPage={onPdfPage}
     onClose={onClose || undefined}
     sidebarWidth={sidebarWidth}
   />;
@@ -75,7 +77,9 @@ export function RightRail({
   rail, onActivate, onCloseTab, onClose, collapsed = false, onToggleCollapsed, sidebarWidth = 212,
   y, sessionId, onBrowserTitle, subagentTarget, onComment = null,
   // 0.33.9：用户自己开的标签（+ / 新标签页 / 文件 / 后台任务）
-  onNewTab = null, onChooseLaunch = null, onOpenFile = null, onOpenStep = null, bgCount = 0
+  onNewTab = null, onChooseLaunch = null, onOpenFile = null, onOpenStep = null, bgCount = 0,
+  // 0.41.3：PDF 页码跟着右栏 tab 的 payload.pdfPage 走（切会话/切标签后从原来的页继续）
+  onArtifactPage = null
 }) {
   const [width, setWidth] = useState(() => {
     const v = Number(localStorage.getItem('fc.railWidth'));
@@ -112,6 +116,9 @@ export function RightRail({
 
   const active = rail?.tabs?.find((x) => x.key === rail.activeKey) || null;
   const hasBrowser = rail?.tabs?.some((tab) => tab.kind === 'browser');
+  // 0.41.3：PDF 翻页 → 把页码写回该产物 tab 的 payload（稳定回调，避免 PdfPager 的 effect 每渲染重跑）
+  const activeKey = active?.key || '';
+  const handlePdfPage = useCallback((n) => { if (activeKey) onArtifactPage?.(activeKey, n); }, [activeKey, onArtifactPage]);
 
   // 0.32.4「丝滑」：折叠不再换 DOM 树，改成**同一个 aside 变窄 + 内容淡出**。
   // 以前是 `if (collapsed) return <另一棵/>`——DOM 直接替换，CSS transition 无从谈起，
@@ -250,6 +257,8 @@ export function RightRail({
         {active?.kind === 'artifact' && (
           <RailArtifactPreview key={JSON.stringify([sessionId, active.key])}
             y={y} path={active.payload.path} sidebarWidth={sidebarWidth} onComment={onComment}
+            pdfPage={active.payload.pdfPage || 0}
+            onPdfPage={handlePdfPage}
             onClose={() => onCloseTab?.(active.key)} />
         )}
         {active?.kind === 'subagent' && (

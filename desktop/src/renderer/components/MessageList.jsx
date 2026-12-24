@@ -338,6 +338,8 @@ function MessageList({
             }
             return (
               <div key={mk} data-midx={i} className={`group flex flex-col items-end ${i >= shown.length - 2 ? 'fc-msg-in' : ''}`}>
+                {/* 0.41.3：只有图片（没打字）的消息——没有正文就不画空气泡，只展示附件（以前玻璃气泡里是空的） */}
+                {(u.text || m.pasted?.length || wf || hasSkills) ? (
                 <div className={`glass-bubble max-w-[75%] rounded-2xl rounded-br-md px-3.5 py-2 text-sm break-words leading-relaxed ${wf || m.pasted?.length || hasSkills ? '' : 'whitespace-pre-wrap'}`}>
                   {m.pasted?.length ? (
                     <div className="min-w-0">
@@ -370,6 +372,7 @@ function MessageList({
                     </div>
                   ) : u.text}
                 </div>
+                ) : null}
                 <UserAttachments files={u.files} onOpen={onOpenArtifact} />
                 <div className="mt-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                   {wf ? (

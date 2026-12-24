@@ -81,13 +81,13 @@ test('点评可以累计：chip 在主输入框上方、可删、和正文一起
   assert.match(composer, /data-testid="composer-comment-chip"/);
   assert.match(composer, /data-testid="composer-comment-remove"/);
   assert.match(composer, /comments = \[\]/, 'Composer 要接收待发送点评');
-  assert.match(composer, /!comments\.length/, '只有点评没有正文时也要能点发送');
+  assert.match(composer, /canSend\(\{ input, pastedBlocks, comments, attachments \}\)/, '只有点评/附件没有正文时也要能点发送');
   const app = read('desktop/src/renderer/App.jsx');
   assert.match(app, /const \[commentsBySession, setCommentsBySession\] = useState/);
   assert.match(app, /const addComment = \(payload\)/);
   assert.match(app, /const removeComment = \(id\)/);
   assert.match(app, /\.\.\.comments\.map\(\(c\) => c\.text\)/, '点评正文并入最终消息');
-  assert.match(app, /\.\.\.comments\.map\(\(c\) => c\.preview\)/, '点评截图并入附件');
+  assert.match(app, /comments\.flatMap\(\(c\) => \(Array\.isArray\(c\.previews\) \? c\.previews : \(c\.preview \? \[c\.preview\] : \[\]\)\)\)/, '点评截图（previews 数组）并入附件——以前读 c.preview 是 undefined，截图根本没进 [附件] 清单');
   assert.match(app, /if \(comments\.length\) setCommentsBySession/, '发送后清空待发送点评');
   assert.match(app, /onComment={addComment}/);
 });

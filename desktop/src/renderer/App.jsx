@@ -16,6 +16,9 @@ import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, 
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
 import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
+// 0.41.3：发送闸门（只有图片也能发） + 上下文用量按会话缓存（切会话立刻有值）的纯函数
+import { hasSendableContent, composeFinalText } from './lib/send-gate.mjs';
+import { getCtxStats, putCtxStats, dropCtxStats, ctxRefreshDelay } from './lib/ctx-stats-cache.mjs';
 // 双语：t() 在英文模式查词典、中文模式原样返回；useLanguage() 只负责切换语言时触发重渲染
 import { t, setLanguage, resolveLanguage } from './i18n/core.mjs';
 import { useLanguage } from './i18n/index.jsx';
@@ -264,7 +267,12 @@ export default function App() {
     try { return typeof localStorage !== 'undefined' && localStorage.getItem('fc.setupSkipped') === '1'; } catch { return false; }
   });
   const [demoBusy, setDemoBusy] = useState(false);
-  const [ctxStats, setCtxStats] = useState(null);
+  const [ctxStatsBySession, setCtxStatsBySession] = useState({});
+  // 0.41.3：上下文用量按会话分开存（切回看过的会话当场就有值，不再先显示上一个会话的数字）
+  const ctxStats = useMemo(() => getCtxStats(ctxStatsBySession, activeId), [ctxStatsBySession, activeId]);
+  const writeCtxStats = useCallback((sessionId, stats) => {
+    setCtxStatsBySession((map) => putCtxStats(map, sessionId, stats));
+  }, []);
   const [attachments, setAttachments] = useState([]); // [{path,name,size,preview}]
   // 点评：先攒在输入框上方（带各自的截图附件），最后和正文一起发；按会话分开存，切会话不串。
   const [commentsBySession, setCommentsBySession] = useState({});
@@ -899,6 +907,7 @@ export default function App() {
     if (!ok) return;
     try { unwrapIpc(await y.sessions.remove(s.id)); } catch { return; }
     railBySessionRef.current.delete(String(s.id));
+    setCtxStatsBySession((map) => dropCtxStats(map, s.id)); // 0.41.3：会话删了，它缓存的用量也清掉
     const wasActive = activeIdRef.current === s.id;
     if (wasActive) {
       railSessionRef.current = null;
@@ -1011,13 +1020,22 @@ export default function App() {
   // 现在两层：
   //   ① 消息/会话/配置变化后 500ms 防抖重算（保持原有的即时性）；
   //   ② 每 5 分钟定时重算一次（即使不发消息也能看到最新估算；页面隐藏时跳过，省 CPU）。
+  // 0.41.3：切会话时不再等 500ms 防抖（ctxRefreshDelay 返回 0 立刻拉），结果写回「请求时那个会话」的格子，
+  // 不会把旧会话的响应写进新会话。看过的会话直接从缓存显示（ctxStatsBySession）。
+  const ctxPrevSidRef = useRef(activeId);
   useEffect(() => {
     if (!y?.contextStats) return undefined;
-    const timer = setTimeout(() => {
-      y.contextStats({ messages: messages.filter((m) => !m.steer), sessionId: activeId }).then(setCtxStats).catch(() => {});
-    }, 500);
+    const sid = activeId;
+    const delay = ctxRefreshDelay(ctxPrevSidRef.current, sid);
+    ctxPrevSidRef.current = sid;
+    const run = () => {
+      y.contextStats({ messages: messages.filter((m) => !m.steer), sessionId: sid })
+        .then((s) => writeCtxStats(sid, s)).catch(() => {});
+    };
+    if (!delay) { run(); return undefined; }
+    const timer = setTimeout(run, delay);
     return () => clearTimeout(timer);
-  }, [messages, activeId, cfg]);
+  }, [messages, activeId, cfg, y, writeCtxStats]);
 
   // 定时轮询复用已有的 activeIdRef（第 182 行声明、255 行同步），不要再声明一次
   const CTX_REFRESH_MS = 5 * 60 * 1000;
@@ -1029,11 +1047,12 @@ export default function App() {
       if (typeof document !== 'undefined' && document.hidden) return; // 后台窗口隐藏时不算
       const msgs = messagesRef.current;
       if (!Array.isArray(msgs) || !msgs.length) return; // 空会话没必要算
-      y.contextStats({ messages: msgs.filter((m) => !m.steer), sessionId: activeIdRef.current })
-        .then(setCtxStats).catch(() => {});
+      const sid = activeIdRef.current;
+      y.contextStats({ messages: msgs.filter((m) => !m.steer), sessionId: sid })
+        .then((s) => writeCtxStats(sid, s)).catch(() => {});
     }, CTX_REFRESH_MS);
     return () => clearInterval(id);
-  }, [y, activeId]);
+  }, [y, activeId, writeCtxStats]);
 
   // 全局提示气泡：主进程进程级异常（sessionId=null 的 notice）与回合 warning 都要看得见。
   // 插入规则（2026-11-16 用户反馈「切换提示跑到了错误消息之后」）：
@@ -1148,6 +1167,7 @@ export default function App() {
         // 用户实测：压缩提示写 908451→16411，面板还停在旧值，看起来像压缩没生效。
         if (ev.kind === 'compact-end' && !ev.cancelled && !ev.error) {
           const msgs = messagesRef.current;
+          const setCtxStats = (stats) => writeCtxStats(sid, stats);
           window.setTimeout(() => {
             y?.contextStats?.({ messages: Array.isArray(msgs) ? msgs.filter((m) => !m.steer) : [], sessionId: sid })
               .then(setCtxStats).catch(() => {});
@@ -1424,6 +1444,11 @@ export default function App() {
     return true;
   };
 
+  // 0.41.3：PDF 页码写回它自己那个产物 tab 的 payload（显式页码才覆盖，值不变 patchRailTab 返回同一 rail、零重渲染）
+  const handleArtifactPage = useCallback((key, n) => {
+    setRail((cur) => patchRailTab(cur, key, { payload: { pdfPage: n } }).rail);
+  }, []);
+
   const updateBrowserTitle = useCallback((pageTitle, sessionId) => {
     if (sessionId !== activeIdRef.current) return;
     setRail((cur) => patchRailTab(cur, 'browser', { payload: { pageTitle } }).rail);
@@ -1623,7 +1648,9 @@ export default function App() {
     const typedRaw = String(queued ? (override.text || '') : input).trim();
     const pastedTexts = queued ? (override.pasted || []) : pastedBlocks.map((b) => b.text);
     const raw = [typedRaw, ...pastedTexts, ...comments.map((c) => c.text)].filter((x) => String(x || '').trim()).join('\n\n').trim();
-    if (!raw || !y) { pumpingRef.current = false; return; }
+    // 0.41.3：只有图片/附件（没打字）也能发；/long、/compact、/wake、/watch 这些命令仍须有正文，不能把附件消息吞成命令
+    const rawFiles = queued ? (override.previews || []) : attachments;
+    if (!y || !hasSendableContent({ text: raw, files: rawFiles })) { pumpingRef.current = false; return; }
     const longCommand = !comments.length && !pastedTexts.length && /^\/long(?:\s|$)/i.test(typedRaw);
     if (longCommand) {
       let sid = activeIdRef.current;
@@ -1855,11 +1882,10 @@ export default function App() {
     // 技能展开只作用于手输文本；粘贴块与点评原样进入上下文（避免误把内容里的 /token 当技能）
     const typedText = expandSkill(typedRaw, skills);
     const text = [typedText, ...pastedTexts, ...comments.map((c) => c.text)].filter((x) => String(x || '').trim()).join('\n\n---\n\n');
-    const files = queued ? (override.previews || []) : [...attachments, ...comments.map((c) => c.preview).filter(Boolean)];
-    const attachBlock = files.length
-      ? '\n\n[附件]\n' + files.map((a) => `- ${a.path}`).join('\n')
-      : '';
-    const finalText = text + attachBlock;
+    // 0.41.3：点评的截图附件在 c.previews（数组），以前读 c.preview —— 点评截图一直没进 [附件] 清单（报「已作为附件发给你」但请求里没有）。
+    // 列表拼装/正文合并走纯函数 lib/send-gate.mjs（与 splitAttachmentBlock 同一约定）。
+    const files = queued ? (override.previews || []) : [...attachments, ...comments.flatMap((c) => (Array.isArray(c.previews) ? c.previews : (c.preview ? [c.preview] : [])))];
+    const finalText = composeFinalText(text, files);
     if (!queued) {
       setInput('');
       setPastedBlocks([]);
@@ -2542,6 +2568,7 @@ export default function App() {
           onChooseLaunch={(kind) => setRail((cur) => chooseFromLauncher(cur, { kind }))}
           onOpenFile={openArtifact}
           onOpenStep={openStep}
+          onArtifactPage={handleArtifactPage}
         />
       )}
       </div>

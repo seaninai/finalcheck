@@ -97,7 +97,7 @@ export function ArtifactChips({ artifacts, activePath, onOpen }) {
   );
 }
 
-export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, onOpen, onComment = null, sidebarWidth = 212, embedded = false }) {
+export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, onOpen, onComment = null, sidebarWidth = 212, embedded = false, pdfPage = 0, onPdfPage = null }) {
   const a = artifact;
   // 点评：框选文档/图片上的一处 → 写一句要改什么 → 带位置截图发给 AI，让它只改这里。
   const [commenting, setCommenting] = useState(false);
@@ -318,6 +318,8 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
                 </div>
               ) : a.kind === 'pdf' && a.pdfPath ? (
                 <PdfPager key={a.pdfPath} y={y} artifact={a}
+                  initialPage={pdfPage}
+                  onPageChange={onPdfPage}
                   commenting={commenting}
                   onComment={sendRegionComment}
                   onExitComment={() => setCommenting(false)} />

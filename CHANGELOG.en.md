@@ -6,6 +6,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.41.3] - 2026-12-24
+
+### Fixed
+
+- Fixed Send doing nothing when the composer only had attached images and no typed text: the gate only counted text, pasted blocks and comments, so an attachments-only message never went out. The send and queue buttons now count attachments too, and an attachments-only message sends normally (no empty bubble is drawn when there is no text).
+- Fixed comment screenshots never reaching the attachment block: the code read a field that doesn't exist (it should read the previews array), so a comment claimed the shot was attached while the request never carried it.
+- Fixed the PDF page resetting to page 1 when you switch sessions or tabs: the page number is now stored on the right-rail tab and restored when you come back.
+- Fixed the context-usage indicator lagging after switching sessions and showing the previous session's numbers in the meantime: stats are now cached per session so a session you've viewed shows its value immediately, switching no longer waits for the 500ms debounce, and a late response is written back to the session it was requested for.
+
+### Improved
+
+- The send gate, the per-session context-stats cache and the PDF page normaliser are separate pure modules (`lib/send-gate.mjs`, `lib/ctx-stats-cache.mjs`, `lib/pdf-page.mjs`) with regression tests.
+
 ## [0.41.2] - 2026-12-24
 
 ### Fixed
