@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.42.0] - 2026-12-24
+
+### Added
+
+- Super-Agent (master controller): a new switch at the top of the left sidebar — rename it, pick an avatar, and turn it on to get a "Super-Agent" chat session. It can see the state of every workspace session (running / waiting for a question / waiting for approval / idle), read any session's recent messages, dispatch tasks to other sessions with tools, and relay your answers and approvals. It only notifies you when a whole plan reaches its end states or someone is waiting on you; small task completions are only noted internally.
+- A "Super-Agent board" tab in the right rail: sessions grouped by workspace showing what each one is running and waiting on, plus plans and task progress. Refreshes every 5 seconds and immediately on main-process changes; also reachable from the New Tab page.
+
+### Fixed
+
+- Fixed the Super-Agent session not showing up in the sidebar right after turning the switch on for the first time (it only appeared after switching projects).
+
 ## [0.41.3] - 2026-12-24
 
 ### Fixed
