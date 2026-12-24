@@ -6,16 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
-## [0.42.0] - 2026-12-24
+## [0.42.1] - 2026-12-24
 
 ### Added
 
-- Super-Agent (master controller): a new switch at the top of the left sidebar — rename it, pick an avatar, and turn it on to get a "Super-Agent" chat session. It can see the state of every workspace session (running / waiting for a question / waiting for approval / idle), read any session's recent messages, dispatch tasks to other sessions with tools, and relay your answers and approvals. It only notifies you when a whole plan reaches its end states or someone is waiting on you; small task completions are only noted internally.
-- A "Super-Agent board" tab in the right rail: sessions grouped by workspace showing what each one is running and waiting on, plus plans and task progress. Refreshes every 5 seconds and immediately on main-process changes; also reachable from the New Tab page.
+- Super-Agent (master controller): a row at the top of the left sidebar (avatar + name + switch). Clicking it opens a dedicated Super-Agent page — chat on the left, "Task progress" on the right showing only dispatched tasks (waiting for approval / running / recently done), no session list mixed in. It never appears in any workspace's session list.
+- "Approve to continue" on a task card: the main process re-dispatches the plan's needs-review tasks back to their original sessions; "Open session" jumps to that session.
+- Main-process approvals, dispatch and wake-ups for Super-Agent: it can see every workspace session's state, read any session's recent messages, dispatch tasks to other sessions, and relay your answers and approvals. Small completions are only noted internally; it wakes only when a whole plan reaches its end states or someone is waiting on an approval/answer.
+- The approval bar now shows "From session: {name}" so you know which session is waiting for you.
 
 ### Fixed
 
-- Fixed the Super-Agent session not showing up in the sidebar right after turning the switch on for the first time (it only appeared after switching projects).
+- Fixed every command of a Super-Agent-dispatched task asking for approval (even in full-access mode): such tasks now use a dedicated task kind and follow the session's own permission mode, no longer forced per-command approval as a restricted turn.
+- Fixed every approval in ordinary sessions waking Super-Agent: only approvals/questions from a dispatched, still-running task session wake it; consecutive approvals in one session wake it at most once (60s cooldown) and count against the plan's wake limit.
+- Fixed the Super-Agent session showing up in a project's session list: it is removed from the sidebar lists and from auto-open on project switch.
+- Fixed Super-Agent wake-up messages and its automatic replies flooding the chat: the whole wake turn is hidden and shown only as right-side task cards / collapsed report rows; the chat shows only your normal conversation with it.
+- Fixed the Super-Agent board living inside a right-rail tab: the rail is back to its original 6 kinds; the board lives only on the dedicated page.
+- Fixed the approval bar showing "session unknown": approval events now carry sessionId.
 
 ## [0.41.3] - 2026-12-24
 
