@@ -150,6 +150,7 @@ function readOnlyDenied(evidence, { command = '' } = {}) {
 }
 const DURABLE_APPROVED_TOOLS = new Set(['edit_file', 'write_file', 'run_command']);
 import { randomUUID } from 'node:crypto';
+import { SUPER_AGENT_PROMPT } from '../orchestrator/prompt.mjs';
 import { applyAgentEvent } from '../../renderer/lib/process-events.mjs';
 import { spawnAgentStepId } from '../../renderer/lib/spawn-agent.mjs';
 import { readFile } from 'node:fs/promises';
@@ -268,7 +269,8 @@ export function registerAgentIpc({
   durableRuns = null,
   registeredSessionProjectPathOf = sessionProjectPathOf,
   attention = null,
-  keepAwake = null
+  keepAwake = null,
+  orchestrator = null
 }) {
   const workflowRunsDir = () => path.join(getDataRoot(), 'workflow-runs');
   // One snapshot per executing invocation only. Separate from activeChats because cancel removes
@@ -284,6 +286,7 @@ export function registerAgentIpc({
       const w = getWin();
       if (!w || w.isDestroyed()) throw new Error(t('窗口不可用'));
       w.webContents.send('finalcheck:ask-user', payload);
+      try { orchestrator?.onAskUser?.(payload); } catch { /* 总控唤醒记账失败不影响提问 */ }
       // 0.34.1：AI 需要你回答 → 任务栏红点 + 气泡音（用户在别的窗口时才知道要回来）
       try { attention?.markAttention?.(w, 'question', 'FinalCheck：需要你回答'); } catch { /* 提醒失败不影响提问 */ }
     }
@@ -858,6 +861,7 @@ export function registerAgentIpc({
       // runAgentChat returns after its assistant has been persisted. The old invoke Promise
       // disappears on renderer reload; this independent notification closes reattached runs.
       try { getWin()?.webContents.send('finalcheck:agent-event', { sessionId, runId: chatAbort.snapshot.runId, seq: ++chatAbort.snapshot.seq, ev: { kind: 'run-settled', outcome } }); } catch { /* renderer may be reloading */ }
+      try { orchestrator?.onRunSettled?.(sessionId, outcome); } catch { /* 总控记账失败不影响回合 */ }
       if (outcome === 'ok' && !chatAbort.signal.aborted && chatAbort.replyReady) markReplyReady();
       scheduleDurablePump();
       // 0.29.2：回合收尾即退出 CU 模式（遮罩 + 迷你窗恢复）；下一回合用到桌面操作会重新进入
@@ -933,7 +937,7 @@ export function registerAgentIpc({
     //     该做的互动没做、也没法设下一轮唤醒。
     //   · listener（监听器递进来的 issue / 网页内容）仍然受限：外部文本不能指挥全工具。
     //   · long / unattended（持久任务、无人值守）保持原状，不在这次放开范围内。
-    const fullToolTurn = unattended ? false : (job?.kind === 'wakeup' || job?.kind === 'background');
+    const fullToolTurn = unattended ? false : (job?.kind === 'wakeup' || job?.kind === 'background' || job?.kind === 'orchestrator');
     const restricted = unattended || (Boolean(job) && !fullToolTurn);
     // 唤醒 / 后台事件回合不给 computer_*（会动用户真实鼠标键盘，用户可能正在用电脑或打游戏）；browser_* 照常。
     const noDesktopControl = fullToolTurn;
@@ -1034,6 +1038,7 @@ export function registerAgentIpc({
     }
     // 0.34.5：日期与运行环境。以前模型不知道今天几号（问「今天星期几」会去跑 date 或瞎猜），
     // 也不知道命令跑在 Windows 的 Git Bash 里。只精确到「天」：同一天内这条不变，不破坏前缀缓存。
+    if (orchestrator?.isOrchestratorSession?.(sessionId)) contextMessages = [{ role: 'system', content: SUPER_AGENT_PROMPT }, ...contextMessages];
     const gpu = await Promise.race([getGpuInfo(), new Promise((r) => setTimeout(() => r(undefined), 4500))]);
     contextMessages = [{ role: 'system', content: runtimeEnvNote(new Date(), process.platform, gpu) }, ...contextMessages];
     // 三级技能目录（Agent Skills 对齐）：内置目录在系统提示里；用户级/项目级每回合按项目注入。
@@ -1811,7 +1816,7 @@ export function registerAgentIpc({
     const operationIds = new Map();
     // 监听器事件回合（0.37.0）不加这段：它是「读外部内容并汇报」，不是分步执行的持久任务；
     // 该注意什么已写在事件正文和回合提醒里，再叠一段「分步执行、验证交付」只会把它带偏。
-    if (job && job.kind !== 'listener') {
+    if (job && job.kind !== 'listener' && job.kind !== 'orchestrator') {
       messages = [{
         role: 'system',
         content: '持久任务：从用户需要的实际结果出发，先核对当前状态，再分步执行。独立步骤继续做，遇到失败先诊断并尝试可逆修复。可用 todo_write 时为多步骤任务列出验收项。用实际文件、命令结果或对照数据验证交付；失败、缺少授权或无法验证时如实说明。恢复任务时先核对已有产物和记录，避免重做有副作用的步骤。'
@@ -1845,9 +1850,13 @@ export function registerAgentIpc({
       return null;
     };
     const dropCu = (list) => (cuIntent.allowed ? list : list.filter((s) => !isDesktopTool(s?.function?.name)));
-    const fullSchema = () => isReadOnly()
-      ? (AGENT_TOOLS_SCHEMA || []).filter((schema) => READ_ONLY_TOOLS.has(schema.function?.name))
-      : dropCu([...(AGENT_TOOLS_SCHEMA || []), ...mcpSchemas]);
+    const orchTools = orchestrator && sessionId ? orchestrator.toolsFor(sessionId) : null;
+    const fullSchema = () => {
+      const base = isReadOnly()
+        ? (AGENT_TOOLS_SCHEMA || []).filter((schema) => READ_ONLY_TOOLS.has(schema.function?.name))
+        : dropCu([...(AGENT_TOOLS_SCHEMA || []), ...mcpSchemas]);
+      return orchTools ? [...base, ...orchTools.schemas] : base;
+    };
     const planState = { active: planMode };
     const permittedDurableTool = (name) => DURABLE_READ_TOOLS.has(name)
       || (canRequestEdits && (DURABLE_APPROVED_TOOLS.has(name) || name === 'todo_write'));
@@ -1857,6 +1866,7 @@ export function registerAgentIpc({
       : planMode
       ? [...(AGENT_TOOLS_SCHEMA || []).filter((s) => PLAN_MODE_TOOLS.has(s?.function?.name)), EXIT_PLAN_MODE_SCHEMA]
       : fullSchema();
+    if (orchTools && !restricted && orchTools.schemas.length && !turnSchema.includes(orchTools.schemas[0])) turnSchema.push(...orchTools.schemas);
     const planGate = planMode && !restricted ? {
       isActive: () => planState.active,
       exit: async (plan, ctx) => {
@@ -2280,6 +2290,7 @@ export function registerAgentIpc({
             };
           }
         }
+        if (orchTools && !restricted) Object.assign(turnTools, orchTools.handlers);
         return turnTools;
       })()
     }).finally(() => { askUsers.endTurn(sessionId); });
@@ -2502,6 +2513,7 @@ export function registerAgentIpc({
     const chatAbort = new AbortController();
     let status = 'needs-review';
     let error;
+    let answerOut = null;
     claimedRuns.set(row.id, { controller: chatAbort, sessionId: row.sessionId });
     try {
       const currentPath = await registeredSessionProjectPathOf(row.sessionId);
@@ -2528,6 +2540,7 @@ export function registerAgentIpc({
         : source === 'background-task' ? '【后台任务】这是系统事件，请检查任务状态并汇报。\n' : '';
       const messages = [...buildSendHistory(session.messages).wire, { role: 'user', content: directive + row.prompt, ...(source ? { source } : {}) }];
       const result = await executeChat({ messages, sessionId: row.sessionId, job: row, chatAbort });
+      if (typeof result?.answer === 'string' && result.answer.trim()) answerOut = result.answer.trim().slice(0, 2000);
       const journal = (await durableRuns.list()).find((run) => run.id === row.id);
       const requiresWrite = row.kind === 'long' && analyzeTurnIntent([{ role: 'user', content: row.prompt }]).writesFiles;
       if (requiresWrite && result && !journal?.verifiedWrite) result.missingExecution = true;
@@ -2536,7 +2549,7 @@ export function registerAgentIpc({
       error = String(err?.message || err).slice(0, 800);
     } finally {
       if (status !== 'pending') {
-        const finished = await durableRuns.finish(row.id, { attempt: row.attempts, status, ...(error ? { result: { error: String(error).slice(0, 800) } } : {}) });
+        const finished = await durableRuns.finish(row.id, { attempt: row.attempts, status, ...((error || answerOut) ? { result: { ...(error ? { error: String(error).slice(0, 800) } : {}), ...(answerOut ? { answer: answerOut } : {}) } } : {}) });
         if (finished?.status === 'needs-review') {
           try {
             // 监听器事件不走 /long（不能 resume）。原文不一定进了会话记录（模型没配好、会话被移走这类
@@ -2547,6 +2560,7 @@ export function registerAgentIpc({
             sendToWin('finalcheck:wakeup-due', { sessionId: row.sessionId, id: row.id });
           } catch { /* 任务状态以队列记录为准 */ }
         }
+        try { await orchestrator?.onDurableFinished?.(row, status, error, finished); } catch { /* 总控记账失败不影响持久任务 */ }
       }
     }
   }
@@ -2593,6 +2607,32 @@ export function registerAgentIpc({
   });
 
   return {
+    liveRuns,
+    askUsers,
+    bgTasks,
+    scheduleDurablePump: () => scheduleDurablePump(),
+    async enqueueOrchestratorWake({ sessionId, prompt, label } = {}) {
+      const runs = requireDurableRuns();
+      const projectPath = await Promise.resolve().then(() => registeredSessionProjectPathOf(sessionId)).catch(() => null);
+      const row = await runs.enqueue({ id: 'sa-wake:' + randomUUID(), sessionId, prompt, kind: 'orchestrator', projectPath, label: label || 'Super-Agent 唤醒' });
+      scheduleDurablePump();
+      return row;
+    },
+    async enqueueLongTask({ sessionId, prompt, label, projectPath = undefined } = {}) {
+      const runs = requireDurableRuns();
+      const pp = projectPath === undefined
+        ? await Promise.resolve().then(() => registeredSessionProjectPathOf(sessionId)).catch(() => null)
+        : projectPath;
+      const row = await runs.enqueue({ id: 'long-' + randomUUID(), sessionId, prompt, projectPath: pp, label: label || String(prompt || '').slice(0, 80), kind: 'long' });
+      scheduleDurablePump();
+      return row;
+    },
+    async cancelDurableRun(id) {
+      if (!durableRuns || !id) return null;
+      const cancelled = await durableRuns.cancel(String(id));
+      cancelClaimed([cancelled]);
+      return cancelled;
+    },
     start() {
       if (!durableRuns || durableTimer) return;
       durableTimer = setInterval(scheduleDurablePump, 1000);

@@ -103,6 +103,16 @@ contextBridge.exposeInMainWorld('finalcheck', {
     autostart: (on) => ipcRenderer.invoke('finalcheck:mobile:autostart', on),
     onChanged: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:mobile:changed', h); return () => ipcRenderer.removeListener('finalcheck:mobile:changed', h); }
   },
+  // 0.42.0 Super-Agent（总控）：设置项（enabled/name/avatarDataUrl）+ 右栏看板快照 + 总控会话
+  // get/set 返回同一个形状：{ enabled, name, avatarPath, avatarDataUrl, sessionId }
+  // dashboard 返回 { settings, at, projects:[...], plans:[...] }（渲染层做字段容错）
+  superAgent: {
+    get: () => ipcRenderer.invoke('finalcheck:super-agent:get'),
+    set: (patch) => ipcRenderer.invoke('finalcheck:super-agent:set', patch),
+    dashboard: () => ipcRenderer.invoke('finalcheck:super-agent:dashboard'),
+    open: () => ipcRenderer.invoke('finalcheck:super-agent:open'),
+    onChanged: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:super-agent:changed', h); return () => ipcRenderer.removeListener('finalcheck:super-agent:changed', h); }
+  },
   confirmHost: (host) => ipcRenderer.invoke('finalcheck:confirm-host', host),
   confirmDir: (dir) => ipcRenderer.invoke('finalcheck:confirm-dir', dir),
   getConfig: () => ipcRenderer.invoke('finalcheck:get-config'),

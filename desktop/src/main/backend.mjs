@@ -23,6 +23,9 @@ import { createDurableRuns } from './durable-runs.mjs';
 import { registerAgentIpc } from './ipc/ipc-agent.mjs';
 import { registerCompactIpc } from './ipc/ipc-compact.mjs';
 import { registerSystemIpc } from './ipc/ipc-system.mjs';
+import { listForProject } from './project-sessions.mjs';
+import * as permissions from './permissions.mjs';
+import { createOrchestrator } from './orchestrator/service.mjs';
 // 0.33.0：MCP 客户端（接外部 MCP 服务器）
 import { createMcpManager, parseServers } from './mcp-client.mjs';
 import { readFileSync } from 'node:fs';
@@ -137,9 +140,10 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
 
   /** 注册不依赖 Electron 的 IPC（顺序与拆分前一致） */
   let durableAgent = null;
+  let orchestrator = null;
 
   async function registerCoreIpc() {
-    registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksConfig: () => hooksConfig, sessionProjectPathOf, sessionUsage: state.sessionUsage, mcpSchemas: () => mcp.schemas() });
+    registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksConfig: () => hooksConfig, sessionProjectPathOf, sessionUsage: state.sessionUsage, mcpSchemas: () => mcp.schemas(), getOrchestrator: () => orchestrator });
     registerSessionIpc({ ipcMain, state, sessionProjectPathOf, runSessionStart });
     // 定时唤醒：不依赖 Electron，纯 Node 可测（存储用 JSON，见 wakeup-store.mjs）
     // ⚠️ 必须把 engineUrl 传进去：否则 IPC 侧走相对路径 import、index.mjs 走 engineUrl，
@@ -278,7 +282,45 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
     let durableRuns = null;
     try { durableRuns = await createDurableRuns({ getDataRoot }); }
     catch (error) { log('[durable-runs] ' + (error?.message || error)); }
+    // Super-Agent（总控）：先把 store/service 建好，再拿 durableAgent 的回调（闭包引用稍后赋值的 durableAgent）
+    const orchestratorProjectPathOf = async (sessionId) => {
+      try {
+        const known = getSessionDir(sessionId);
+        if (known) return projectRootOfSessionsDir(known);
+        const dirs = (await projects.listProjects()).map((p) => projects.sessionDirOf(p.path));
+        const found = await findSessionDir(sessionId, [path.join(getDataRoot(), 'sessions'), ...dirs]);
+        return found ? projectRootOfSessionsDir(found) : null;
+      } catch { return null; }
+    };
+    const orchDeps = {
+      getDataRoot, getWin,
+      sessions, projects,
+      listForProject: (projectId) => listForProject(projectId),
+      log,
+      enqueueWake: (item) => { if (!durableAgent) throw new Error('唤醒队列不可用'); return durableAgent.enqueueOrchestratorWake(item); },
+      dispatch: async (input) => {
+        if (!durableAgent) return { error: '派活通道不可用' };
+        const projectPath = await orchestratorProjectPathOf(input.sessionId);
+        return durableAgent.enqueueLongTask({ sessionId: input.sessionId, prompt: input.prompt, label: input.label, projectPath });
+      },
+      cancelTask: async (taskId) => {
+        const rowId = orchestrator?.store.getState().tasks.find((t) => t.id === taskId)?.runId;
+        return rowId && durableAgent ? durableAgent.cancelDurableRun(rowId) : null;
+      },
+      projectIdOfSession: async (sessionId) => {
+        const p = await orchestratorProjectPathOf(sessionId);
+        if (!p) return null;
+        const hit = (await projects.listProjects().catch(() => [])).find((x) => x.path === p);
+        return hit?.id || null;
+      }
+    };
+    try {
+      orchestrator = await createOrchestrator(orchDeps);
+    } catch (error) {
+      log('[super-agent] 初始化失败（功能停用）：' + (error?.message || error));
+    }
     durableAgent = registerAgentIpc({
+      orchestrator,
       ipcMain,
       getWin,
       getHooksConfig: () => hooksConfig,
@@ -306,6 +348,11 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
       // 0.36.0：回合在跑时阻止系统睡眠（无头环境自动成空操作）
       keepAwake: await import(engineUrl('desktop/src/main/keep-awake.mjs')).then((m) => m.createKeepAwake({ log }), () => null)
     });
+    // durableAgent 已就绪：把它的运行时对象补给总控（state.mjs 每次调用都从 deps 读最新值）
+    if (orchestrator) {
+      Object.assign(orchDeps, { liveRuns: durableAgent.liveRuns, askUsers: durableAgent.askUsers, bgTasks: durableAgent.bgTasks || null, permissions });
+      try { orchestrator.registerIpc(ipcMain); } catch (error) { log('[super-agent] IPC 注册失败：' + (error?.message || error)); }
+    }
   }
 
   return {
@@ -320,6 +367,7 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
     getHooksConfig: () => hooksConfig,
     mcp,
     syncMcp,
+    get orchestrator() { return orchestrator; },
     startDurableRuns: () => durableAgent?.start(),
     enqueueWakeup: (item) => {
       if (!durableAgent) throw new Error('定时唤醒队列不可用');

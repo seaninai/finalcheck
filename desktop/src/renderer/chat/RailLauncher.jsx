@@ -9,6 +9,8 @@ import { t } from '../i18n/core.mjs';
 import { TaskRow } from '../components/BgTasksPanel.jsx';
 import { bgChipSummary } from '../lib/bg-tasks-view.mjs';
 import { formatAgo, formatEvery } from '../lib/app-helpers.mjs';
+// 0.42.0 Super-Agent 入口文案走 SA_TEXT（非 t('字面量')），与看板同一份
+import { SA_TEXT } from '../lib/orchestrator-view.mjs';
 
 function IconGlobe() {
   return (
@@ -37,7 +39,9 @@ export function RailLauncher({ onChoose, bgCount = 0 }) {
   const items = [
     { kind: 'browser', icon: <IconGlobe />, title: t('浏览器'), desc: t('打开网页，或预览你正在做的应用') },
     { kind: 'files', icon: <IconFiles />, title: t('文件'), desc: t('搜项目里的文件，在这里预览') },
-    { kind: 'tasks', icon: <IconTerminal />, title: t('后台任务'), desc: bgCount ? t('{n} 个后台任务，看实时输出', { n: bgCount }) : t('后台命令的终端输出、子代理的报告') }
+    { kind: 'tasks', icon: <IconTerminal />, title: t('后台任务'), desc: bgCount ? t('{n} 个后台任务，看实时输出', { n: bgCount }) : t('后台命令的终端输出、子代理的报告') },
+    // 0.42.0 Super-Agent（总控）看板：单例 tab（chooseFromLauncher 已有归约逻辑）
+    { kind: 'superagent', icon: <span aria-hidden="true" className="text-[16px] leading-none">◎</span>, title: t(SA_TEXT.title), desc: t(SA_TEXT.launcherDesc) }
   ];
   return (
     <div data-testid="rail-launcher" className="flex-1 min-h-0 overflow-y-auto px-6 py-6 animate-[fadeIn_.16s_ease]">

@@ -120,6 +120,16 @@ export async function requestApproval({ callId, tool, summary, target = null, se
  */
 export function pendingApprovalCount() { return pending.size; }
 
+/** 当前挂起的审批快照（Super-Agent 总控读它看「谁在等审批」；只读，不 resolve） */
+export function listPending() {
+  return [...pending.entries()].map(([callId, e]) => ({
+    callId,
+    tool: e.tool,
+    summary: e.summary,
+    sessionId: e.scope?.sessionId ?? null
+  }));
+}
+
 export function decide(callId, decision) {
   const entry = pending.get(String(callId || ''));
   if (!entry) return false;

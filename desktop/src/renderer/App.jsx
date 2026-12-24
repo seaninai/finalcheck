@@ -12,7 +12,7 @@ import { filterAskCardsByTrace, hideAskTracesForCards } from './lib/ask-cards.mj
 import { applyAgentEvent, mergeTraceIntoEvents } from './lib/process-events.mjs';
 import { RightRail } from './chat/RightRail.jsx';
 // 0.32.0 右栏多标签归约（产物 / 内嵌浏览器 / 子代理并存）
-import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
+import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher, openSuperAgentTab } from './lib/rail-tabs.mjs';
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
 import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
@@ -321,6 +321,16 @@ export default function App() {
   // 0.39.0 P0：事件回调里要判断「右栏现在折没折」——走 ref，避免闭包读到旧值
   const railCollapsedRef = useRef(railCollapsed);
   railCollapsedRef.current = railCollapsed;
+  // 0.42.0 Super-Agent（总控）设置：{ enabled, name, avatarPath, avatarDataUrl, sessionId }
+  // 主进程是权威值：挂载时拉一次 + 订阅 onChanged（主进程 set 之后也会推，两边不会不同步）
+  const [superAgent, setSuperAgent] = useState(null);
+  useEffect(() => {
+    if (!y?.superAgent?.get) return undefined;
+    let alive = true;
+    Promise.resolve(y.superAgent.get()).then((r) => { if (alive && r && typeof r === 'object') setSuperAgent(r); }).catch(() => {});
+    const off = y.superAgent.onChanged?.((p) => { if (alive && p && typeof p === 'object') setSuperAgent(p); });
+    return () => { alive = false; try { off?.(); } catch { /* 取消订阅失败不影响卸载 */ } };
+  }, [y]);
   // 0.39.0 P0：把 rail 认领到当前会话。
   // rail-open 事件只对当前会话生效，但 activeId 还没提交时 railSessionRef 仍是上一个会话——
   // 那会儿新建的 tab 会被下面那个 useLayoutEffect 当成旧会话的存档收走、再换成本会话的空右栏
@@ -735,6 +745,27 @@ export default function App() {
       setMessages((prev) => [...prev, { role: 'notice', content: t('打开会话失败：{msg}', { msg: e?.message || e }) }]);
       refreshSessions(projectId || activeProjectIdRef.current);
     }
+  };
+
+  // 0.42.0 Super-Agent（总控）：点左栏那一行 → 打开总控会话（主进程开/找会话，返回 sessionId）；
+  // 已在跑的那条会话不重新读盘（openSession 内部已用 shouldReloadSessionFromDisk 判过）。
+  const openSuperAgent = async () => {
+    try {
+      const r = await y?.superAgent?.open?.();
+      if (r?.sessionId) await openSession(r.sessionId);
+      const next = await y?.superAgent?.get?.();
+      if (next && typeof next === 'object') setSuperAgent(next);
+    } catch (e) {
+      // 打不开就说一句（同 openSession 的失败提示口径）
+      setMessages((prev) => [...prev, { role: 'notice', content: t('打开会话失败：{msg}', { msg: e?.message || e }) }]);
+    }
+  };
+  // 0.42.0 左栏「看板」→ 右栏开 Super-Agent tab（单例）并展开右栏
+  // 与 openRailLauncher 同一套：先把右栏认领给当前会话（否则跨会话时 railBelongsToSession=false 不显示）
+  const openSuperAgentPanel = () => {
+    railSessionRef.current = activeId ?? null;
+    setRail((cur) => openSuperAgentTab(cur));
+    setRailCollapsed(false);
   };
 
   // 0.35 手机访问：另一端发起的回合，这边正看着那个会话 → 用和「页面重载后接回」同一条路接上
@@ -2417,6 +2448,7 @@ export default function App() {
         onOpenRowMenu={(x, y2, s, p) => { setMoveOpen(false); setRowMenu({ x, y: y2, session: s, project: p }); }}
         onSettings={() => setPage('settings')}
         onMobileSettings={() => setPage('settings-mobile')}
+        superAgent={superAgent} onOpenSuperAgent={openSuperAgent} onOpenSuperAgentPanel={openSuperAgentPanel}
       />}
 
       {/* ---- 主区 + 右侧产物预览 ----
