@@ -272,6 +272,23 @@ test('0.42.1：唤醒包 / 自动回复不上屏，只留真人对话 + 对应�
   assert.deepEqual(filterSuperAgentChat(undefined), []);
   assert.deepEqual(filterSuperAgentChat(null), []);
 
+  // 0.42.1：一整段「唤醒回合」都不上屏——唤醒包可能伴随多个 assistant 消息（工具回合 / 总结多段），
+  // 直到下一个真人 user 消息之前的 assistant 全部丢弃；按 source 字段也能识别唤醒包
+  const multi = [
+    { role: 'user', content: '帮我盯着' },
+    { role: 'assistant', content: '好。' },
+    { role: 'user', content: '唤醒事件正文…', source: 'super-agent-wake' }, // 不是以【Super-Agent 唤醒】开头也认（source 识别）
+    { role: 'assistant', content: '自动回复 1' },
+    { role: 'assistant', content: '自动回复 2' },
+    { role: 'assistant', content: '自动回复 3' },
+    { role: 'user', content: '再问一句' },
+    { role: 'assistant', content: '真人这轮的回复。' }
+  ];
+  const shown2 = filterSuperAgentChat(multi);
+  assert.deepEqual(shown2.map((m) => m.content), ['帮我盯着', '好。', '再问一句', '真人这轮的回复。']);
+  assert.equal(shown2.some((m) => String(m.content).includes('自动回复')), false);
+  assert.equal(isAutoWakeMessage({ role: 'user', content: 'x', source: 'super-agent-wake' }), true, 'source 字段也识别');
+
   // 左栏那一行的副标题 / 未读数字徽标
   assert.equal(SA_TEXT.awaitingApproval, '{title}等你批准');
   const summary = buildSuperAgentRowSummary({

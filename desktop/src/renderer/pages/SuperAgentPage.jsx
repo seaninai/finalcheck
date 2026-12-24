@@ -224,29 +224,24 @@ export default function SuperAgentPage({
 
   const stop = async () => { try { await y?.cancelChat?.(sessionId); } catch { /* 忽略 */ } };
 
-  const approve = (card) => {
-    // 批准 = 给 Super-Agent 发一句「批准继续：{标题}」（复用同一条发送链路）
-    const text = t(SA_TEXT.approveSay, { title: card.title });
-    if (!y?.agentChat || !sessionId) return;
-    setNote(t(SA_TEXT.approveSent));
-    setInput('');
-    setBusy(true);
-    pendingRef.current = true;
-    setPending(true);
-    const wire = [...buildSendHistory(messages).wire, { role: 'user', content: text }];
-    setMessages((prev) => [
-      ...prev,
-      { role: 'user', content: text },
-      { role: 'assistant', content: '', streaming: true }
-    ]);
-    void (async () => {
-      try {
-        await y.agentChat(wire, [], sessionId, {});
-      } catch { /* 失败不报红：下一轮刷新会把真实结果带回来 */ }
-      pendingRef.current = false;
-      setPending(false);
-      if (aliveRef.current) { setBusy(false); await load(); }
-    })();
+  // 0.42.1：「批准继续」= 主进程把这个计划里待复核的任务重新派回原会话（不是发消息给总控）。
+  // 按钮只发起回合，不替用户做权限决定（权限审批条仍由所属会话自己处理）。
+  const [approvingId, setApprovingId] = useState('');
+  const approve = async (card) => {
+    const planId = card?.planId || card?.id || '';
+    if (!planId || !y?.superAgent?.approve || approvingId) return;
+    setNote('');
+    setApprovingId(planId);
+    try {
+      const r = await y.superAgent.approve(planId);
+      if (!aliveRef.current) return;
+      if (r && r.ok) setNote(t(SA_TEXT.approveSent));
+      else setNote(String(r?.error || t(SA_TEXT.saveFailed, { msg: 'approve' })));
+    } catch (e) {
+      if (aliveRef.current) setNote(t(SA_TEXT.saveFailed, { msg: e?.message || e }));
+    } finally {
+      if (aliveRef.current) setApprovingId('');
+    }
   };
 
   // 对话区：只留真人发的 + Super-Agent 对它的回复（唤醒包 / 自动回复不上屏）

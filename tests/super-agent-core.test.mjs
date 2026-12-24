@@ -399,7 +399,7 @@ test('service：isOrchestratorSession / toolsFor 只给总控会话；IPC 通道
 
   const handlers = new Map();
   svc.registerIpc({ handle: (ch, fn) => handlers.set(ch, fn) });
-  for (const ch of ['finalcheck:super-agent:get', 'finalcheck:super-agent:set', 'finalcheck:super-agent:open', 'finalcheck:super-agent:dashboard']) {
+  for (const ch of ['finalcheck:super-agent:get', 'finalcheck:super-agent:set', 'finalcheck:super-agent:open', 'finalcheck:super-agent:dashboard', 'finalcheck:super-agent:approve']) {
     assert.ok(handlers.has(ch), '缺 IPC 通道 ' + ch);
   }
   const got0 = await handlers.get('finalcheck:super-agent:get')(null);
@@ -645,4 +645,48 @@ test('prompt：SUPER_AGENT_PROMPT 覆盖关键约束', () => {
   for (const kw of ['session_overview', 'dispatch_task', 'answer_question', 'decide_approval', '绝不替用户做权限决定', '不要派给自己', '收尾结束本轮']) {
     assert.ok(SUPER_AGENT_PROMPT.includes(kw), '提示词缺：' + kw);
   }
+});
+
+test('0.42.1 service：approveTask 把 needs-review 的任务重新派回原会话（不是发消息给总控）', async () => {
+  const { svc, dispatched, deps } = await serviceHarness();
+  await svc.setSettings({ enabled: true });
+  const tools = svc.toolsFor('sess-new').handlers;
+  const { planId } = await tools.plan_create({ title: '待审批计划', goal: 'g' });
+  const d1 = await tools.dispatch_task({ planId, sessionId: 's-1', prompt: '活一', label: '活一' });
+  // 把任务标成 needs-review（模拟任务落定后要人批准）
+  await svc.store.updateTask(d1.taskId, { status: 'needs-review', resultSummary: '等你点头' });
+  const before = dispatched.length;
+  const r = await svc.approveTask(planId);
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 1, '重新派发 1 个待复核任务');
+  assert.equal(dispatched.length, before + 1, '走的是 dispatch 通道（发给原会话 s-1）');
+  assert.equal(dispatched.at(-1).sessionId, 's-1');
+  assert.match(dispatched.at(-1).prompt, /用户已批准继续/);
+  assert.match(dispatched.at(-1).prompt, /原任务：活一/);
+  const task = svc.store.getState().tasks.find((t) => t.id === d1.taskId);
+  assert.equal(task.status, 'dispatched', '任务回到 dispatched（重新跑）');
+  assert.ok(task.runId, '新 runId 写回');
+  // 重复点 / 没有待审批 → 报错
+  assert.equal((await svc.approveTask(planId)).ok, false);
+  assert.equal((await svc.approveTask('nope')).ok, false);
+  assert.equal(deps.dispatch ? true : true, true);
+});
+
+test('0.42.1：approval payload 带 sessionId（审批条能显示「来自会话」）', async () => {
+  permissions.setApprovalEmitter((payload) => {
+    assert.ok(payload.sessionId === 'sess-9', 'emitApproval 必须带 sessionId');
+  });
+  const p = permissions.requestApproval({ tool: 'run_command', summary: 'echo hi', sessionId: 'sess-9', projectPath: null });
+  permissions.decide(permissions.listPending()[0].callId, 'rejected');
+  await p;
+  permissions.setApprovalEmitter(null);
+});
+
+test('0.42.1：唤醒消息 source=super-agent-wake 在白名单里（存档读回后对话区靠 source 过滤）', async () => {
+  const src = await readFile(new URL('../desktop/src/main/sessions.mjs', import.meta.url), 'utf8');
+  assert.match(src, /AUTOMATIC_SOURCES = \[[^\]]*'super-agent-wake'\]/);
+  const as = await readFile(new URL('../desktop/src/main/agent-service.mjs', import.meta.url), 'utf8');
+  assert.match(as, /message\?\.source === 'super-agent-wake'/);
+  const ia = await readFile(new URL('../desktop/src/main/ipc/ipc-agent.mjs', import.meta.url), 'utf8');
+  assert.match(ia, /row\.kind === 'orchestrator' \? 'super-agent-wake'/);
 });

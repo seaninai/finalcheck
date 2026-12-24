@@ -326,30 +326,35 @@ export function buildDashboardModel(snapshot, now = null) {
 /** 唤醒事件注入的 user 消息前缀（主进程 orchestrator/policy.mjs 的 composeWakePrompt 开头） */
 export const WAKE_MESSAGE_PREFIX = '【Super-Agent 唤醒】';
 
+/** 唤醒事件注入的 user 消息来源（主进程 sessions.mjs 的 AUTOMATIC_SOURCES 之一） */
+export const WAKE_MESSAGE_SOURCE = 'super-agent-wake';
+
 /** 是不是主进程唤醒 Super-Agent 时塞进去的 user 消息（不是人发的） */
 export function isAutoWakeMessage(message) {
   const m = message && typeof message === 'object' ? message : {};
   if (m.role !== 'user') return false;
+  if (m.source === WAKE_MESSAGE_SOURCE) return true;
   return String(m.content ?? '').trim().startsWith(WAKE_MESSAGE_PREFIX);
 }
 
 /**
  * 对话区只显示「人发的 + Super-Agent 对这段话的回复」。
- * 唤醒包（【Super-Agent 唤醒】…）与紧跟它的那条自动回复都不上屏——
+ * 唤醒包（【Super-Agent 唤醒】…）以及它后面那一整段自动回合的回复都不上屏——
+ * 整个「唤醒回合」从唤醒的 user 消息到下一个真人 user 消息之前全部跳过：
  * 它们只以右侧任务进度卡片 / 折叠汇报行的形式出现。
  * notice / 其它 role 行同样不进对话区。
  */
 export function filterSuperAgentChat(messages) {
   const list = Array.isArray(messages) ? messages : [];
   const out = [];
-  let skipReply = false;
+  let inAutoTurn = false; // 正在跳过一段自动唤醒回合（唤醒包 + 它的全部 assistant 回复）
   for (const raw of list) {
     const m = raw && typeof raw === 'object' ? raw : null;
     if (!m) continue;
-    if (isAutoWakeMessage(m)) { skipReply = true; continue; }
+    if (isAutoWakeMessage(m)) { inAutoTurn = true; continue; }
     if (m.role !== 'user' && m.role !== 'assistant') continue;
-    if (m.role === 'assistant' && skipReply) { skipReply = false; continue; }
-    if (m.role === 'user') skipReply = false;
+    if (m.role === 'user') { inAutoTurn = false; out.push(m); continue; }
+    if (inAutoTurn) continue;
     out.push(m);
   }
   return out;

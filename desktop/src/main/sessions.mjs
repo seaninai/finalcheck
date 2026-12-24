@@ -123,7 +123,7 @@ const defaultDir = () => process.env.FINALCHECK_SESSIONS_DIR
 const OK_ID = /^[a-f0-9-]{8,64}$/;
 // 系统自动写入的 user 消息来源（定时唤醒 / 后台任务 / 监听器）。只有这几种会被存档与读回，
 // 渲染层或模型传来的其它 source 一律丢弃——来源决定压缩时这条消息算用户指令还是系统记录。
-const AUTOMATIC_SOURCES = ['scheduled-wakeup', 'background-task', 'listener-event'];
+const AUTOMATIC_SOURCES = ['scheduled-wakeup', 'background-task', 'listener-event', 'super-agent-wake'];
 const SESSION_FILE = /^session-([a-f0-9-]{8,64})\.json$/;
 const DB_FILE = 'finalcheck.db';
 const SCHEMA_VERSION = '1';

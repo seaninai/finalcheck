@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('finalcheck', {
     set: (patch) => ipcRenderer.invoke('finalcheck:super-agent:set', patch),
     dashboard: () => ipcRenderer.invoke('finalcheck:super-agent:dashboard'),
     open: () => ipcRenderer.invoke('finalcheck:super-agent:open'),
+    approve: (planId) => ipcRenderer.invoke('finalcheck:super-agent:approve', planId),
     onChanged: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:super-agent:changed', h); return () => ipcRenderer.removeListener('finalcheck:super-agent:changed', h); }
   },
   confirmHost: (host) => ipcRenderer.invoke('finalcheck:confirm-host', host),

@@ -78,7 +78,7 @@ function IconPlanMode() {
 export default function Composer({
   y, input, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks, editing, dragging, busy, stopping, steering, compacting,
   comments = [], onRemoveComment = null,
-  approval, queueItems, menu, providerMenu, permMode, ctxStats, skills, cfg, sessCfg, effortPos, activeId, onNotice,
+  approval, approvalSessionTitle = '', queueItems, menu, providerMenu, permMode, ctxStats, skills, cfg, sessCfg, effortPos, activeId, onNotice,
   slashIndex, setSlashIndex,
   inputRef, modelMenuRef,
   setDragging, setMenu, setProviderMenu, setEffortPos, setSessCfg, setCfg, setPermMode,
@@ -306,6 +306,11 @@ export default function Composer({
               <span>{t(approval.tool === 'edit_file' ? 'Agent 请求修改文件，需要你的授权' : approval.tool === 'write_file' ? 'Agent 请求写入文件，需要你的授权' : approval.tool === 'listener' ? 'Agent 请求创建监听器（以后会定时在后台执行这条命令），需要你的授权' : 'Agent 请求执行命令，需要你的授权')}</span>
               <span className="ml-auto text-[11px] font-normal text-mute/70">{t('120 秒内未处理将自动拒绝')}</span>
             </div>
+            {approvalSessionTitle ? (
+              <div data-testid="approval-session" className="mt-1 text-[11px] font-normal text-mute/65">
+                {t('来自会话：{name}', { name: approvalSessionTitle })}
+              </div>
+            ) : null}
             <div data-testid="approval-summary"
               className="glass-card mt-2 rounded-xl px-3 py-2 font-mono text-xs text-ink/90 break-all whitespace-pre-wrap max-h-28 overflow-y-auto">
               {approval.summary || t('(空命令)')}

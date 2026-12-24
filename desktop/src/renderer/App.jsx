@@ -1381,6 +1381,17 @@ export default function App() {
     });
   }, [y]);
 
+  // 0.42.1：审批条上显示「来自会话：{名称}」——用 Super-Agent 看板那份会话列表（含所有项目）查标题
+  const approvalSessionTitle = (() => {
+    const sid = approval && typeof approval === 'object' ? String(approval.sessionId || '') : '';
+    if (!sid) return '';
+    for (const p of (superAgentModel.model?.projects || [])) {
+      const hit = (p.sessions || []).find((s) => String(s.id) === sid);
+      if (hit) return String(hit.title || '').trim();
+    }
+    return '';
+  })();
+
   // 0.32.0：AI 或用户打开网页时，右栏自动跳到浏览器 tab。
   // 回合内的导航走 agent-event。独立的浏览器入口也绑定到发起时的会话。
   useEffect(() => {
@@ -2595,7 +2606,7 @@ export default function App() {
               planMode={!!planModes[activeId || '__draft__']}
               onTogglePlan={() => setPlanModes((m) => { const k = activeId || '__draft__'; return { ...m, [k]: !m[k] }; })}
               steering={!!steeringIds[activeId]}
-              approval={approval} queueItems={queueItems} menu={menu} providerMenu={providerMenu}
+              approval={approval} approvalSessionTitle={approvalSessionTitle} queueItems={queueItems} menu={menu} providerMenu={providerMenu}
               permMode={permMode} ctxStats={ctxStats} skills={skills} cfg={cfg} sessCfg={sessCfg}
               effortPos={effortPos} activeId={activeId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
               onNotice={pushNotice}

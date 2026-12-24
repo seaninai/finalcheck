@@ -353,12 +353,40 @@ export async function createOrchestrator(deps = {}) {
       };
     },
 
+    /**
+     * 0.42.1：「批准继续」——把这个计划里 needs-review 的任务重新派给原会话继续干。
+     * 不做权限决定，只是重新发起一个回合（和 dispatch_task 同一条持久任务链路）。
+     */
+    async approveTask(planId) {
+      const pid = String(planId || '').trim();
+      if (!pid) return { ok: false, error: '缺少 planId' };
+      const state = store.getState();
+      const tasks = state.tasks.filter((t) => t && t.planId === pid && t.status === 'needs-review');
+      if (!tasks.length) return { ok: false, error: '这个计划里没有待批准的任务' };
+      if (typeof deps.dispatch !== 'function') return { ok: false, error: '派活通道不可用' };
+      let count = 0;
+      for (const t of tasks) {
+        if (!t.sessionId) continue;
+        const prompt = `用户已批准继续。先核对当前进度（会话历史与当前文件状态），再执行未完成的步骤；避免重复有副作用的操作。\n原任务：${String(t.prompt || '').slice(0, 6000)}`;
+        try {
+          const sent = await deps.dispatch({ sessionId: t.sessionId, prompt, label: t.label, planId: pid, taskId: t.id });
+          const runId = sent?.id ?? sent?.row?.id ?? sent?.item?.id ?? null;
+          await store.updateTask(t.id, { status: 'dispatched', runId, resultSummary: '' }).catch(() => {});
+          count += 1;
+        } catch (e) { log('[super-agent] approveTask 派活失败：' + (e?.message || e)); }
+      }
+      if (!count) return { ok: false, error: '重新派活失败（通道不可用或会话不存在）' };
+      await store.addInbox(pid, { kind: 'approve', text: `用户批准继续：${count} 个待复核任务已重新派发`, at: nowMs() }).catch(() => {});
+      return { ok: true, planId: pid, count };
+    },
+
     registerIpc(ipcMain) {
       if (!ipcMain?.handle) return;
       ipcMain.handle('finalcheck:super-agent:get', () => api.payload());
       ipcMain.handle('finalcheck:super-agent:set', (_e, patch = {}) => api.setSettings(patch || {}));
       ipcMain.handle('finalcheck:super-agent:open', () => api.open());
       ipcMain.handle('finalcheck:super-agent:dashboard', () => api.dashboard());
+      ipcMain.handle('finalcheck:super-agent:approve', (_e, planId) => api.approveTask(planId));
     },
 
     /** 测试/诊断用：计划终态汇总 */

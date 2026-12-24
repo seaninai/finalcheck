@@ -2534,7 +2534,8 @@ export function registerAgentIpc({
       // （要紧贴着 issue 原文），这里不再加指令前缀。
       const source = row.kind === 'wakeup' ? 'scheduled-wakeup'
         : row.kind === 'background' ? 'background-task'
-        : row.kind === 'listener' ? 'listener-event' : undefined;
+        : row.kind === 'listener' ? 'listener-event'
+        : row.kind === 'orchestrator' ? 'super-agent-wake' : undefined;
       const directive = source === 'scheduled-wakeup'
         ? '【定时唤醒】到点了，这是你之前设的提醒，按下面要做的事正常完成（和用户发消息时一样可以用全部工具）：\n'
         : source === 'background-task' ? '【后台任务】这是系统事件，请检查任务状态并汇报。\n' : '';
