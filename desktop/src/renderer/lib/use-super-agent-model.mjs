@@ -7,10 +7,18 @@ import { buildTaskProgressModel, buildSuperAgentRowSummary } from './orchestrato
 
 const POLL_MS = 5000;
 
+// 0.42.2：轮询结果只在「真变了」时才写 state（去掉秒级变化的 at 字段再比），
+// 否则每 5 秒一次 setState 会把整个 App（包括消息列表）重渲一遍 → 切会话/打字都卡。
+function snapshotSignature(s) {
+  if (!s || typeof s !== 'object') return '';
+  try { const { at: _at, ...rest } = s; return JSON.stringify(rest); } catch { return ''; }
+}
+
 export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS } = {}) {
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState('');
   const aliveRef = useRef(true);
+  const sigRef = useRef('');
   const hasApi = !!(y && y.superAgent && typeof y.superAgent.dashboard === 'function');
 
   const pull = useCallback(async () => {
@@ -18,7 +26,12 @@ export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS } 
     try {
       const r = await y.superAgent.dashboard();
       if (!aliveRef.current) return;
-      setSnapshot(r && typeof r === 'object' ? r : {});
+      const next = r && typeof r === 'object' ? r : {};
+      const sig = snapshotSignature(next);
+      if (sig !== sigRef.current) {
+        sigRef.current = sig;
+        setSnapshot(next);
+      }
       setError('');
     } catch (e) {
       if (aliveRef.current) setError(String(e?.message || e));

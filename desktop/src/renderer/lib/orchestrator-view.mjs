@@ -534,13 +534,17 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
   for (const key of TASK_GROUP_KEYS) groups[key].sort(byRecent);
   reports.sort((a, b) => (b.at || 0) - (a.at || 0) || String(a.id).localeCompare(String(b.id)));
 
-  // 会话概览复用 buildDashboardModel（「全部会话」tab 用）；总控会话本身不出现在列表里
+  // 会话概览复用 buildDashboardModel（「全部会话」tab 已删，仅用于会话计数）；总控会话本身不出现在列表里
   const dash = buildDashboardModel(snap, ref);
   const projects = dash.projects.map((p) => ({
     ...p,
     sessions: withoutSuperAgentSessions(p.sessions, sid)
   }));
   const settings = dash.settings;
+  // 0.42.2：dashboard 不再扫全部会话（sessions=[]），「统管 N 个工作区」按 projects 条数算，
+  //        superAgentProjectId 直接用主进程传来的。
+  const workspaceCount = rawProjects.length || projects.length;
+  const superAgentProjectFromSnapshot = String(snap.superAgentProjectId ?? '') || superAgentProjectId;
 
   return {
     approval: groups.approval,
@@ -557,12 +561,12 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
       projects: projects.length,
       sessions: projects.reduce((n, p) => n + p.sessions.length, 0)
     },
-    workspaceCount: projects.length,
+    workspaceCount,
     settings,
     at,
     refTime: ref,
     superAgentSessionId: sid || null,
-    superAgentProjectId
+    superAgentProjectId: superAgentProjectFromSnapshot
   };
 }
 

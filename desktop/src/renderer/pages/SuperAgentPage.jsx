@@ -135,7 +135,6 @@ export default function SuperAgentPage({
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
   const [note, setNote] = useState('');
-  const [tab, setTab] = useState('active');           // active | all
   const [archivedOpen, setArchivedOpen] = useState(false);
   const aliveRef = useRef(true);
   const pendingRef = useRef(false);
@@ -350,16 +349,6 @@ export default function SuperAgentPage({
           <aside className="w-[340px] shrink-0 flex flex-col min-h-0">
             <div className="shrink-0 flex items-center gap-2 px-4 pt-4 pb-2">
               <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</h3>
-              <div className="shrink-0 flex items-center gap-1 rounded-lg bg-lift/[0.05] p-0.5" role="tablist">
-                {[['active', SA_TEXT.tabActive], ['all', SA_TEXT.tabAll]].map(([k, label]) => (
-                  <button key={k} type="button" role="tab" aria-selected={tab === k}
-                    data-testid={`sa-tab-${k}`} onClick={() => setTab(k)}
-                    className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
-                      tab === k ? 'bg-lift/[0.10] text-ink' : 'text-mute/55 hover:text-ink'}`}>
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
             </div>
 
             <div data-testid="sa-progress" className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
@@ -369,9 +358,7 @@ export default function SuperAgentPage({
                 </div>
               ) : null}
 
-              {tab === 'all' ? (
-                <AllSessionsTab model={model} onOpenTaskSession={onOpenTaskSession} />
-              ) : emptyAll ? (
+              {emptyAll ? (
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
                   {t(SA_TEXT.emptyProgress)}<br />{t(SA_TEXT.emptyProgressHint)}
                 </div>
@@ -445,37 +432,5 @@ export default function SuperAgentPage({
   );
 }
 
-/** 「全部会话」tab：按项目分组列出会话（总控会话自身已在上游剔除） */
-function AllSessionsTab({ model, onOpenTaskSession }) {
-  const projects = (model?.projects || []).filter((p) => p.sessions.length > 0);
-  if (projects.length === 0) {
-    return (
-      <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
-        {t(SA_TEXT.noSessions)}
-      </div>
-    );
-  }
-  return (
-    <div data-testid="sa-all-sessions">
-      {projects.map((p) => (
-        <div key={p.projectId || p.name} className="mb-3">
-          <GroupTitle count={p.sessions.length}>{p.name}</GroupTitle>
-          <div className="space-y-1">
-            {p.sessions.map((s) => (
-              <button key={s.id} type="button" data-testid="sa-session"
-                data-session-id={s.id} data-status={s.statusKey}
-                onClick={() => onOpenTaskSession?.(s.id, p.projectId)}
-                className="w-full text-left rounded-lg px-2 py-1.5 hover:bg-lift/[0.05] transition-colors">
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink/85">{s.title}</span>
-                  {s.timeText ? <span className="shrink-0 text-[10px] text-mute/40 tabular-nums">{t(s.timeText)}</span> : null}
-                </div>
-                <div className="mt-0.5 text-[10.5px] text-mute/55">{t(s.statusLabel)}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
+/* 0.42.2：「全部会话」tab 已删除（用户：「右侧栏的全部会话按钮去掉，我压根不需要在这里看」）。
+   任务进度面板只保留派出去的任务；要找你自己的会话直接用左侧栏。 */

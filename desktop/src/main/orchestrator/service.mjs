@@ -326,7 +326,26 @@ export async function createOrchestrator(deps = {}) {
 
     async dashboard() {
       const s = store.getState();
-      const rows = await overview(stateDeps());
+      // 0.42.2：不再扫全部会话（overview 要逐个项目开 SQLite 列会话，13 个工作区 × 几十个会话 每 5 秒扫一次 → 切会话卡死）。
+      // 看板只显示派出去的任务（plans/tasks），只需要项目名 + 排班项目 id，都是内存/小文件。
+      let projectList = [];
+      try { projectList = (await deps.projects?.listProjects?.()) || []; } catch { projectList = []; }
+      const projects = projectList.filter((p) => p && typeof p.id === 'string').map((p) => ({
+        projectId: p.id,
+        project: typeof p.name === 'string' && p.name ? p.name : String(p.path || p.id),
+        path: typeof p.path === 'string' ? p.path : '',
+        sessions: [],
+        tasks: s.tasks.filter((t) => t.projectId === p.id).map((t) => ({
+          id: t.id, planId: t.planId, sessionId: t.sessionId, label: t.label,
+          status: t.status, resultSummary: t.resultSummary, updatedAt: t.updatedAt
+        })),
+        projectState: s.projects[p.id] || { state: 'idle', note: '', at: 0 }
+      }));
+      let superAgentProjectId = '';
+      const ownSid = s.sessionId || '';
+      if (ownSid && typeof deps.projectIdOfSession === 'function') {
+        try { superAgentProjectId = (await deps.projectIdOfSession(ownSid)) || ''; } catch { superAgentProjectId = ''; }
+      }
       const plans = s.plans.map((p) => ({
         ...p,
         tasks: s.tasks.filter((t) => t.planId === p.id).map((t) => ({
@@ -336,18 +355,11 @@ export async function createOrchestrator(deps = {}) {
         })),
         inbox: s.inbox.filter((e) => e.planId === p.id).slice(-50)
       }));
-      const projects = rows.map((r) => ({
-        ...r,
-        tasks: s.tasks.filter((t) => t.projectId === r.projectId).map((t) => ({
-          id: t.id, planId: t.planId, sessionId: t.sessionId, label: t.label,
-          status: t.status, resultSummary: t.resultSummary, updatedAt: t.updatedAt
-        })),
-        projectState: s.projects[r.projectId] || { state: 'idle', note: '', at: 0 }
-      }));
       return {
         settings: { enabled: s.enabled, name: s.name, avatarDataUrl: await store.getAvatarDataUrl() },
         at: Date.now(),
         projects,
+        superAgentProjectId,
         // 扁平版（前端要按项目分组时可用）：plans 里的 tasks 带 projectId / sessionId
         plans
       };

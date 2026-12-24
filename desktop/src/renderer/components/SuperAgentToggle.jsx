@@ -8,7 +8,38 @@ import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { SA_TEXT } from '../lib/orchestrator-view.mjs';
 
-export const AVATAR_MAX_BYTES = 256 * 1024; // 头像 dataURL 体积上限：超了不静默截断，明确说一句
+export const AVATAR_MAX_BYTES = 4 * 1024 * 1024; // 0.42.2：从 256KB 提到 4MB（手机拍的图常 >256KB，用户报「头像换不了」）；选完会在本地缩到 128px 再传
+const AVATAR_SIDE = 128; // 缩略边长（px）
+
+/** 把选中的图片缩到 128×128 PNG dataURL（大图也变几十 KB；失败回退原图） */
+function shrinkAvatar(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve('');
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      if (!raw.startsWith('data:')) { resolve(''); return; }
+      const img = new Image();
+      img.onerror = () => resolve(raw);
+      img.onload = () => {
+        try {
+          const side = Math.min(AVATAR_SIDE, img.width || AVATAR_SIDE, img.height || AVATAR_SIDE);
+          const canvas = document.createElement('canvas');
+          canvas.width = AVATAR_SIDE; canvas.height = AVATAR_SIDE;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { resolve(raw); return; }
+          // 居中裁剪成正方形
+          const sx = Math.max(0, (img.width - side) / 2), sy = Math.max(0, (img.height - side) / 2);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, AVATAR_SIDE, AVATAR_SIDE);
+          const out = canvas.toDataURL('image/png');
+          resolve(out && out.startsWith('data:image/') ? out : raw);
+        } catch { resolve(raw); }
+      };
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 const DEFAULT_NAME = 'Super-Agent';
 
@@ -29,7 +60,6 @@ export default function SuperAgentToggle({ y, superAgent = null, summary = null,
 
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
 
-  const enabled = me?.enabled === true;
   const name = String(me?.name ?? '').trim() || DEFAULT_NAME;
   const avatar = typeof me?.avatarDataUrl === 'string' ? me.avatarDataUrl : '';
   // 副标题 + 徽标：App 那边用 buildSuperAgentRowSummary(model) 算好（纯函数，已单测）
@@ -58,7 +88,7 @@ export default function SuperAgentToggle({ y, superAgent = null, summary = null,
     }
   };
 
-  const toggle = (ev) => { ev?.stopPropagation?.(); void call({ enabled: !enabled }); };
+  // 0.42.2：开关已从这一行撤掉（行只作入口），toggle 不再使用；保留 enabled 给副标题缩略
 
   // 点这一行 → 进 Super-Agent 独立整页（不是打开普通会话）
   const openRow = () => { onOpenSuperAgent?.(); };
@@ -69,7 +99,7 @@ export default function SuperAgentToggle({ y, superAgent = null, summary = null,
     void call({ name: next }, t(SA_TEXT.nameSaved));
   };
 
-  const pickAvatar = (ev) => {
+  const pickAvatar = async (ev) => {
     const file = ev?.target?.files?.[0];
     if (ev?.target) ev.target.value = ''; // 同一个文件能再选一次
     if (!file) return;
@@ -77,19 +107,14 @@ export default function SuperAgentToggle({ y, superAgent = null, summary = null,
       setNote(t(SA_TEXT.avatarTooBig, { k: Math.round(AVATAR_MAX_BYTES / 1024) }));
       return;
     }
-    const reader = new FileReader();
-    reader.onerror = () => { if (aliveRef.current) setNote(t(SA_TEXT.avatarReadFailed)); };
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!dataUrl.startsWith('data:')) { if (aliveRef.current) setNote(t(SA_TEXT.avatarReadFailed)); return; }
-      // dataURL 比文件本身大约多 33%（base64）：读完再复核一次体积
-      if (dataUrl.length > Math.ceil(AVATAR_MAX_BYTES * 4 / 3) + 64) {
-        if (aliveRef.current) setNote(t(SA_TEXT.avatarTooBig, { k: Math.round(AVATAR_MAX_BYTES / 1024) }));
-        return;
-      }
+    setBusy(true);
+    try {
+      const dataUrl = await shrinkAvatar(file);
+      if (!dataUrl) { if (aliveRef.current) setNote(t(SA_TEXT.avatarReadFailed)); return; }
       void call({ avatarDataUrl: dataUrl }, t(SA_TEXT.avatarSaved));
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      if (aliveRef.current) setBusy(false);
+    }
   };
 
   return (
@@ -114,15 +139,7 @@ export default function SuperAgentToggle({ y, superAgent = null, summary = null,
             {badge}
           </span>
         ) : null}
-        {/* 开关：关着也能开/关 */}
-        <button type="button" role="switch" aria-checked={enabled} disabled={busy}
-          data-testid="super-agent-switch" onClick={toggle}
-          title={enabled ? t(SA_TEXT.turnOff) : t(SA_TEXT.turnOn)}
-          className={`shrink-0 relative w-7 h-4 rounded-full transition-colors disabled:opacity-60 ${
-            enabled ? 'bg-gold/70' : 'bg-lift/[0.12]'}`}>
-          <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-ink/90 transition-all ${
-            enabled ? 'left-[14px]' : 'left-0.5'}`} />
-        </button>
+        {/* 0.42.2：开关从行里撤掉（用户：「把开关放在这里，丑到炸」）——这一行只作入口，开关在 Super-Agent 页面右上角「自动监听」；关着也能点开页面。 */}
         {/* 改名 / 换头像：平时不露出（悬停才出现），不占这一行的视觉 */}
         <button type="button" data-testid="super-agent-settings"
           onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); setNote(''); }}
