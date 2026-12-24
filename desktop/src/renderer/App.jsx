@@ -332,11 +332,27 @@ export default function App() {
   // 0.42.0 Super-Agent（总控）设置：{ enabled, name, avatarPath, avatarDataUrl, sessionId }
   // 主进程是权威值：挂载时拉一次 + 订阅 onChanged（主进程 set 之后也会推，两边不会不同步）
   const [superAgent, setSuperAgent] = useState(null);
+  // 0.42.0 首次点开关：主进程会新建「总控会话」——侧栏列表得跟着刷新，否则那条会话要等下次切项目才出现
+  // （refreshSessions 定义在下方；用 ref 存最新函数，避免 effect 依赖顺序问题）
+  const refreshSessionsRef = useRef(null);
   useEffect(() => {
     if (!y?.superAgent?.get) return undefined;
     let alive = true;
-    Promise.resolve(y.superAgent.get()).then((r) => { if (alive && r && typeof r === 'object') setSuperAgent(r); }).catch(() => {});
-    const off = y.superAgent.onChanged?.((p) => { if (alive && p && typeof p === 'object') setSuperAgent(p); });
+    const prevSessionId = { current: null };
+    Promise.resolve(y.superAgent.get()).then((r) => {
+      if (!alive || !r || typeof r !== 'object') return;
+      prevSessionId.current = r.sessionId || null;
+      setSuperAgent(r);
+    }).catch(() => {});
+    const off = y.superAgent.onChanged?.((p) => {
+      if (!alive || !p || typeof p !== 'object') return;
+      setSuperAgent(p);
+      // 主进程新建/换了总控会话 → 刷新当前项目的会话列表，让侧栏立刻出现那一行
+      if (p.sessionId && p.sessionId !== prevSessionId.current) {
+        prevSessionId.current = p.sessionId;
+        try { refreshSessionsRef.current?.(); } catch { /* 刷新失败不阻断 */ }
+      }
+    });
     return () => { alive = false; try { off?.(); } catch { /* 取消订阅失败不影响卸载 */ } };
   }, [y]);
   // 0.39.0 P0：把 rail 认领到当前会话。
@@ -476,6 +492,8 @@ export default function App() {
       return list;
     } catch { return []; }
   };
+  // 0.42.0：Super-Agent 的 onChanged 回调要能触发刷新（它在 effect 里先于本定义注册）——把最新函数挂到 ref 上
+  refreshSessionsRef.current = refreshSessions;
 
   // 刷新某个项目：当前项目沿用 sessions.list()（和聊天区同一份事实源），
   // 别的项目走只读 IPC（finalcheck:projects:sessions），不切当前项目、不动环境变量。
