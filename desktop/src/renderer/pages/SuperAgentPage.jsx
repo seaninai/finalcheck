@@ -266,7 +266,7 @@ export default function SuperAgentPage({
     || (model.approval.length === 0 && model.running.length === 0 && model.completed.length === 0 && model.archived.length === 0);
 
   return (
-    <div data-testid="sa-page" className="flex-1 min-h-0 flex flex-col">
+    <div data-testid="sa-page" className="flex-1 min-h-0 flex flex-col overflow-hidden">
       {/* 顶部：头像 + 名字 + 「统管 N 个工作区」+ 右侧「自动监听」开关 */}
       <div className="shrink-0 flex items-center gap-2.5 px-5 h-14 border-b border-edge/60">
         {avatar
@@ -297,7 +297,7 @@ export default function SuperAgentPage({
       ) : (
         <div className="flex-1 min-h-0 flex">
           {/* ---- 左列：对话 ---- */}
-          <section className="flex-1 min-w-0 flex flex-col border-r border-edge/60">
+          <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
             <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
               {shown.length === 0 ? (
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">

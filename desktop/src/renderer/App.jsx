@@ -2533,7 +2533,7 @@ export default function App() {
           relative 是必需的：窗口不够宽时右栏降级为浮层（absolute right-0），
           浮层相对这块定位，不再把正文压没。 */}
       <div className="relative flex-1 min-w-0 flex min-h-0">
-      <main className="chat-veil flex-1 min-w-0 flex flex-col">
+      <main className="chat-veil flex-1 min-w-0 min-h-0 flex flex-col">
         {!y && (
           <div className="m-4 mb-0 rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-300 text-sm px-4 py-3 transition-all duration-200">
             {t('请在 Electron 中运行：当前未检测到 window.finalcheck（浏览器直开），仅展示 UI 壳，功能不可用。')}
