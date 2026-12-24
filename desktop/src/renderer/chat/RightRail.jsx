@@ -18,10 +18,9 @@ import { ArtifactPanel } from './ArtifactPanel.jsx';
 import { SubagentPanel } from './SubagentPanel.jsx';
 import { BrowserPane } from './BrowserPane.jsx';
 import { RailLauncher, RailFiles, RailTasks } from './RailLauncher.jsx';
-// 0.42.0 Super-Agent（总控）看板：右栏里的一个 tab
-import { SuperAgentDashboard } from './SuperAgentDashboard.jsx';
 
-const KIND_ICON = { artifact: '▤', browser: '🌐', subagent: '◈', launcher: '＋', files: '▭', tasks: '›_', superagent: '◎' };
+// 0.42.1：Super-Agent 不再走右栏 tab（改成独立整页），KIND_ICON 回到 0.41.3 的 6 个
+const KIND_ICON = { artifact: '▤', browser: '🌐', subagent: '◈', launcher: '＋', files: '▭', tasks: '›_' };
 
 /** 右栏折叠图标：竖线 + 面板 + 左右箭头（与 TitleBar 的侧栏图标同一套语言） */
 function IconRailToggle({ collapsed }) {
@@ -273,7 +272,6 @@ export function RightRail({
         {active?.kind === 'launcher' && <RailLauncher onChoose={onChooseLaunch} bgCount={bgCount} />}
         {active?.kind === 'files' && <RailFiles key={sessionId} y={y} sessionId={sessionId} onOpenFile={onOpenFile} />}
         {active?.kind === 'tasks' && <RailTasks key={sessionId} y={y} sessionId={sessionId} onOpenStep={onOpenStep} />}
-        {active?.kind === 'superagent' && <SuperAgentDashboard y={y} />}
       </div>
       </div>
     </aside>

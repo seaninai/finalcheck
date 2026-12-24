@@ -4,6 +4,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createFlag } from './lib/flag-store.mjs';
 import SettingsPage from './pages/SettingsPage.jsx';
+// 0.42.1 Super-Agent 独立整页（page === 'superagent'）：不再走右栏 tab
+import SuperAgentPage from './pages/SuperAgentPage.jsx';
+import { useSuperAgentModel } from './lib/use-super-agent-model.mjs';
+import { SA_TEXT } from './lib/orchestrator-view.mjs';
 import { api } from './lib/ui.jsx';
 import { mergeRunningRun, shouldReloadSessionFromDisk } from './lib/session-restore.mjs';
 import { acceptRunPacket, createReattachPoller, reattachedRun } from './lib/agent-resume.mjs';
@@ -12,7 +16,7 @@ import { filterAskCardsByTrace, hideAskTracesForCards } from './lib/ask-cards.mj
 import { applyAgentEvent, mergeTraceIntoEvents } from './lib/process-events.mjs';
 import { RightRail } from './chat/RightRail.jsx';
 // 0.32.0 右栏多标签归约（产物 / 内嵌浏览器 / 子代理并存）
-import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher, openSuperAgentTab } from './lib/rail-tabs.mjs';
+import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
 import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
@@ -549,9 +553,16 @@ export default function App() {
     try { const list = unwrapIpc(await y.projects.list()); setProjects(list); return list; } catch { return []; }
   };
 
-  // 「自动打开」只挑未归档会话：归档的默认看不见，也就不该被打开；
-  // 整个项目都归档了就停在新会话页（用户 2026-11-10 反馈：点项目不该跳回一条已归档的对话）
-  const firstOpenable = (list) => (Array.isArray(list) ? list.find((x) => !x.archived) : null) || null;
+  // 0.42.1：总控会话不进任何会话列表，也不该被「自动打开」（切项目 / 启动 / 删会话后）
+  const superAgentSessionId = String(superAgent?.sessionId || '');
+  const firstOpenable = (list) => (
+    Array.isArray(list)
+      ? list.find((x) => !x.archived && String(x.id) !== superAgentSessionId)
+      : null
+  ) || null;
+
+  // 0.42.1 Super-Agent 模型（独立整页的「任务进度」+ 左栏那一行的副标题/徽标）
+  const superAgentModel = useSuperAgentModel(y, superAgent?.sessionId || null);
 
   // 当前项目默认展开；显式状态优先（可同时展开多个 Workspace）
   const isProjectExpanded = (p) => {
@@ -773,25 +784,36 @@ export default function App() {
     }
   };
 
-  // 0.42.0 Super-Agent（总控）：点左栏那一行 → 打开总控会话（主进程开/找会话，返回 sessionId）；
-  // 已在跑的那条会话不重新读盘（openSession 内部已用 shouldReloadSessionFromDisk 判过）。
+  // 0.42.1 Super-Agent：点左栏那一行 → 进独立整页（page === 'superagent'），不再打开普通会话。
+  // 总控会话还没建（开关没开过）时先让主进程建一个，页面才有会话数据可读。
   const openSuperAgent = async () => {
+    setPage('superagent');
     try {
-      const r = await y?.superAgent?.open?.();
-      if (r?.sessionId) await openSession(r.sessionId);
-      const next = await y?.superAgent?.get?.();
-      if (next && typeof next === 'object') setSuperAgent(next);
+      let cur = await y?.superAgent?.get?.();
+      if (!cur?.sessionId) {
+        await y?.superAgent?.open?.();
+        cur = await y?.superAgent?.get?.();
+      }
+      if (cur && typeof cur === 'object') setSuperAgent(cur);
     } catch (e) {
-      // 打不开就说一句（同 openSession 的失败提示口径）
-      setMessages((prev) => [...prev, { role: 'notice', content: t('打开会话失败：{msg}', { msg: e?.message || e }) }]);
+      // 建会话失败：页面自己空态就行（不把总控会话当普通会话打开，也不往聊天流里塞 notice）
+      pushNotice?.(t('打开会话失败：{msg}', { msg: e?.message || e }));
     }
   };
-  // 0.42.0 左栏「看板」→ 右栏开 Super-Agent tab（单例）并展开右栏
-  // 与 openRailLauncher 同一套：先把右栏认领给当前会话（否则跨会话时 railBelongsToSession=false 不显示）
-  const openSuperAgentPanel = () => {
-    railSessionRef.current = activeId ?? null;
-    setRail((cur) => openSuperAgentTab(cur));
-    setRailCollapsed(false);
+  // 0.42.1 独立整页的「自动监听」开关
+  const toggleSuperAgentListen = async (next) => {
+    try {
+      const r = await y?.superAgent?.set?.({ enabled: !!next });
+      if (r && typeof r === 'object') setSuperAgent(r);
+    } catch (e) {
+      pushNotice?.(t(SA_TEXT.saveFailed, { msg: e?.message || e }));
+    }
+  };
+  // 0.42.1 任务卡片上的「进入会话查看」→ 回到对话页并打开那个会话
+  const openTaskSession = async (sessionId, projectId = null) => {
+    if (!sessionId) return;
+    const pid = projectId || projectIdOfSession(sessionId) || activeProjectIdRef.current;
+    await openSession(sessionId, pid);
   };
 
   // 0.35 手机访问：另一端发起的回合，这边正看着那个会话 → 用和「页面重载后接回」同一条路接上
@@ -2478,7 +2500,7 @@ export default function App() {
       {/* ---- 左栏（液态玻璃）：设置/用量页改全屏布局，不露会话侧栏 ---- */}
       {/* 侧栏始终挂载：折叠用宽度过渡而不是卸载——卸载会让主区瞬间跳 212px，
           没有任何过渡；而且侧栏里的滚动位置/展开状态都会丢。 */}
-      {page === 'chat' && <Sidebar
+      {(page === 'chat' || page === 'superagent') && <Sidebar
         collapsed={sidebarCollapsed}
         y={y} booted={booted} page={page} projects={projects} activeProjectId={activeProjectId}
         activeId={activeId} sessions={sessions} projectSessions={projectSessions}
@@ -2492,7 +2514,8 @@ export default function App() {
         onOpenRowMenu={(x, y2, s, p) => { setMoveOpen(false); setRowMenu({ x, y: y2, session: s, project: p }); }}
         onSettings={() => setPage('settings')}
         onMobileSettings={() => setPage('settings-mobile')}
-        superAgent={superAgent} onOpenSuperAgent={openSuperAgent} onOpenSuperAgentPanel={openSuperAgentPanel}
+        superAgent={superAgent} onOpenSuperAgent={openSuperAgent}
+        superAgentSummary={superAgentModel.summary} superAgentProjectId={superAgentModel.model?.superAgentProjectId || ''}
       />}
 
       {/* ---- 主区 + 右侧产物预览 ----
@@ -2587,6 +2610,17 @@ export default function App() {
               onGoSettings={() => setPage('settings')}
             />
           </>
+        ) : page === 'superagent' ? (
+          /* 0.42.1 Super-Agent 独立整页：两栏（左对话 + 右任务进度），不再是右栏 tab */
+          <SuperAgentPage
+            y={y}
+            superAgent={superAgent}
+            model={superAgentModel.model}
+            error={superAgentModel.error}
+            hasApi={superAgentModel.hasApi}
+            onToggleListen={toggleSuperAgentListen}
+            onOpenTaskSession={openTaskSession}
+          />
         ) : (
           <SettingsPage
             onBack={() => setPage('chat')}

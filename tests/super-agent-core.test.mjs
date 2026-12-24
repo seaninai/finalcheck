@@ -361,7 +361,7 @@ test('tools：answer_question / decide_approval 只转述、非法决策拒绝',
 
 /* ---------------- service：IPC 形状 / 唤醒合并 / cap ---------------- */
 
-async function serviceHarness() {
+async function serviceHarness(overrides = {}) {
   const root = await tmpDir('svc');
   const sent = [];
   const wakes = [];
@@ -385,7 +385,8 @@ async function serviceHarness() {
     wakeDebounceMs: 120000, // 测试里手动 flushWakes()
     enqueueWake: async (item) => { wakes.push(item); wakeSeq += 1; return { id: 'sa-wake-' + wakeSeq }; },
     dispatch: async (input) => { dispatched.push(input); dispatchSeq += 1; return { ok: true, item: { id: 'long-' + dispatchSeq } }; },
-    cancelTask: async () => ({ cancelled: true })
+    cancelTask: async () => ({ cancelled: true }),
+    ...overrides
   };
   const svc = await createOrchestrator(deps);
   return { root, svc, deps, sent, wakes, dispatched };
@@ -476,16 +477,19 @@ test('service：小完成只记账 → 计划全终态合并唤醒一次；等�
   assert.equal(svc.planSummary(planId).allTerminal, true);
   assert.equal(st.plans.find((p) => p.id === planId).wakeCount, 1);
 
-  // 等待回答 / 审批：直接进同一批，不依赖计划
-  svc.onAskUser({ callId: 'ask-9', sessionId: 's-idle', question: '要跑测试吗？' });
-  svc.onApproval({ callId: 'ap-9', tool: 'run_command', summary: 'npm test', sessionId: 's-idle' });
+  // 等待回答 / 审批：只有总控派出去、还在跑的任务会话才进唤醒批次
+  const t4 = await tools.dispatch_task({ planId, sessionId: 's-4', prompt: '活四', label: '活四' });
+  assert.equal(t4.ok, true);
+  svc.onAskUser({ callId: 'ask-9', sessionId: 's-4', question: '要跑测试吗？' });
+  svc.onApproval({ callId: 'ap-9', tool: 'run_command', summary: 'npm test', sessionId: 's-4' }); // 同会话冷却内 → 不再唤醒一次
+  svc.onApproval({ callId: 'ap-10', tool: 'run_command', summary: 'rm -rf', sessionId: 's-idle' }); // 普通会话 → 不唤醒总控
   await svc.flushWakes();
   assert.equal(wakes.length, 2);
   assert.match(wakes[1].prompt, /ask-9/);
-  assert.match(wakes[1].prompt, /ap-9/);
-  assert.match(wakes[1].prompt, /共 2 条事件/);
-  // 等待类事件没有 planId → 不占计划的唤醒配额
-  assert.equal(svc.store.getState().plans.find((p) => p.id === planId).wakeCount, 1);
+  assert.match(wakes[1].prompt, /共 1 条事件/, '同一会话一串审批只留一条事件');
+  assert.equal(/ap-10/.test(wakes[1].prompt), false, '普通会话的审批绝不能进总控唤醒');
+  // 等待类事件带 planId → 计入计划的唤醒配额（cap 才真的管得住）
+  assert.equal(svc.store.getState().plans.find((p) => p.id === planId).wakeCount, 2);
   assert.ok(deps);
 });
 
@@ -510,6 +514,82 @@ test('service：唤醒次数到 cap(10) 后只记账并标 capped，不再入队
   const capped = st.inbox.filter((e) => e.planId === planId && e.capped === true);
   assert.ok(capped.length >= 1, '应记一条 capped 收件箱');
   assert.equal(st.plans.find((p) => p.id === planId).wakeCount, MAX_WAKES_PER_PLAN);
+});
+
+test('service：普通会话的审批/提问不唤醒总控（只有 dispatched/running 任务的会话才进批次）', async () => {
+  const { svc, wakes } = await serviceHarness();
+  await svc.setSettings({ enabled: true });
+  const tools = svc.toolsFor('sess-new').handlers;
+  const { planId } = await tools.plan_create({ title: '静音', goal: 'g' });
+  const t1 = await tools.dispatch_task({ planId, sessionId: 's-1', prompt: '活一', label: '活一' });
+  // 普通会话（未派活）：审批 / 提问都不能唤醒总控
+  svc.onApproval({ callId: 'ap-x', tool: 'run_command', summary: 'rm -rf', sessionId: 's-other' });
+  svc.onAskUser({ callId: 'ask-x', sessionId: 's-other', question: '要用哪个？' });
+  // 没有 sessionId 的审批（老 payload 形状）一律不唤醒
+  svc.onApproval({ callId: 'ap-nosid', tool: 'run_command', summary: 'x' });
+  assert.equal(svc.wakeBatchSize(), 0, '这些问题不该进唤醒批次');
+  await svc.flushWakes();
+  assert.equal(wakes.length, 0);
+
+  // 任务已终态后，同一会话的审批也不该再唤醒（不再有未终态 task）
+  const runOf = (id) => svc.store.getState().tasks.find((t) => t.id === id).runId;
+  await svc.onDurableFinished({ id: runOf(t1.taskId), kind: 'long' }, 'completed', null, { result: { answer: '完' } });
+  await svc.flushWakes();
+  const before = wakes.length;
+  svc.onApproval({ callId: 'ap-done', tool: 'run_command', summary: 'y', sessionId: 's-1' });
+  await svc.flushWakes();
+  assert.equal(wakes.length, before, '任务终态后该会话的审批不再唤醒总控');
+});
+
+test('service：同一任务会话连续多条审批 → 只 enqueue 一次；callId 不重复推', async () => {
+  let clock = 1000000;
+  const { svc, wakes } = await serviceHarness({ now: () => clock, wakeDebounceMs: 120000 });
+  await svc.setSettings({ enabled: true });
+  const tools = svc.toolsFor('sess-new').handlers;
+  const { planId } = await tools.plan_create({ title: '一串审批', goal: 'g' });
+  const t = await tools.dispatch_task({ planId, sessionId: 's-busy', prompt: '跑一堆命令', label: '活' });
+  assert.equal(t.ok, true);
+
+  // 同一条活的 5 条审批，都在同一批里 → 只留 1 条事件、只 enqueue 1 次
+  for (let i = 0; i < 5; i += 1) {
+    svc.onApproval({ callId: 'ap-' + i, tool: 'run_command', summary: 'cmd' + i, sessionId: 's-busy' });
+  }
+  await svc.flushWakes();
+  assert.equal(wakes.length, 1, '同会话一串审批只唤醒 1 次');
+  assert.match(wakes[0].prompt, /共 1 条事件/);
+  // 同一 callId 再推一次 → 去重，不再进批
+  assert.equal(svc.wakeBatchSize(), 0);
+  svc.onApproval({ callId: 'ap-0', tool: 'run_command', summary: 'cmd0', sessionId: 's-busy' });
+  await svc.flushWakes();
+  assert.equal(wakes.length, 1, '同一 callId 只推一次');
+
+  // 60s 冷却窗口内的新审批也不再唤醒总控（用户自己能看见确认条）
+  clock += 1000;
+  svc.onApproval({ callId: 'ap-cooldown', tool: 'run_command', summary: '晚 1s', sessionId: 's-busy' });
+  await svc.flushWakes();
+  assert.equal(wakes.length, 1, '冷却期内不重复唤醒');
+  // 过了冷却窗口 → 允许再唤醒一次（一串很长的活最多十几秒一次，不会每条一次）
+  clock += 61000;
+  svc.onApproval({ callId: 'ap-later', tool: 'run_command', summary: '过点了', sessionId: 's-busy' });
+  await svc.flushWakes();
+  assert.equal(wakes.length, 2, '过冷却窗口后允许再唤醒一次');
+  assert.match(wakes[1].prompt, /ap-later/);
+});
+
+test('service：审批/提问事件带 planId → 受计划 wakeCount 上限约束，到 cap 只记 capped 不唤醒', async () => {
+  const { svc, wakes } = await serviceHarness();
+  await svc.setSettings({ enabled: true });
+  const tools = svc.toolsFor('sess-new').handlers;
+  const { planId } = await tools.plan_create({ title: '配额', goal: 'g' });
+  await tools.dispatch_task({ planId, sessionId: 's-cap', prompt: '干活', label: '活' });
+  await svc.store.updatePlan(planId, { wakeCount: MAX_WAKES_PER_PLAN });
+
+  svc.onApproval({ callId: 'ap-capped', tool: 'run_command', summary: 'npm test', sessionId: 's-cap' });
+  await svc.flushWakes();
+  assert.equal(wakes.length, 0, '计划已到唤醒上限 → 审批事件也不再唤醒');
+  const st = svc.store.getState();
+  assert.equal(st.plans.find((p) => p.id === planId).wakeCount, MAX_WAKES_PER_PLAN);
+  assert.ok(st.inbox.some((e) => e.planId === planId && e.capped === true), '应记一条 capped 收件箱');
 });
 
 test('service：onRunSettled 处理没有 runId 的前台任务；停用后不唤醒', async () => {

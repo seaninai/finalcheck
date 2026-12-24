@@ -73,11 +73,41 @@ export const SA_TEXT = Object.freeze({
   planCount: '{n} 个',
   noPlans: '还没有计划',
   noTasks: '还没有任务',
-  launcherDesc: 'Super-Agent 看板：哪些会话在跑、在等谁，计划与任务进度',
+  // 0.42.1 独立页面（整页，不再是右栏 tab）
+  back: '返回会话',
+  workspaces: '统管 {n} 个工作区',
+  autoWatch: '自动监听',
+  progressTitle: '任务进度',
+  tabActive: '活跃',
+  tabAll: '全部会话',
+  groupApproval: '待审批',
+  groupRunning: '运行中',
+  groupCompleted: '最近完成',
+  groupArchived: '已归档会话',
+  groupSessions: '会话',
+  approve: '批准继续',
+  approveSay: '批准继续：{title}',
+  completedLine: '{project}，用时 {d}',
+  openSession: '进入会话查看',
+  stepsText: '{done}/{total} 步',
+  durationText: '用时 {d}',
+  reportLine: '来自 {project}「{label}」的自动汇报',
+  reportLineHint: '自动汇报只在这里留一行，不铺进对话里',
+  reportWithProject: '来自 {project}「{label}」的自动汇报',
+  placeholder: '交代任务，或问进度…',
+  send: '发送',
+  stop: '停止',
+  emptyProgress: '还没有派出去的任务',
+  emptyProgressHint: '跟 Super-Agent 说一句要它办的事，进度会出现在这里。',
+  emptyChat: '还没有对话。在下面交代一个任务开始。',
+  noSessionHint: '打开「自动监听」后会自动建一个总控会话。',
+  awaitingApproval: '{title}等你批准',
+  runningNow: '正在处理 {n} 个任务',
+  unreadNow: '有 {n} 条新进展',
+  idleNow: '待命中',
+  approveSent: '已发出批准，等 Super-Agent 继续',
   // 左栏开关块
   blockLabel: 'Super-Agent 总控',
-  openPanelTitle: '打开 Super-Agent 看板（右栏）',
-  openPanel: '看板',
   turnOn: '开启 Super-Agent',
   turnOff: '关闭 Super-Agent',
   settingsToggle: '改名 / 换头像',
@@ -283,4 +313,272 @@ export function buildDashboardModel(snapshot, now = null) {
     },
     refTime: ref
   };
+}
+
+/* ======================================================================
+ * 0.42.1：Super-Agent 独立整页（不再挂在右栏 tab 上）的纯逻辑
+ *   ① 总控会话要从会话列表里彻底消失     → withoutSuperAgentSessions
+ *   ② 唤醒包 / 自动回复不进对话区         → filterSuperAgentChat
+ *   ③ plans/tasks → 右栏「任务进度」卡片  → buildTaskProgressModel
+ *   ④ 左栏那一行的副标题 / 未读数字       → buildSuperAgentRowSummary
+ * ====================================================================== */
+
+/** 唤醒事件注入的 user 消息前缀（主进程 orchestrator/policy.mjs 的 composeWakePrompt 开头） */
+export const WAKE_MESSAGE_PREFIX = '【Super-Agent 唤醒】';
+
+/** 是不是主进程唤醒 Super-Agent 时塞进去的 user 消息（不是人发的） */
+export function isAutoWakeMessage(message) {
+  const m = message && typeof message === 'object' ? message : {};
+  if (m.role !== 'user') return false;
+  return String(m.content ?? '').trim().startsWith(WAKE_MESSAGE_PREFIX);
+}
+
+/**
+ * 对话区只显示「人发的 + Super-Agent 对这段话的回复」。
+ * 唤醒包（【Super-Agent 唤醒】…）与紧跟它的那条自动回复都不上屏——
+ * 它们只以右侧任务进度卡片 / 折叠汇报行的形式出现。
+ * notice / 其它 role 行同样不进对话区。
+ */
+export function filterSuperAgentChat(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const out = [];
+  let skipReply = false;
+  for (const raw of list) {
+    const m = raw && typeof raw === 'object' ? raw : null;
+    if (!m) continue;
+    if (isAutoWakeMessage(m)) { skipReply = true; continue; }
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    if (m.role === 'assistant' && skipReply) { skipReply = false; continue; }
+    if (m.role === 'user') skipReply = false;
+    out.push(m);
+  }
+  return out;
+}
+
+/** 侧栏 / 顶部计数要去掉的：总控会话本身（它只在左栏顶部那一行 + 独立页面里） */
+export function withoutSuperAgentSessions(list, superAgentSessionId) {
+  const rows = Array.isArray(list) ? list : [];
+  const sid = String(superAgentSessionId ?? '').trim();
+  if (!sid) return rows.slice();
+  return rows.filter((s) => String(s?.id ?? '') !== sid);
+}
+
+/** 耗时文案（纯函数）：卡片上的「6 分钟」这类 */
+export function durationTextOf(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const sec = Math.floor(n / 1000);
+  if (sec < 60) return '刚刚';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} 分钟`;
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return `${hour} 小时`;
+  return `${Math.floor(hour / 24)} 天`;
+}
+
+const TASK_STEP_MARK = Object.freeze({ done: '✓', pending: '○', failed: '✗', cancelled: '✗' });
+const TASK_GROUP_KEYS = Object.freeze(['approval', 'running', 'completed', 'archived']);
+/** 任务状态兜底：主进程 policy.normalizeTaskStatus 会给 done / needs-review / failed / cancelled / running；dispatched / 未知按「进行中」看 */
+function stepStatusOf(status) {
+  const s = String(status ?? '');
+  if (Object.prototype.hasOwnProperty.call(TASK_STATUS_LABEL, s)) return s;
+  if (s === 'dispatched' || s === 'completed') return 'running';
+  return 'pending';
+}
+const stepMarkOf = (status) => TASK_STEP_MARK[status] || '•';
+const REPORT_KINDS = new Set(['done', 'needs-review', 'failed', 'cancelled']);
+
+/**
+ * dashboard 快照 → 右栏「任务进度」面板模型。
+ *
+ * 映射规则（用户口径）：plan 的 tasks 是「步骤」，一个 plan 一张卡：
+ *   · 有 needs-review → 待审批
+ *   · 全部任务到终态（且至少一个 done）→ 最近完成
+ *   · pending / running（含 dispatched / 未知）→ 运行中
+ *   · plan 被取消 / dropped、或全失败 / 全取消 → 已归档
+ * 进度 = done 步数 / 总步数；每步带 mark（✓ / • / ○ / ✗）。
+ *
+ * @param {object|null} snapshot dashboard() 的返回值（可缺字段）
+ * @param {{superAgentSessionId?: string|null, now?: number|null}} [opts]
+ */
+export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, now = null } = {}) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const at = Number(snap.at) || 0;
+  const ref = Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : (at || Date.now());
+  const sid = String(superAgentSessionId ?? '').trim();
+  const rawProjects = Array.isArray(snap.projects) ? snap.projects : [];
+
+  const projectNames = new Map();
+  const projectIdBySession = new Map();
+  rawProjects.forEach((p, i) => {
+    if (!p || typeof p !== 'object') return;
+    const pid = String(p.projectId ?? '').trim() || `project-${i}`;
+    const name = String(p.project ?? '').trim()
+      || String(p.path ?? '').trim().split(/[\\/]+/).filter(Boolean).pop() || '未命名项目';
+    projectNames.set(pid, name);
+    for (const s of (Array.isArray(p.sessions) ? p.sessions : [])) {
+      if (s && s.id) projectIdBySession.set(String(s.id), pid);
+    }
+  });
+
+  const groups = { approval: [], running: [], completed: [], archived: [] };
+  const reports = [];
+  const rawPlans = Array.isArray(snap.plans) ? snap.plans : [];
+  // 总控会话挂在哪个项目下（侧栏未展开的项目只能用主进程的 sessionCount，得减掉这一条）
+  let superAgentProjectId = '';
+  if (sid) {
+    for (const p of rawProjects) {
+      const list = p && Array.isArray(p.sessions) ? p.sessions : [];
+      if (list.some((s) => String(s?.id ?? '') === sid)) { superAgentProjectId = String(p?.projectId ?? ''); break; }
+    }
+  }
+
+  for (const rawPlan of rawPlans) {
+    const plan = rawPlan && typeof rawPlan === 'object' ? rawPlan : null;
+    if (!plan) continue;
+    const rawTasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+    // 总控自己的会话不派活（主进程也挡了）：脏数据里出现就剔掉；整张卡都是自己的就不显示
+    const tasks = rawTasks.filter((x) => x && typeof x === 'object' && !(sid && String(x.sessionId ?? '') === sid));
+    if (rawTasks.length > 0 && tasks.length === 0) continue;
+
+    let updatedAt = Number(plan.updatedAt) || 0;
+    const steps = tasks.map((x, i) => {
+      const status = stepStatusOf(x.status);
+      updatedAt = Math.max(updatedAt, Number(x.updatedAt) || 0);
+      const label = String(x.label ?? '').trim()
+        || String(x.prompt ?? '').trim().slice(0, 80) || '未命名任务';
+      return {
+        id: String(x.id ?? `step-${i}`),
+        label,
+        status,
+        statusLabel: TASK_STATUS_LABEL[status],
+        mark: stepMarkOf(status),
+        summary: clampText(x.resultSummary ?? x.summary, 160),
+        sessionId: String(x.sessionId ?? ''),
+        projectId: String(x.projectId ?? ''),
+        updatedAt: Number(x.updatedAt) || 0
+      };
+    });
+
+    const total = steps.length;
+    const doneCount = steps.filter((s) => s.status === 'done').length;
+    const terminal = total > 0 && steps.every((s) => s.status === 'done' || s.status === 'failed' || s.status === 'cancelled');
+    const planStatus = String(plan.status || 'active');
+
+    let groupKey = 'running';
+    if (planStatus === 'cancelled' || planStatus === 'dropped') groupKey = 'archived';
+    else if (steps.some((s) => s.status === 'needs-review')) groupKey = 'approval';
+    else if (terminal) groupKey = doneCount > 0 ? 'completed' : 'archived';
+    if (!TASK_GROUP_KEYS.includes(groupKey)) groupKey = 'running';
+
+    const firstWithProject = steps.find((s) => s.projectId) || null;
+    const firstWithSession = steps.find((s) => s.sessionId) || null;
+    const projectId = firstWithProject?.projectId
+      || (firstWithSession ? projectIdBySession.get(firstWithSession.sessionId) : '')
+      || '';
+    const projectName = projectNames.get(projectId) || '';
+    const createdAt = Number(plan.createdAt) || 0;
+    const durationMs = (createdAt > 0 && updatedAt > 0) ? Math.max(0, updatedAt - createdAt) : 0;
+
+    const card = {
+      id: String(plan.id ?? `plan-${groups.approval.length + groups.running.length + groups.completed.length + groups.archived.length}`),
+      planId: String(plan.id ?? ''),
+      title: String(plan.title ?? '').trim() || '未命名计划',
+      goal: clampText(plan.goal, 200),
+      groupKey,
+      status: planStatus,
+      projectId,
+      projectName,
+      sessionId: firstWithSession?.sessionId || '',
+      steps,
+      progress: { done: doneCount, total, text: `${doneCount}/${total} 步` },
+      timeText: relTimeText(ref, updatedAt),
+      updatedAt,
+      createdAt,
+      durationMs,
+      durationText: durationTextOf(durationMs)
+    };
+    groups[groupKey].push(card);
+
+    for (const entry of (Array.isArray(plan.inbox) ? plan.inbox : [])) {
+      if (!entry || typeof entry !== 'object') continue;
+      const kind = String(entry.kind || '');
+      if (!REPORT_KINDS.has(kind)) continue;
+      const task = tasks.find((x) => String(x.id ?? '') === String(entry.taskId ?? '')) || null;
+      const taskLabel = String(task?.label ?? '').trim()
+        || clampText(task?.prompt, 60) || card.title;
+      const pid = String(task?.projectId ?? '') || projectId;
+      const projectName = projectNames.get(pid) || card.projectName;
+      const entryAt = Number(entry.at) || 0;
+      reports.push({
+        id: String(entry.id ?? `report-${reports.length}`),
+        planId: card.id,
+        taskId: String(entry.taskId ?? ''),
+        taskLabel,
+        projectName,
+        kind,
+        text: clampText(entry.text, 300),
+        sessionId: String(entry.sessionId ?? task?.sessionId ?? ''),
+        at: entryAt,
+        timeText: relTimeText(ref, entryAt)
+      });
+    }
+  }
+
+  const byRecent = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || String(a.id).localeCompare(String(b.id));
+  for (const key of TASK_GROUP_KEYS) groups[key].sort(byRecent);
+  reports.sort((a, b) => (b.at || 0) - (a.at || 0) || String(a.id).localeCompare(String(b.id)));
+
+  // 会话概览复用 buildDashboardModel（「全部会话」tab 用）；总控会话本身不出现在列表里
+  const dash = buildDashboardModel(snap, ref);
+  const projects = dash.projects.map((p) => ({
+    ...p,
+    sessions: withoutSuperAgentSessions(p.sessions, sid)
+  }));
+  const settings = dash.settings;
+
+  return {
+    approval: groups.approval,
+    running: groups.running,
+    completed: groups.completed,
+    archived: groups.archived,
+    reports: reports.slice(0, 8),
+    projects,
+    counts: {
+      approval: groups.approval.length,
+      running: groups.running.length,
+      completed: groups.completed.length,
+      archived: groups.archived.length,
+      projects: projects.length,
+      sessions: projects.reduce((n, p) => n + p.sessions.length, 0)
+    },
+    workspaceCount: projects.length,
+    settings,
+    at,
+    refTime: ref,
+    superAgentSessionId: sid || null,
+    superAgentProjectId
+  };
+}
+
+/**
+ * 左栏顶部那一行的副标题 + 未读数字徽标（纯函数）。
+ * 有一条等你批准 → 副标题「{标题}等你批准」、徽标=待审批数；否则给出在跑 / 新进展 / 待命。
+ * 返回值里的 subtitleKey 是 i18n key（中文原文），渲染层用 t(key, vars) 包一层。
+ */
+export function buildSuperAgentRowSummary(model) {
+  const m = model && typeof model === 'object' ? model : {};
+  const approval = Array.isArray(m.approval) ? m.approval : [];
+  const running = Array.isArray(m.running) ? m.running : [];
+  const reports = Array.isArray(m.reports) ? m.reports : [];
+  if (approval.length > 0) {
+    return { subtitleKey: SA_TEXT.awaitingApproval, subtitleVars: { title: approval[0].title }, badgeCount: approval.length };
+  }
+  if (running.length > 0) {
+    return { subtitleKey: SA_TEXT.runningNow, subtitleVars: { n: running.length }, badgeCount: 0 };
+  }
+  if (reports.length > 0) {
+    return { subtitleKey: SA_TEXT.unreadNow, subtitleVars: { n: reports.length }, badgeCount: reports.length };
+  }
+  return { subtitleKey: SA_TEXT.idleNow, subtitleVars: {}, badgeCount: 0 };
 }

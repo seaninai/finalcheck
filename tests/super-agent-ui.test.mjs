@@ -1,15 +1,19 @@
-// 0.42.0 Super-Agent（总控）渲染层纯逻辑测试：
+// 0.42.1 Super-Agent（总控）渲染层纯逻辑测试：
 //   · orchestrator-view.mjs：会话状态判定 / 排序 / plans 映射 / 空输入与缺字段容错
-//   · rail-tabs.mjs：openSuperAgentTab（单例 tab）/ railTabLabel('superagent')
+//   · orchestrator-view.mjs（0.42.1 新增）：总控会话过滤 / 对话过滤 / 任务进度模型 / 左栏行摘要
+//   · rail-tabs.mjs：superagent 已从右栏 kind 里撕掉（恢复 0.41.3 的 6 个 kind）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   buildDashboardModel, relTimeText, sessionStatusOf,
-  SESSION_STATUS_LABEL, TASK_STATUS_LABEL
+  SESSION_STATUS_LABEL, TASK_STATUS_LABEL,
+  SA_TEXT, buildTaskProgressModel, buildSuperAgentRowSummary,
+  filterSuperAgentChat, isAutoWakeMessage, withoutSuperAgentSessions,
+  durationTextOf, WAKE_MESSAGE_PREFIX
 } from '../desktop/src/renderer/lib/orchestrator-view.mjs';
 import {
-  emptyRail, openRailTab, openSuperAgentTab, railTabLabel, activeRailTab
+  RAIL_KINDS, emptyRail, openRailTab, railTabLabel, activeRailTab, openLauncherTab
 } from '../desktop/src/renderer/lib/rail-tabs.mjs';
 
 const NOW = 1_700_000_000_000;
@@ -185,25 +189,232 @@ test('orchestrator-view: 状态文案表齐全（中文 key 供 t() 翻译）', 
   assert.equal(SESSION_STATUS_LABEL.idle, '空闲');
 });
 
-test('rail-tabs: superagent 是单例 kind，重复打开不堆 tab 且切过去', () => {
-  let rail = openSuperAgentTab(emptyRail());
-  assert.equal(rail.tabs.length, 1);
-  assert.equal(rail.tabs[0].kind, 'superagent');
-  assert.equal(rail.tabs[0].key, 'superagent');
-  assert.equal(rail.activeKey, 'superagent');
-
-  // 先切到别的 tab，再开一次 superagent → 复用已有的、只是切回去
-  rail = openRailTab(rail, { kind: 'browser' }).rail;
-  assert.equal(rail.activeKey, 'browser');
-  rail = openSuperAgentTab(rail);
-  assert.equal(rail.tabs.filter((t) => t.kind === 'superagent').length, 1);
-  assert.equal(rail.activeKey, 'superagent');
-  assert.equal(activeRailTab(rail).kind, 'superagent');
+test('0.42.1：Super-Agent 不再是右栏 kind，RAIL_KINDS 回到 6 个（0.41.3 口径）', () => {
+  assert.deepEqual(RAIL_KINDS, ['artifact', 'browser', 'subagent', 'launcher', 'files', 'tasks']);
+  assert.equal(RAIL_KINDS.includes('superagent'), false, 'superagent 不得再当右栏 kind');
+  // 右栏归约层直接拒：拿 superagent 开 tab 不生成任何 tab
+  const r = openRailTab(emptyRail(), { kind: 'superagent' });
+  assert.equal(r.ok, false);
+  assert.equal(r.rail.tabs.length, 0);
+  // railTabLabel 不再有 superagent 专属分支：走「没标题的面板」兜底文案
+  assert.equal(railTabLabel({ kind: 'superagent' }), '面板');
+  assert.equal(railTabLabel({ kind: 'superagent', title: '随便写' }), '随便写');
+  // 其它 kind 不受影响
+  assert.equal(railTabLabel({ kind: 'subagent', title: '审查员' }), '审查员');
+  const launched = openLauncherTab(emptyRail());
+  assert.equal(activeRailTab(launched).kind, 'launcher');
 });
 
-test('rail-tabs: railTabLabel 给 superagent 中文/英文原文 Super-Agent', () => {
-  assert.equal(railTabLabel({ kind: 'superagent' }), 'Super-Agent');
-  assert.equal(railTabLabel({ kind: 'superagent', title: '随便写' }), 'Super-Agent', '固定文案，不跟 title');
-  // 有 title 的其它 kind 保持原行为（不被这次改动影响）
-  assert.equal(railTabLabel({ kind: 'subagent', title: '审查员' }), '审查员');
+/* ---------- 0.42.1 独立整页：总控会话过滤 / 对话过滤 / 任务进度模型 ---------- */
+
+const SA_SID = 'sa-session-1';
+
+function saSnap(projects, plans = []) {
+  return {
+    settings: { enabled: true, name: '小总', avatarDataUrl: '' },
+    at: NOW,
+    projects,
+    plans
+  };
+}
+
+test('0.42.1：总控会话从会话列表 / 缓存里彻底过滤掉（包括 dashboard 里那一份）', () => {
+  const list = [
+    { id: 's1', title: '部署接口服务' },
+    { id: SA_SID, title: 'Super-Agent' },
+    { id: 's2', title: '批量抓取' }
+  ];
+  assert.deepEqual(withoutSuperAgentSessions(list, SA_SID).map((s) => s.id), ['s1', 's2']);
+  // 传 null / 空串 → 原样返回（没开关时不能误删）
+  assert.deepEqual(withoutSuperAgentSessions(list, null).map((s) => s.id), ['s1', SA_SID, 's2']);
+  assert.deepEqual(withoutSuperAgentSessions(list, '').map((s) => s.id), ['s1', SA_SID, 's2']);
+  assert.deepEqual(withoutSuperAgentSessions(null, SA_SID), [], '空列表不报错');
+  // 新数组，不共享调用方的 list
+  const out = withoutSuperAgentSessions(list, SA_SID);
+  out.push({ id: 'x' });
+  assert.equal(list.length, 3);
+
+  // 任务进度模型内部的 sessions 也照滤（「全部会话」tab 用），并记住总控会话挂在哪个项目下
+  const m = buildTaskProgressModel(saSnap([
+    { projectId: 'p1', project: 'fcloud-fc', sessions: [{ id: 's1' }, { id: SA_SID }] },
+    { projectId: 'p2', project: 'rcw-geo', sessions: [{ id: 's2' }] }
+  ]), { superAgentSessionId: SA_SID, now: NOW });
+  assert.deepEqual(m.projects[0].sessions.map((s) => s.id), ['s1']);
+  assert.deepEqual(m.projects[1].sessions.map((s) => s.id), ['s2']);
+  assert.equal(m.superAgentSessionId, SA_SID);
+  assert.equal(m.superAgentProjectId, 'p1', '侧栏未展开项目靠它把 sessionCount 多出来的 1 减掉');
+  assert.equal(m.workspaceCount, 2, '顶部「统管 N 个工作区」');
+  assert.equal(m.counts.sessions, 2);
+});
+
+test('0.42.1：唤醒包 / 自动回复不上屏，只留真人对话 + 对应的 assistant 回复', () => {
+  const wake = `${WAKE_MESSAGE_PREFIX}本批共 3 条事件：任务 t1 已完成`;
+  assert.equal(isAutoWakeMessage({ role: 'user', content: wake }), true);
+  assert.equal(isAutoWakeMessage({ role: 'user', content: '现在进度怎么样？' }), false);
+  assert.equal(isAutoWakeMessage({ role: 'assistant', content: wake }), false, '只看 user 行');
+  assert.equal(isAutoWakeMessage(null), false);
+
+  const messages = [
+    { role: 'user', content: '现在各个项目进展怎么样？' },
+    { role: 'assistant', content: '两个任务在运行，一个等你审批。' },
+    { role: 'user', content: wake },
+    { role: 'assistant', content: '（自动回复）fcloud-fc 部署完成。' },
+    { role: 'notice', content: '提示类不进气泡' },
+    { role: 'user', content: '再帮我盯一下 rcw-geo' },
+    { role: 'assistant', content: '好。' }
+  ];
+  const shown = filterSuperAgentChat(messages);
+  assert.deepEqual(shown.map((m) => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.deepEqual(shown.map((m) => m.content), [
+    '现在各个项目进展怎么样？', '两个任务在运行，一个等你审批。', '再帮我盯一下 rcw-geo', '好。'
+  ]);
+  assert.equal(shown.some((m) => String(m.content).includes('自动回复')), false);
+  assert.deepEqual(filterSuperAgentChat(undefined), []);
+  assert.deepEqual(filterSuperAgentChat(null), []);
+
+  // 左栏那一行的副标题 / 未读数字徽标
+  assert.equal(SA_TEXT.awaitingApproval, '{title}等你批准');
+  const summary = buildSuperAgentRowSummary({
+    approval: [{ id: 'c1', title: '修复总控派发任务的权限问题' }, { id: 'c2', title: '另一个' }],
+    running: [], reports: []
+  });
+  assert.equal(summary.subtitleKey, SA_TEXT.awaitingApproval);
+  assert.deepEqual(summary.subtitleVars, { title: '修复总控派发任务的权限问题' });
+  assert.equal(summary.badgeCount, 2, '待审批数当徽标');
+  // 没审批有在跑 → 正在处理 N 个任务，不给徽标
+  const s2 = buildSuperAgentRowSummary({ approval: [], running: [{ id: 'r1' }], reports: [] });
+  assert.equal(s2.subtitleKey, SA_TEXT.runningNow);
+  assert.deepEqual(s2.subtitleVars, { n: 1 });
+  assert.equal(s2.badgeCount, 0);
+  // 只有自动汇报 → 新进展数字；什么都没有 → 待命中
+  const s3 = buildSuperAgentRowSummary({ approval: [], running: [], reports: [{ id: 'a' }, { id: 'b' }] });
+  assert.equal(s3.subtitleKey, SA_TEXT.unreadNow);
+  assert.equal(s3.badgeCount, 2);
+  assert.equal(buildSuperAgentRowSummary({}).subtitleKey, SA_TEXT.idleNow);
+});
+
+test('0.42.1：plans → 任务进度模型（待审批 / 运行中 / 最近完成 / 已归档）', () => {
+  const snap = saSnap(
+    [{ projectId: 'p1', project: 'fcloud-fc', sessions: [{ id: 's1' }, { id: 's2' }, { id: SA_SID }] }],
+    [
+      // 待审批：有 needs-review 步
+      { id: 'pl1', title: '修复总控派发任务的权限问题', status: 'active',
+        createdAt: NOW - 12 * 60_000, updatedAt: NOW - 60_000,
+        tasks: [
+          { id: 't1', sessionId: 's1', projectId: 'p1', label: '定位根因', status: 'done', updatedAt: NOW - 400_000 },
+          { id: 't2', sessionId: 's1', projectId: 'p1', label: '修改权限与审批归属', status: 'done', updatedAt: NOW - 300_000 },
+          { id: 't3', sessionId: 's1', projectId: 'p1', label: '运行测试', status: 'done', updatedAt: NOW - 200_000 },
+          { id: 't4', sessionId: 's1', projectId: 'p1', label: '提交并发布', status: 'needs-review',
+            resultSummary: '聊好了等你点头', updatedAt: NOW - 60_000 }
+        ],
+        inbox: [
+          { id: 'i1', taskId: 't4', sessionId: 's1', kind: 'needs-review', text: '等你批准提交', at: NOW - 60_000 },
+          { id: 'i2', taskId: 't1', sessionId: 's1', kind: 'intake', text: '派活记录', at: NOW - 500_000 }
+        ] },
+      // 运行中：pending / running 混合
+      { id: 'pl2', title: '批量抓取地区页面数据', status: 'active',
+        createdAt: NOW - 26 * 60_000, updatedAt: NOW - 30_000,
+        tasks: [
+          { id: 'a', sessionId: 's2', label: '生成地区清单', status: 'done', updatedAt: NOW - 900_000 },
+          { id: 'b', sessionId: 's2', label: '抓取页面', status: 'running', updatedAt: NOW - 30_000 },
+          { id: 'c', sessionId: 's2', label: '汇总报告', status: 'pending' }
+        ] },
+      // 运行中（另一条）：只有 dispatched / 未知 → 也算在跑
+      { id: 'pl2b', title: '制作本周短视频', status: 'active', createdAt: NOW - 8 * 60_000,
+        updatedAt: NOW - 10_000,
+        tasks: [
+          { id: 'x1', sessionId: 's2', label: '选题与脚本', status: 'dispatched', updatedAt: NOW - 10_000 },
+          { id: 'x2', sessionId: 's2', prompt: '合成视频', status: 'weird' }
+        ] },
+      // 最近完成：全部终态且至少一个 done
+      { id: 'pl3', title: '部署接口服务', status: 'active', createdAt: NOW - 6 * 60_000,
+        updatedAt: NOW - 20_000, tasks: [{ id: 'd', projectId: 'p1', label: '跑完', status: 'done', updatedAt: NOW - 20_000 }] },
+      // 已归档：plan 被取消
+      { id: 'pl4', title: '被取消的计划', status: 'cancelled',
+        tasks: [{ id: 'e', label: 'a', status: 'done' }] },
+      // 已归档：全失败 / 全取消
+      { id: 'pl5', title: '全失败的', status: 'active',
+        tasks: [{ id: 'f', label: 'a', status: 'failed' }, { id: 'g', label: 'b', status: 'cancelled' }] },
+      // 整张卡都是总控自己的会话 → 不显示
+      { id: 'pl6', title: '脏数据', status: 'active',
+        tasks: [{ id: 'h', sessionId: SA_SID, label: 'x', status: 'running' }] }
+    ]
+  );
+  const m = buildTaskProgressModel(snap, { superAgentSessionId: SA_SID, now: NOW });
+
+  assert.deepEqual(m.approval.map((c) => c.id), ['pl1']);
+  const appr = m.approval[0];
+  assert.equal(appr.title, '修复总控派发任务的权限问题');
+  assert.equal(appr.projectName, 'fcloud-fc');
+  assert.equal(appr.projectId, 'p1');
+  assert.equal(appr.sessionId, 's1');
+  assert.equal(appr.groupKey, 'approval');
+  assert.deepEqual(appr.progress, { done: 3, total: 4, text: '3/4 步' }, '进度 = done/total 步');
+  assert.deepEqual(appr.steps.map((s) => s.mark), ['✓', '✓', '✓', '•'], '步骤清单 ✓ / • / ○');
+  assert.deepEqual(appr.steps.map((s) => s.status), ['done', 'done', 'done', 'needs-review']);
+  assert.equal(appr.steps[3].label, '提交并发布');
+  assert.equal(appr.steps[3].summary, '聊好了等你点头');
+  assert.equal(appr.timeText, '1 分钟前', '卡片右上角是相对时间');
+  assert.ok(appr.durationMs > 0);
+
+  assert.deepEqual(m.running.map((c) => c.id), ['pl2b', 'pl2'], '同组按 updatedAt 降序');
+  const runA = m.running.find((c) => c.id === 'pl2');
+  assert.equal(runA.projectName, 'fcloud-fc', 'projectId 缺时靠 sessionId 反查项目名');
+  assert.deepEqual(runA.progress, { done: 1, total: 3, text: '1/3 步' });
+  assert.deepEqual(runA.steps.map((s) => s.mark), ['✓', '•', '○'], 'done ✓ / 运行中 • / 待做 ○');
+  assert.deepEqual(runA.steps.map((s) => s.status), ['done', 'running', 'pending']);
+  const runB = m.running.find((c) => c.id === 'pl2b');
+  assert.deepEqual(runB.steps.map((s) => s.status), ['running', 'pending'], 'dispatched 当 running、未知当 pending');
+  assert.equal(runB.steps[1].label, '合成视频', '缺 label 用 prompt 兜底');
+
+  assert.deepEqual(m.completed.map((c) => c.id), ['pl3']);
+  assert.equal(m.completed[0].durationText, '5 分钟', 'createdAt → updatedAt 的跨度');
+  assert.equal(m.completed[0].progress.done, 1);
+
+  assert.deepEqual(m.archived.map((c) => c.id).sort(), ['pl4', 'pl5']);
+  assert.equal([...m.approval, ...m.running, ...m.completed, ...m.archived].some((c) => c.id === 'pl6'), false,
+    '整张卡都是总控会话的脏数据不显示');
+
+  // inbox → 自动汇报（只留终态 / 待审批类事件；intake 不进）
+  assert.equal(m.reports.length, 1);
+  assert.equal(m.reports[0].projectName, 'fcloud-fc');
+  assert.equal(m.reports[0].taskLabel, '提交并发布');
+  assert.equal(m.reports[0].kind, 'needs-review');
+  assert.equal(m.reports[0].text, '等你批准提交');
+
+  // 计数
+  assert.equal(m.counts.approval, 1);
+  assert.equal(m.counts.running, 2);
+  assert.equal(m.counts.completed, 1);
+  assert.equal(m.counts.archived, 2);
+  assert.equal(m.counts.projects, 1);
+  assert.equal(m.counts.sessions, 2, '总控会话不算在会话计数里');
+});
+
+test('0.42.1：buildTaskProgressModel 空输入 / 缺字段容错；durationTextOf 文案', () => {
+  for (const input of [undefined, null, {}, { plans: 'x' }, { plans: [null] }]) {
+    const m = buildTaskProgressModel(input, { superAgentSessionId: SA_SID });
+    assert.deepEqual([m.approval.length, m.running.length, m.completed.length, m.archived.length], [0, 0, 0, 0]);
+    assert.equal(m.workspaceCount, 0);
+    assert.equal(m.superAgentProjectId, '');
+  }
+  // 项目 / plan 里缺字段、null 不报错
+  const junk = buildTaskProgressModel({ projects: [null, { sessions: null }], plans: [{}, null] }, { superAgentSessionId: SA_SID, now: NOW });
+  assert.ok(junk.workspaceCount >= 1);
+  assert.equal(junk.running.length, 1, '空 plan 当运行中 0/0 步');
+  assert.equal(junk.running[0].title, '未命名计划');
+  // 一个 plan 没任务 → 当运行中（0/0 步），不报错也不掉
+  const m = buildTaskProgressModel({ plans: [{ id: 'pl', title: '', status: 'active' }] }, { now: NOW });
+  assert.equal(m.running.length, 1);
+  assert.equal(m.running[0].title, '未命名计划');
+  assert.deepEqual(m.running[0].progress, { done: 0, total: 0, text: '0/0 步' });
+  assert.deepEqual(m.running[0].steps, []);
+  // 耗时文案
+  assert.equal(durationTextOf(0), '');
+  assert.equal(durationTextOf(-1), '');
+  assert.equal(durationTextOf(undefined), '');
+  assert.equal(durationTextOf(30_000), '刚刚');
+  assert.equal(durationTextOf(6 * 60_000), '6 分钟');
+  assert.equal(durationTextOf(2 * 3600_000), '2 小时');
+  assert.equal(durationTextOf(3 * 86400_000), '3 天');
 });

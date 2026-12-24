@@ -47,7 +47,8 @@ test('App：折叠状态持久化到 localStorage，侧栏常驻但宽度收到 
   assert.match(app, /localStorage\.getItem\('fc\.sidebarCollapsed'\) === '1'/, '读取持久化状态');
   assert.match(app, /localStorage\.setItem\('fc\.sidebarCollapsed'/);
   // 0.27 起改成「始终挂载 + 宽度过渡」：卸载会让主区瞬间跳 212px、且丢失滚动位置
-  assert.match(app, /page === 'chat' && <Sidebar/, '侧栏始终挂载');
+  // 0.42.1：Super-Agent 独立页（page === 'superagent'）也保留侧栏，所以条件多了 || page === 'superagent'
+  assert.match(app, /\(page === 'chat' \|\| page === 'superagent'\) && <Sidebar/, '侧栏始终挂载');
   assert.match(app, /collapsed=\{sidebarCollapsed\}/, '折叠通过 prop 传给侧栏');
   assert.match(app, /sidebarCollapsed=\{sidebarCollapsed\} onToggleSidebar=\{toggleSidebar\}/, 'TitleBar 没接开关');
 });

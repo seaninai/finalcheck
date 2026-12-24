@@ -103,7 +103,8 @@ export async function requestApproval({ callId, tool, summary, target = null, se
     try {
       // 0.33.0：附上「存为长期规则」的建议（null = 这类调用不建议概括成规则）
       const rule = suggestRule(toolName, target ?? (toolName === 'run_command' ? approvalPatternFor(s) : null));
-      emitApproval({ callId: id, tool: toolName, summary: s, ...(rule ? { rule } : {}) });
+      // sessionId 必须带上：确认条要显示「哪个会话在等」，Super-Agent 总控也靠它判断是不是自己派的活在等审批
+      emitApproval({ callId: id, tool: toolName, summary: s, sessionId, ...(rule ? { rule } : {}) });
     } catch {
       if (pending.get(id) === entry) { pending.delete(id); clearTimeout(entry.timer); }
       entry.resolve('rejected'); // 通道故障 = denied

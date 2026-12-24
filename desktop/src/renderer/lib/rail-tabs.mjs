@@ -12,9 +12,10 @@
 
 // 0.33.9：用户可以自己打开右栏（顶栏按钮 / 标签条上的 +）——
 //   launcher = 「新标签」页（选浏览器 / 文件 / 后台任务）；files = 项目文件搜索 + 预览；tasks = 后台任务终端
-// 0.42.0：Super-Agent（总控）—— 右栏里的总控看板，全局只有一个 tab（singleton）
-export const RAIL_KINDS = Object.freeze(['artifact', 'browser', 'subagent', 'launcher', 'files', 'tasks', 'superagent']);
-const SINGLETON_KINDS = new Set(['launcher', 'files', 'tasks', 'superagent']);
+// 0.42.1：Super-Agent（总控）改成独立整页（page === 'superagent'），不再是右栏的 tab kind——
+// 这里恢复 0.41.3 的 6 个 kind（看板 / 任务卡片只活在独立页里，右栏不提供入口）。
+export const RAIL_KINDS = Object.freeze(['artifact', 'browser', 'subagent', 'launcher', 'files', 'tasks']);
+const SINGLETON_KINDS = new Set(['launcher', 'files', 'tasks']);
 
 /** tab 的唯一键：同一类 + 同一目标 = 同一个 tab（重复打开只是切过去，不堆重复 tab） */
 export function railTabKey({ kind, artifactPath = '', stepId = '', payload = null } = {}) {
@@ -226,7 +227,6 @@ export function railTabLabel(tab) {
   if (kind === 'launcher') return '新标签';
   if (kind === 'files') return '文件';
   if (kind === 'tasks') return '后台任务';
-  if (kind === 'superagent') return 'Super-Agent';
   return String(tab?.title || '').trim() || '面板';
 }
 
@@ -235,15 +235,6 @@ export function railTabLabel(tab) {
  */
 export function openLauncherTab(rail) {
   return openRailTab(rail, { kind: 'launcher' }).rail;
-}
-
-/**
- * 0.42.0 打开 Super-Agent（总控）看板 tab（已经开着就切过去）。
- * superagent 是 singleton kind（railTabKey 直接返回 kind），所以全局只占一个 tab。
- * @returns {{tabs:Array, activeKey:string|null}} 新的 rail 状态
- */
-export function openSuperAgentTab(rail) {
-  return openRailTab(rail, { kind: 'superagent' }).rail;
 }
 
 /**

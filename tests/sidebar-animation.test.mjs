@@ -56,7 +56,8 @@ test('首次挂载不播动画（避免启动时侧栏从 0 滑入）', () => {
 });
 
 test('侧栏始终挂载（折叠不卸载：卸载会丢滚动位置与展开状态，也没法做过渡）', () => {
-  assert.match(app, /page === 'chat' && <Sidebar/, '侧栏必须常驻');
+  // 0.42.1：Super-Agent 独立页（page === 'superagent'）也保留侧栏（同一套折叠/动画），所以条件多了 || page === 'superagent'
+  assert.match(app, /\(page === 'chat' \|\| page === 'superagent'\) && <Sidebar/, '侧栏必须常驻');
   assert.match(app, /collapsed=\{sidebarCollapsed\}/);
   assert.ok(!/page === 'chat' && !sidebarCollapsed && <Sidebar/.test(app), '不该再按 collapsed 卸载');
 });

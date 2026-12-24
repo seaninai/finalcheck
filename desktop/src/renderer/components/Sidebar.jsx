@@ -9,6 +9,7 @@ import { IconPlusCircle, IconFolderPlus, IconFolder, IconPlus, IconTrash, IconAr
 import { MobileButton } from './MobilePanel.jsx';
 import SuperAgentToggle from './SuperAgentToggle.jsx';
 import { useSidebarSort } from './useSidebarSort.js';
+import { withoutSuperAgentSessions } from '../lib/orchestrator-view.mjs';
 
 const SESSION_PREVIEW = 5; // 每个工作区默认露出几条会话，其余走 Show more
 
@@ -44,10 +45,12 @@ export default function Sidebar({
   setShowAllSessions, setShowArchived,
   onNewSession, onAddProject, onToggleProject, onOpenSession, onNewSessionInProject,
   onRemoveProject, onArchiveSession, onOpenRowMenu, onSettings, onMobileSettings,
-  // 0.42.0 Super-Agent（总控）：状态（主进程推）+ 两个动作（开总控会话 / 开右栏看板）
-  superAgent = null, onOpenSuperAgent = null, onOpenSuperAgentPanel = null,
+  // 0.42.1 Super-Agent：状态（主进程推）+ 副标题/徽标（App 算好）+ 点行 → 进独立整页（不再是右栏看板）
+  superAgent = null, onOpenSuperAgent = null, superAgentSummary = null, superAgentProjectId = '',
   collapsed = false
 }) {
+  // 总控会话彻底不出现在侧栏任何列表里（它只在左栏顶部那一行 + 独立整页里）
+  const superAgentSessionId = String(superAgent?.sessionId || '');
   // 折叠动画的性能约束（本仓踩过的坑）：
   // 侧栏有 backdrop-filter: blur()，宽度每变一帧就要重新卷积后面的像素；
   // 全屏玻璃跑无限动画那次实测稳定吃 11% CPU。
@@ -67,8 +70,10 @@ export default function Sidebar({
     const group = sidebarGroupKey(kind, projectId);
     const list = kind === 'projects'
       ? orderedProjects
-      : applySidebarOrder((projectId === activeProjectId ? sessions : projectSessions[projectId] || [])
-        .filter((session) => Boolean(session.archived) === (kind === 'archived')), sortOrders[group]);
+      : applySidebarOrder(withoutSuperAgentSessions(
+        projectId === activeProjectId ? sessions : projectSessions[projectId] || [],
+        superAgentSessionId
+      ).filter((session) => Boolean(session.archived) === (kind === 'archived')), sortOrders[group]);
     const move = moveSidebarItem(list, sourceId, targetId);
     if (!move) return false;
     try {
@@ -117,9 +122,10 @@ export default function Sidebar({
       <div className="w-[212px] flex flex-col flex-1 min-h-0 fc-sidebar-inner">
       {/* 最上面一条：New Session（居中、全英文，仿 ZCode） */}
       <div className="px-2 pt-2.5 pb-1">
-        {/* 0.42.0 Super-Agent（总控）开关块：放 New Session 上面（总控是「往上派活」的入口，先于单会话） */}
-        <SuperAgentToggle y={y} superAgent={superAgent}
-          onOpenSuperAgent={onOpenSuperAgent} onOpenSuperAgentPanel={onOpenSuperAgentPanel} />
+        {/* 0.42.0 Super-Agent（总控）行：放 New Session 上面（总控是「往上派活」的入口，先于单会话）。
+            0.42.1：只保留一行（头像+名字+副标题+徽标+开关），点它进独立整页；「看板」小按钮已撤。 */}
+        <SuperAgentToggle y={y} superAgent={superAgent} summary={superAgentSummary}
+          onOpenSuperAgent={onOpenSuperAgent} />
         <button onClick={onNewSession} disabled={!y || !activeProjectId}
           className="glass-row w-full flex items-center justify-center gap-2 rounded-xl px-2.5 h-9 text-[13px] font-medium text-ink/90 hover:text-ink disabled:opacity-35">
           <IconPlusCircle /> New Session
@@ -146,11 +152,15 @@ export default function Sidebar({
           const isActive = p.id === activeProjectId;
           const open = isProjectExpanded(p);
           const cached = isActive ? sessions : projectSessions[p.id];
+          // 总控会话不进侧栏列表（cached 里可能还带着未过滤的原始数组）
+          const visible = cached ? withoutSuperAgentSessions(cached, superAgentSessionId) : cached;
           const loading = open && !isActive && projectSessions[p.id] === undefined;
-          const list = open ? (cached || []) : [];
+          const list = open ? (visible || []) : [];
           const live = applySidebarOrder(list.filter((x) => !x.archived), sortOrders[sidebarGroupKey('live', p.id)]);
           const arch = applySidebarOrder(list.filter((x) => x.archived), sortOrders[sidebarGroupKey('archived', p.id)]);
-          const headerCount = cached ? live.length : (p.sessionCount || 0);
+          // 未展开的项目只有主进程的 sessionCount：总控会话挂在哪个项目下就得减 1，否则数字对不上
+          const rawCount = Math.max(0, (p.sessionCount || 0) - (superAgentSessionId && p.id === superAgentProjectId ? 1 : 0));
+          const headerCount = cached ? live.length : rawCount;
           const expanded = !!showAllSessions[p.id];
           const archOpen = !!showArchived[p.id];
           const shown = expanded ? live : live.slice(0, SESSION_PREVIEW);

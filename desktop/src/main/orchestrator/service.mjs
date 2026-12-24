@@ -79,6 +79,42 @@ export async function createOrchestrator(deps = {}) {
   }
 
   // ---- 唤醒：debounce 批次 ----
+  // 等待类（审批/提问）事件只在「总控派出去、还在跑」的任务会话上才唤醒总控：
+  // 普通会话自己的审批/提问走它自己的 UI 提醒，绝不能唤醒总控（审计：一个普通会话 12 分钟叫醒总控 32 次）。
+  const notifiedCallIds = new Set();        // 同一 callId 只进批一次
+  const notifiedAtBySession = new Map();    // sessionId → 上次为其入队等待类唤醒的时间
+  const waitCooldownMs = Number.isFinite(Number(deps.waitWakeCooldownMs))
+    ? Math.max(0, Number(deps.waitWakeCooldownMs))
+    : 60000;                                // 一个会话的一串审批最多 60s 唤醒一次
+  const nowMs = typeof deps.now === 'function' ? deps.now : () => Date.now();
+
+  /** 该会话当前是否有未终态（running / dispatched）的 task → 有才允许把它的审批/提问进唤醒批次 */
+  function activeTaskForSession(sessionId) {
+    const sid = typeof sessionId === 'string' && sessionId ? sessionId : null;
+    if (!sid) return null;
+    const state = store.getState();
+    return state.tasks.find((t) => t && t.sessionId === sid
+      && (t.status === 'running' || t.status === 'dispatched')) || null;
+  }
+
+  /** 等待类事件准入：callId 去重 + 同会话冷却（连续多条审批只唤醒一次） */
+  function admitWait(sessionId, callId) {
+    const cid = String(callId || '');
+    if (!cid || notifiedCallIds.has(cid)) return false;
+    const key = String(sessionId ?? '');
+    const at = nowMs();
+    const last = notifiedAtBySession.get(key) || 0;
+    notifiedCallIds.add(cid);
+    if (notifiedCallIds.size > 500) {
+      // 只记最近 500 个 callId「已通知过」，内存不无限涨
+      const first = notifiedCallIds.values().next().value;
+      if (first !== undefined) notifiedCallIds.delete(first);
+    }
+    if (at - last < waitCooldownMs) return false; // 冷却中：确认条用户自己看得到，不再唤醒总控
+    notifiedAtBySession.set(key, at);
+    return true;
+  }
+
   async function handleBatch(events = []) {
     const settings = store.getState();
     if (!settings.enabled || !settings.sessionId) return;
@@ -99,17 +135,26 @@ export async function createOrchestrator(deps = {}) {
     // 计划被 cap 的事件只记账（收件箱已带 capped 标记），不进唤醒 prompt
     const sendable = events.filter((e) => !e?.planId || allowed.includes(e.planId));
     for (const e of events.filter((x) => x?.planId && cappedPlans.has(x.planId))) {
-      await store.addInbox(e.planId, { kind: 'capped', taskId: e.taskId || null, sessionId: e.sessionId || null, text: `唤醒次数已到上限（${MAX_WAKES_PER_PLAN}）：${String(e.label || e.taskId || '').slice(0, 120)}`, capped: true }).catch(() => {});
+      await store.addInbox(e.planId, { kind: 'capped', taskId: e.taskId || null, sessionId: e.sessionId || null, text: `唤醒次数已到上限（${MAX_WAKES_PER_PLAN}）：${String(e.label || e.taskId || e.callId || '').slice(0, 120)}`, capped: true }).catch(() => {});
     }
-    const pendingWaits = sendable.filter((e) => e.type === 'question' || e.type === 'approval');
-    const tasks = sendable.filter((e) => e.type !== 'question' && e.type !== 'approval');
+    // 同一批里同一会话的等待类事件只留一条（onApproval 侧已有 60s 冷却，这里再兜一层）
+    const seenWaitSessions = new Set();
+    const waitsKept = sendable.filter((e) => {
+      if (e?.type !== 'question' && e?.type !== 'approval') return true;
+      const key = String(e.sessionId ?? '') || `call:${e.callId || ''}`;
+      if (seenWaitSessions.has(key)) return false;
+      seenWaitSessions.add(key);
+      return true;
+    });
+    const pendingWaits = waitsKept.filter((e) => e.type === 'question' || e.type === 'approval');
+    const tasks = waitsKept.filter((e) => e.type !== 'question' && e.type !== 'approval');
     if (!pendingWaits.length && !tasks.length) return;
     for (const pid of allowed) {
-      // 只给真正进了这批 prompt 的计划记一次唤醒
+      // 只给真正进了这批 prompt 的计划记一次唤醒（等待类事件带 planId，同样吃这个配额）
       const plan = state.plans.find((p) => p.id === pid);
       if (plan) await store.updatePlan(pid, { wakeCount: (plan.wakeCount || 0) + 1 }).catch(() => {});
     }
-    const prompt = composeWakePrompt(sendable);
+    const prompt = composeWakePrompt(waitsKept);
     try {
       await deps.enqueueWake({ sessionId: settings.sessionId, prompt, label: LABEL });
     } catch (e) {
@@ -187,7 +232,7 @@ export async function createOrchestrator(deps = {}) {
     /** executeDurable 的 finally 回调：row.kind==='long' 且有 task 对应 row.id → 落定 */
     async onDurableFinished(row, status, errorText, finished = null) {
       try {
-        if (!row || !(row.kind === 'long' || row.kind === 'long-plan')) return;
+        if (!row || !(row.kind === 'long' || row.kind === 'long-plan' || row.kind === 'orchestrator-task')) return;
         const state = store.getState();
         const task = state.tasks.find((t) => t.runId === row.id);
         if (!task) return;
@@ -200,23 +245,31 @@ export async function createOrchestrator(deps = {}) {
       } catch (e) { log('[super-agent] onDurableFinished 失败：' + (e?.message || e)); }
     },
 
-    /** 有人提问 → 等回答事件直接进唤醒批次 */
+    /** 有人提问 → 等回答事件进唤醒批次（只有总控派出去、还在跑的任务才进） */
     onAskUser(payload) {
       try {
         if (!payload?.callId) return;
+        const task = activeTaskForSession(payload.sessionId);
+        if (!task) return; // 普通会话自己的提问：走它自己的 UI 提醒，不唤醒总控
+        if (!admitWait(payload.sessionId, payload.callId)) return;
         batcher.push({
           type: 'question', callId: payload.callId, sessionId: payload.sessionId ?? null,
+          planId: task.planId || null, taskId: task.id,
           question: String(payload.question || '').slice(0, 600)
         });
       } catch (e) { log('[super-agent] onAskUser 失败：' + (e?.message || e)); }
     },
 
-    /** 有人要审批 → 等审批事件直接进唤醒批次 */
+    /** 有人要审批 → 等审批事件进唤醒批次（只有总控派出去、还在跑的任务才进） */
     onApproval(payload) {
       try {
         if (!payload?.callId) return;
+        const task = activeTaskForSession(payload.sessionId);
+        if (!task) return; // 普通会话自己的审批：走它自己的 UI 提醒，绝不能再唤醒总控
+        if (!admitWait(payload.sessionId, payload.callId)) return;
         batcher.push({
           type: 'approval', callId: payload.callId, sessionId: payload.sessionId ?? null,
+          planId: task.planId || null, taskId: task.id,
           tool: String(payload.tool || ''), summary: String(payload.summary || '').slice(0, 300)
         });
       } catch (e) { log('[super-agent] onApproval 失败：' + (e?.message || e)); }

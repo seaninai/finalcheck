@@ -937,11 +937,11 @@ export function registerAgentIpc({
     //     该做的互动没做、也没法设下一轮唤醒。
     //   · listener（监听器递进来的 issue / 网页内容）仍然受限：外部文本不能指挥全工具。
     //   · long / unattended（持久任务、无人值守）保持原状，不在这次放开范围内。
-    const fullToolTurn = unattended ? false : (job?.kind === 'wakeup' || job?.kind === 'background' || job?.kind === 'orchestrator');
+    const fullToolTurn = unattended ? false : (job?.kind === 'wakeup' || job?.kind === 'background' || job?.kind === 'orchestrator' || job?.kind === 'orchestrator-task');
     const restricted = unattended || (Boolean(job) && !fullToolTurn);
     // 唤醒 / 后台事件回合不给 computer_*（会动用户真实鼠标键盘，用户可能正在用电脑或打游戏）；browser_* 照常。
     const noDesktopControl = fullToolTurn;
-    const canRequestEdits = job?.kind === 'long' && Boolean(turnProjectPath);
+    const canRequestEdits = (job?.kind === 'long' || job?.kind === 'orchestrator-task') && Boolean(turnProjectPath);
     if (!restricted) permissions.setMode(cfg.permissionMode);
     const turnPermissions = restricted ? {
       ...permissions,
@@ -2542,7 +2542,7 @@ export function registerAgentIpc({
       const result = await executeChat({ messages, sessionId: row.sessionId, job: row, chatAbort });
       if (typeof result?.answer === 'string' && result.answer.trim()) answerOut = result.answer.trim().slice(0, 2000);
       const journal = (await durableRuns.list()).find((run) => run.id === row.id);
-      const requiresWrite = row.kind === 'long' && analyzeTurnIntent([{ role: 'user', content: row.prompt }]).writesFiles;
+      const requiresWrite = (row.kind === 'long' || row.kind === 'orchestrator-task') && analyzeTurnIntent([{ role: 'user', content: row.prompt }]).writesFiles;
       if (requiresWrite && result && !journal?.verifiedWrite) result.missingExecution = true;
       ({ status, error } = durableOutcome(result, chatAbort.signal.aborted, journal));
     } catch (err) {
@@ -2623,7 +2623,9 @@ export function registerAgentIpc({
       const pp = projectPath === undefined
         ? await Promise.resolve().then(() => registeredSessionProjectPathOf(sessionId)).catch(() => null)
         : projectPath;
-      const row = await runs.enqueue({ id: 'long-' + randomUUID(), sessionId, prompt, projectPath: pp, label: label || String(prompt || '').slice(0, 80), kind: 'long' });
+      // kind='orchestrator-task'：总控派出去的活要能写文件 / 跑命令、按会话平时的权限走（不受受限白名单限制）。
+      // 用户自己 /long 的长任务仍是 kind='long'，保持原来的受限语义。
+      const row = await runs.enqueue({ id: 'long-' + randomUUID(), sessionId, prompt, projectPath: pp, label: label || String(prompt || '').slice(0, 80), kind: 'orchestrator-task' });
       scheduleDurablePump();
       return row;
     },

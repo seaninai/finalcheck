@@ -1,7 +1,7 @@
-// 0.42.0 左栏顶部的 Super-Agent（总控）块：
-//   · 一行开关：「Super-Agent」+ 小头像 + 名字 → y.superAgent.set({ enabled: !enabled })
-//   · 开启后：点这一行 → onOpenSession?.()（去开总控会话）；旁边「看板」→ onOpenPanel?.()
-//   · 可展开的「设置」：改名（set({name})）/ 选头像（FileReader 读 dataURL，≤256KB）
+// 0.42.1 左栏顶部的 Super-Agent 行（只保留一行，仿设计稿）：
+//   · 头像 + 名字 + 副标题（如「{标题}等你批准」）+ 未读数字徽标 + 开关
+//   · 不再有旁边的「看板」小按钮（0.42.0 的右栏 tab 入口撤掉了）；点这一行 → 进独立整页
+//   · 改名 / 换头像：齿轮只在悬停时露出（不占视觉，功能还在）
 // 界面文案统一走 lib/orchestrator-view.mjs 的 SA_TEXT（中文原文 = i18n key，t() 翻）
 // y.superAgent 不存在（浏览器直开）时整块不渲染——不占侧栏位置。
 import React, { useEffect, useRef, useState } from 'react';
@@ -12,7 +12,7 @@ export const AVATAR_MAX_BYTES = 256 * 1024; // 头像 dataURL 体积上限：超
 
 const DEFAULT_NAME = 'Super-Agent';
 
-export default function SuperAgentToggle({ y, superAgent = null, onOpenSuperAgent, onOpenSuperAgentPanel }) {
+export default function SuperAgentToggle({ y, superAgent = null, summary = null, onOpenSuperAgent }) {
   const api = y?.superAgent;
   const [me, setMe] = useState(() => (superAgent && typeof superAgent === 'object' ? superAgent : null));
   const [open, setOpen] = useState(false);
@@ -32,6 +32,9 @@ export default function SuperAgentToggle({ y, superAgent = null, onOpenSuperAgen
   const enabled = me?.enabled === true;
   const name = String(me?.name ?? '').trim() || DEFAULT_NAME;
   const avatar = typeof me?.avatarDataUrl === 'string' ? me.avatarDataUrl : '';
+  // 副标题 + 徽标：App 那边用 buildSuperAgentRowSummary(model) 算好（纯函数，已单测）
+  const subtitle = summary?.subtitleKey ? t(summary.subtitleKey, summary.subtitleVars || {}) : '';
+  const badge = Math.max(0, Number(summary?.badgeCount) || 0);
 
   // 输入框初始值：展开时用当前名字（没展开时不用同步，避免用户输入被打断）
   useEffect(() => {
@@ -57,10 +60,8 @@ export default function SuperAgentToggle({ y, superAgent = null, onOpenSuperAgen
 
   const toggle = (ev) => { ev?.stopPropagation?.(); void call({ enabled: !enabled }); };
 
-  const openRow = () => {
-    if (!enabled) return;            // 关着时点行不做事（开关自己在右边）
-    onOpenSuperAgent?.();
-  };
+  // 点这一行 → 进 Super-Agent 独立整页（不是打开普通会话）
+  const openRow = () => { onOpenSuperAgent?.(); };
 
   const saveName = () => {
     const next = String(nameDraft || '').trim();
@@ -92,24 +93,28 @@ export default function SuperAgentToggle({ y, superAgent = null, onOpenSuperAgen
   };
 
   return (
-    <div data-testid="super-agent-toggle" className="px-2 pt-1 pb-1">
-      <div className={`glass-row flex items-center gap-1 rounded-xl px-2 py-1.5 ${enabled ? 'cursor-pointer' : ''}`}
+    <div data-testid="super-agent-toggle" className="px-1 pt-0.5 pb-1">
+      <div className="group glass-row flex items-center gap-2 rounded-xl px-2 py-1.5 cursor-pointer"
         role="group" aria-label={t(SA_TEXT.blockLabel)} onClick={openRow}>
         {/* 小头像：有图用图，没图用 ◎ */}
         {avatar
-          ? <img src={avatar} alt="" className="w-5 h-5 shrink-0 rounded-full object-cover" />
-          : <span aria-hidden="true" className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
-        {/* 名字是用户输的数据，不过 t()（撞上词典 key 会被误译） */}
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink/85">{name}</span>
-        {enabled && typeof onOpenSuperAgentPanel === 'function' ? (
-          <button type="button" data-testid="super-agent-panel"
-            onClick={(e) => { e.stopPropagation(); onOpenSuperAgentPanel(); }}
-            title={t(SA_TEXT.openPanelTitle)}
-            className="shrink-0 rounded-md bg-lift/[0.06] px-1.5 py-0.5 text-[10.5px] leading-none text-mute/70 hover:bg-lift/[0.12] hover:text-goldSoft transition-colors">
-            {t(SA_TEXT.openPanel)}
-          </button>
+          ? <img src={avatar} alt="" className="w-6 h-6 shrink-0 rounded-full object-cover" />
+          : <span aria-hidden="true" className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
+        {/* 名字 + 副标题：名字是用户输的数据，不过 t()（撞上词典 key 会被误译） */}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12px] leading-tight text-ink/85">{name}</span>
+          {subtitle ? (
+            <span className="mt-0.5 block truncate text-[10px] leading-tight text-mute/50" title={subtitle}>{subtitle}</span>
+          ) : null}
+        </span>
+        {/* 未读 / 等审批数字徽标 */}
+        {badge > 0 ? (
+          <span data-testid="super-agent-badge" aria-label={t(SA_TEXT.unread)}
+            className="shrink-0 min-w-[16px] h-4 px-1 rounded-full bg-lift/[0.12] text-[10px] leading-4 text-center text-ink/80 tabular-nums">
+            {badge}
+          </span>
         ) : null}
-        {/* 开关：关着也能开/关；开启后才有「设置」齿轮 */}
+        {/* 开关：关着也能开/关 */}
         <button type="button" role="switch" aria-checked={enabled} disabled={busy}
           data-testid="super-agent-switch" onClick={toggle}
           title={enabled ? t(SA_TEXT.turnOff) : t(SA_TEXT.turnOn)}
@@ -118,10 +123,11 @@ export default function SuperAgentToggle({ y, superAgent = null, onOpenSuperAgen
           <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-ink/90 transition-all ${
             enabled ? 'left-[14px]' : 'left-0.5'}`} />
         </button>
+        {/* 改名 / 换头像：平时不露出（悬停才出现），不占这一行的视觉 */}
         <button type="button" data-testid="super-agent-settings"
           onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); setNote(''); }}
           title={t(SA_TEXT.settingsToggle)} aria-expanded={open}
-          className="shrink-0 rounded-md p-0.5 text-[11px] text-mute/55 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">
+          className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-md p-0.5 text-[11px] text-mute/55 hover:text-goldSoft hover:bg-lift/[0.08] transition-all">
           ⚙
         </button>
       </div>
