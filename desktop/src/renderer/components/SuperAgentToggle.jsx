@@ -23,7 +23,9 @@ function shrinkAvatar(file) {
       img.onerror = () => resolve(raw);
       img.onload = () => {
         try {
-          const side = Math.min(AVATAR_SIDE, img.width || AVATAR_SIDE, img.height || AVATAR_SIDE);
+          // 0.42.5：裁「整张图能裁出的最大正方形」再缩到 128——原来 side 被 AVATAR_SIDE 封顶（128），
+          // 1106×1422 的照片只从正中抠了 128×128 的鼻尖一块（用户：「放大这么多怎么回事」）。
+          const side = Math.min(img.width || AVATAR_SIDE, img.height || AVATAR_SIDE);
           const canvas = document.createElement('canvas');
           canvas.width = AVATAR_SIDE; canvas.height = AVATAR_SIDE;
           const ctx = canvas.getContext('2d');
