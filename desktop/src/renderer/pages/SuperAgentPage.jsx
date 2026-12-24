@@ -101,7 +101,7 @@ function GroupTitle({ children, count }) {
 }
 
 /** 对话里的一个气泡（user 右、assistant 左） */
-function Bubble({ message }) {
+function Bubble({ message, avatar = '' }) {
   const isUser = message.role === 'user';
   if (isUser) {
     return (
@@ -114,7 +114,10 @@ function Bubble({ message }) {
   }
   return (
     <div data-testid="sa-chat-assistant" className="relative flex items-start gap-2">
-      <span aria-hidden="true" className="mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>
+      {/* 0.42.4：气泡头像用 Super-Agent 自己换的头像（原来写死 ◎，用户：「你这个头像还没变吗」）；没设头像才回退 ◎ */}
+      {avatar
+        ? <img data-testid="sa-chat-avatar" src={avatar} alt="" className="mt-0.5 w-5 h-5 shrink-0 rounded-full object-cover" />
+        : <span aria-hidden="true" className="mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
       <div className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink/85">
         {message.error
           ? <div role="alert" className="text-[12px] text-red-300">{message.error}</div>
@@ -326,7 +329,7 @@ export default function SuperAgentPage({
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
                   {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
                 </div>
-              ) : shown.map((m, i) => <Bubble key={`${m.id || m.role}-${i}`} message={m} />)}
+              ) : shown.map((m, i) => <Bubble key={`${m.id || m.role}-${i}`} message={m} avatar={avatar} />)}
             </div>
 
             {/* 自动汇报：折叠成一行，不铺进对话、不展开全文（全文在右侧任务卡片 / tooltip 里） */}
