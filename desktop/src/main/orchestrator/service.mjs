@@ -1,7 +1,7 @@
 // Super-Agent（总控）主进程服务：存储 + 状态汇总 + 工具 + 唤醒策略 + IPC 接线。
 // 依赖全部注入（不直接 import electron / ipc-agent），可被 node:test 用假依赖直测。
 import { createOrchestratorStore, MAX_WAKES_PER_PLAN } from './store.mjs';
-import { overview, sessionDetail } from './state.mjs';
+import { overview, sessionDetail, liveOf, activeRuntimeSessions } from './state.mjs';
 import { createOrchestratorTools } from './tools.mjs';
 import { createWakeBatcher, settlementEvent, summarizePlan, composeWakePrompt, normalizeTaskStatus, wakeQuota } from './policy.mjs';
 
@@ -41,7 +41,51 @@ export async function createOrchestrator(deps = {}) {
 
   const selfSessionId = () => store.getState().sessionId || null;
 
-  /** 会话 → 项目 id（dashboard 归类 tasks 用；解析不了 = null） */
+  /** 轻量缓存（只查当下活跃的那几条会话，绝不扫全库） */
+  const sessionMetaCache = new Map();
+  const SESSION_META_TTL_MS = 30000;
+  async function resolveActiveSessionMeta(sessionId, fallbackProjectId = '') {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return { title: '', projectId: fallbackProjectId || '' };
+    const hit = sessionMetaCache.get(sid);
+    const now = nowMs();
+    if (hit && now - hit.at < SESSION_META_TTL_MS) {
+      return { title: hit.title, projectId: hit.projectId || fallbackProjectId || '' };
+    }
+    let projectId = fallbackProjectId || projectOfSession(sid) || '';
+    if (!projectId && typeof deps.projectIdOfSession === 'function') {
+      try { projectId = (await deps.projectIdOfSession(sid)) || ''; } catch { /* 忽略 */ }
+    }
+    let title = '';
+    if (typeof deps.sessions?.loadSession === 'function') {
+      try {
+        const rec = await deps.sessions.loadSession(sid);
+        if (typeof rec?.title === 'string' && rec.title.trim()) title = rec.title.trim();
+      } catch { /* 忽略 */ }
+    }
+    sessionMetaCache.set(sid, { title, projectId, at: now });
+    if (sessionMetaCache.size > 100) {
+      const first = sessionMetaCache.keys().next().value;
+      if (first !== undefined) sessionMetaCache.delete(first);
+    }
+    return { title, projectId };
+  }
+
+  /** 给某个 task 补内存里的实时运行状态（不扫磁盘） */
+  function liveInfoForTask(sDeps, task) {
+    if (!task?.sessionId) return null;
+    const live = liveOf(sDeps, task.sessionId);
+    if (!live.running) return null;
+    return {
+      running: true,
+      stopping: live.stopping,
+      currentTool: live.currentTool,
+      lastTool: live.lastTool,
+      toolCount: live.toolCount,
+      activityLabel: live.activityLabel,
+      startedAt: live.startedAt
+    };
+  }
   function projectOfSession(sessionId) {
     const s = store.getState();
     const hit = s.tasks.find((t) => t.sessionId === sessionId && t.projectId);
@@ -330,6 +374,21 @@ export async function createOrchestrator(deps = {}) {
       // 看板只显示派出去的任务（plans/tasks），只需要项目名 + 排班项目 id，都是内存/小文件。
       let projectList = [];
       try { projectList = (await deps.projects?.listProjects?.()) || []; } catch { projectList = []; }
+      const sDeps = stateDeps();
+      const ownSid = s.sessionId || '';
+      const rawLive = activeRuntimeSessions(sDeps, { excludeSessionId: ownSid });
+      const liveSessions = [];
+      for (const item of rawLive) {
+        const meta = await resolveActiveSessionMeta(item.sessionId);
+        const fallbackTitle = item.userMessage
+          ? item.userMessage.replace(/\s+/g, ' ').trim().slice(0, 48)
+          : '';
+        liveSessions.push({
+          ...item,
+          projectId: meta.projectId || '',
+          title: meta.title || fallbackTitle || item.sessionId
+        });
+      }
       const projects = projectList.filter((p) => p && typeof p.id === 'string').map((p) => ({
         projectId: p.id,
         project: typeof p.name === 'string' && p.name ? p.name : String(p.path || p.id),
@@ -337,12 +396,12 @@ export async function createOrchestrator(deps = {}) {
         sessions: [],
         tasks: s.tasks.filter((t) => t.projectId === p.id).map((t) => ({
           id: t.id, planId: t.planId, sessionId: t.sessionId, label: t.label,
-          status: t.status, resultSummary: t.resultSummary, updatedAt: t.updatedAt
+          status: t.status, resultSummary: t.resultSummary, updatedAt: t.updatedAt,
+          live: liveInfoForTask(sDeps, t)
         })),
         projectState: s.projects[p.id] || { state: 'idle', note: '', at: 0 }
       }));
       let superAgentProjectId = '';
-      const ownSid = s.sessionId || '';
       if (ownSid && typeof deps.projectIdOfSession === 'function') {
         try { superAgentProjectId = (await deps.projectIdOfSession(ownSid)) || ''; } catch { superAgentProjectId = ''; }
       }
@@ -351,7 +410,8 @@ export async function createOrchestrator(deps = {}) {
         tasks: s.tasks.filter((t) => t.planId === p.id).map((t) => ({
           id: t.id, planId: t.planId, sessionId: t.sessionId, projectId: t.projectId,
           label: t.label, status: t.status, summary: t.summary, resultSummary: t.resultSummary,
-          updatedAt: t.updatedAt
+          updatedAt: t.updatedAt,
+          live: liveInfoForTask(sDeps, t)
         })),
         inbox: s.inbox.filter((e) => e.planId === p.id).slice(-50)
       }));
@@ -360,6 +420,7 @@ export async function createOrchestrator(deps = {}) {
         at: Date.now(),
         projects,
         superAgentProjectId,
+        liveSessions,
         // 扁平版（前端要按项目分组时可用）：plans 里的 tasks 带 projectId / sessionId
         plans
       };

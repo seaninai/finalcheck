@@ -711,7 +711,12 @@ export default function App() {
       sessionId: id,
       liveRun: runsRef.current.has(id),
       inflight: inflightRef.current.has(id)
-    })) return;
+    })) {
+      // 0.42.6：在 Super-Agent / 设置页点击侧栏里「上次激活且仍在跑」的会话时，
+      // 虽无需从磁盘重建，但必须把 page 切回 'chat'，否则画面卡在原页面切不过去。
+      if (!stayOnCurrent && pageRef.current !== 'chat') setPage('chat');
+      return;
+    }
     try {
       let queriedRun = null;
       // 0.34.4 手机上每次调用都要绕服务器一个来回（约 0.3 秒）：运行状态和存档同时去取，不再一个等一个。
@@ -809,10 +814,17 @@ export default function App() {
       pushNotice?.(t(SA_TEXT.saveFailed, { msg: e?.message || e }));
     }
   };
-  // 0.42.1 任务卡片上的「进入会话查看」→ 回到对话页并打开那个会话
+  // 0.42.1 任务卡片上的「进入会话查看」→ 切到所属项目（若跨工作区）并回到对话页打开那个会话
   const openTaskSession = async (sessionId, projectId = null) => {
     if (!sessionId) return;
     const pid = projectId || projectIdOfSession(sessionId) || activeProjectIdRef.current;
+    if (pid && pid !== activeProjectIdRef.current) {
+      try {
+        await y?.projects?.select?.(pid);
+        activateProject(pid);
+        await refreshSessions(pid);
+      } catch { /* 回退直接打开会话 */ }
+    }
     await openSession(sessionId, pid);
   };
 

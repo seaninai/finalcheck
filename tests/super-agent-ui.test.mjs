@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {
   buildDashboardModel, relTimeText, sessionStatusOf,
   SESSION_STATUS_LABEL, TASK_STATUS_LABEL,
-  SA_TEXT, buildTaskProgressModel, buildSuperAgentRowSummary,
+  SA_TEXT, buildTaskProgressModel, buildSuperAgentRowSummary, summarizeAgentActivity,
   filterSuperAgentChat, isAutoWakeMessage, withoutSuperAgentSessions,
   durationTextOf, WAKE_MESSAGE_PREFIX
 } from '../desktop/src/renderer/lib/orchestrator-view.mjs';
@@ -311,7 +311,7 @@ test('0.42.1：唤醒包 / 自动回复不上屏，只留真人对话 + 对应�
 });
 
 test('0.42.1：plans → 任务进度模型（待审批 / 运行中 / 最近完成 / 已归档）', () => {
-  const snap = saSnap(
+  const snapshot = saSnap(
     [{ projectId: 'p1', project: 'fcloud-fc', sessions: [{ id: 's1' }, { id: 's2' }, { id: SA_SID }] }],
     [
       // 待审批：有 needs-review 步
@@ -357,7 +357,7 @@ test('0.42.1：plans → 任务进度模型（待审批 / 运行中 / 最近完�
         tasks: [{ id: 'h', sessionId: SA_SID, label: 'x', status: 'running' }] }
     ]
   );
-  const m = buildTaskProgressModel(snap, { superAgentSessionId: SA_SID, now: NOW });
+  const m = buildTaskProgressModel(snapshot, { superAgentSessionId: SA_SID, now: NOW });
 
   assert.deepEqual(m.approval.map((c) => c.id), ['pl1']);
   const appr = m.approval[0];
@@ -434,4 +434,103 @@ test('0.42.1：buildTaskProgressModel 空输入 / 缺字段容错；durationText
   assert.equal(durationTextOf(6 * 60_000), '6 分钟');
   assert.equal(durationTextOf(2 * 3600_000), '2 小时');
   assert.equal(durationTextOf(3 * 86400_000), '3 天');
+});
+
+test('0.42.6：cancelled 步骤不占进度分母 + liveSessions 正在运行/待审批会话并入右栏且不重复', () => {
+  const snapshot = {
+    at: NOW,
+    projects: [
+      { projectId: 'p1', project: 'media-auto-fc', path: 'D:/media-auto-fc', sessions: [] },
+      { projectId: 'p2', project: 'fc客户端-fc', path: 'D:/fc-client', sessions: [] }
+    ],
+    liveSessions: [
+      {
+        sessionId: 's-plan', projectId: 'p1', title: 'boss 直聘自动化',
+        running: true, stopping: false, currentTool: 'browser_click', lastTool: 'browser_click',
+        toolCount: 6, activityLabel: 'Calling browser_click…', startedAt: NOW - 120_000,
+        waitingApprovals: 0, waitingQuestions: 0
+      },
+      {
+        sessionId: 's-manual', projectId: 'p2', title: 'finalcheck 和 antigravity 嵌入',
+        running: true, stopping: false, currentTool: 'grep_code', lastTool: 'grep_code',
+        toolCount: 3, activityLabel: 'Calling grep_code…', startedAt: NOW - 60_000,
+        waitingApprovals: 0, waitingQuestions: 0
+      },
+      {
+        sessionId: 's-wait', projectId: 'p2', title: 'fc-1',
+        running: true, stopping: false, currentTool: 'run_command', lastTool: 'run_command',
+        toolCount: 2, activityLabel: '', startedAt: NOW - 90_000,
+        waitingApprovals: 1, waitingQuestions: 0, pendingApprovalSummary: 'git push'
+      },
+      {
+        sessionId: SA_SID, projectId: 'p2', title: 'Super-Agent',
+        running: true, currentTool: 'session_overview', toolCount: 1, startedAt: NOW - 5_000,
+        waitingApprovals: 0, waitingQuestions: 0
+      }
+    ],
+    plans: [
+      {
+        id: 'pl1', title: 'BOSS 续投', status: 'active',
+        createdAt: NOW - 300_000, updatedAt: NOW - 10_000,
+        tasks: [
+          { id: 't-old', sessionId: 's-plan', projectId: 'p1', label: '旧任务', status: 'cancelled', updatedAt: NOW - 200_000 },
+          { id: 't-new', sessionId: 's-plan', projectId: 'p1', label: '把剩下的 30 个投完', status: 'running', updatedAt: NOW - 10_000 }
+        ]
+      }
+    ]
+  };
+  const m = buildTaskProgressModel(snapshot, { superAgentSessionId: SA_SID, now: NOW });
+  assert.equal(m.running.length, 2, '1 个计划卡 + 1 个未归属计划的手动运行会话（不重复、不含总控自己）');
+  const planCard = m.running.find((c) => c.id === 'pl1');
+  assert.deepEqual(planCard.progress, { done: 0, total: 1, text: '0/1 步' }, 'cancelled 步骤不再占分母');
+  const activeStep = planCard.steps.find((s) => s.id === 't-new');
+  assert.match(activeStep.liveText, /browser_click/, '计划步骤挂上内存态实时工具');
+  assert.match(activeStep.liveText, /6/, '带工具调用次数');
+
+  const manualCard = m.running.find((c) => c.id === 'live-s-manual');
+  assert.ok(manualCard, '手动开的运行中会话出现在右栏');
+  assert.equal(manualCard.kind, 'live-session');
+  assert.equal(manualCard.projectName, 'fc客户端-fc');
+  assert.match(manualCard.liveSummary, /grep_code/);
+
+  assert.equal(m.approval.length, 1);
+  assert.equal(m.approval[0].id, 'live-s-wait');
+  assert.match(m.approval[0].liveSummary, /git push/);
+});
+
+test('0.42.6：summarizeAgentActivity 单行实时工具折叠状态随工具调用同步更新', () => {
+  const s1 = summarizeAgentActivity({ streaming: true, events: [{ type: 'thought', text: '先查状态', live: true }] });
+  assert.equal(s1.visible, true);
+  assert.equal(s1.running, true);
+  assert.equal(s1.label, '思考中…');
+  assert.equal(s1.stepCount, 0);
+
+  const s2 = summarizeAgentActivity({
+    streaming: true,
+    events: [
+      { type: 'thought', text: '先查状态', live: false },
+      { type: 'tool', id: 'c1', name: 'session_overview', status: 'running' }
+    ]
+  });
+  assert.equal(s2.label, '正在调用 session_overview…');
+  assert.equal(s2.stepCount, 1);
+
+  const s3 = summarizeAgentActivity({
+    streaming: true,
+    events: [
+      { type: 'tool', id: 'c1', name: 'session_overview', status: 'ok', ms: 120 },
+      { type: 'tool', id: 'c2', name: 'dispatch_task', status: 'running' }
+    ]
+  });
+  assert.equal(s3.label, '正在调用 dispatch_task…');
+  assert.equal(s3.stepCount, 2);
+
+  const s4 = summarizeAgentActivity({
+    streaming: false,
+    workedMs: 65_000,
+    trace: [{ tool: 'session_overview', status: 'ok', ms: 100 }, { tool: 'dispatch_task', status: 'ok', ms: 200 }]
+  });
+  assert.equal(s4.running, false);
+  assert.equal(s4.stepCount, 2);
+  assert.match(s4.label, /已执行 2 步/);
 });

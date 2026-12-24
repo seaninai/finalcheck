@@ -44,16 +44,25 @@ export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS } 
     void pull();
     // 主进程推变更 → 立刻重拉（节流：同一 tick 内多次触发只拉一次）
     let pending = false;
-    const off = y.superAgent.onChanged?.(() => {
+    const schedulePull = (delayMs = 60) => {
       if (pending) return;
       pending = true;
-      setTimeout(() => { pending = false; void pull(); }, 60);
+      setTimeout(() => { pending = false; void pull(); }, delayMs);
+    };
+    const off = y.superAgent.onChanged?.(() => schedulePull(60));
+    // 任意会话启动/结束/切换工具 → 600ms 节流刷新右侧任务进度（零磁盘扫描，仅内存 liveRuns）
+    const offEv = y.onAgentEvent?.((p) => {
+      const k = p?.ev?.kind || p?.kind;
+      if (k === 'run-started' || k === 'run-settled' || k === 'tool-start' || k === 'tool-end' || k === 'turn-start' || k === 'turn-end') {
+        schedulePull(k === 'run-started' || k === 'run-settled' ? 120 : 700);
+      }
     });
     const timer = setInterval(() => { void pull(); }, pollMs);
     return () => {
       aliveRef.current = false;
       clearInterval(timer);
       try { off?.(); } catch { /* 取消订阅失败不影响卸载 */ }
+      try { offEv?.(); } catch { /* 取消订阅失败不影响卸载 */ }
     };
   }, [y, hasApi, pull, pollMs]);
 

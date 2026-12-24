@@ -20,6 +20,8 @@ function snapshotOf(run, readRunState) {
     runId: s.runId, seq: s.seq, startedAt: s.startedAt,
     events: Array.isArray(s.events) ? s.events : [],
     content: typeof s.content === 'string' ? s.content : '',
+    activityLabel: typeof s.activityLabel === 'string' ? s.activityLabel : '',
+    userMessage: typeof s.userMessage === 'string' ? s.userMessage : '',
     stopping: !!run.signal?.aborted
   };
 }
@@ -33,6 +35,21 @@ export function currentToolOf(snapshot) {
     if (e && e.status === 'running' && (e.name || e.tool)) return String(e.name || e.tool);
   }
   return null;
+}
+
+/** 统计当前回合工具调用总数与最近一次工具名 */
+export function toolStatsOf(snapshot) {
+  const evs = snapshot?.events;
+  if (!Array.isArray(evs)) return { toolCount: 0, lastTool: null };
+  let toolCount = 0;
+  let lastTool = null;
+  for (const e of evs) {
+    if (e && (e.type === 'tool' || e.kind === 'tool-start')) {
+      toolCount += 1;
+      if (e.name || e.tool) lastTool = String(e.name || e.tool);
+    }
+  }
+  return { toolCount, lastTool };
 }
 
 const safeList = (fn, ...args) => {
@@ -51,20 +68,71 @@ const safeAwait = async (fn, ...args) => {
 };
 
 /** 该会话的运行中状态（liveRuns 有 = 在跑） */
-function liveOf(deps, sessionId) {
+export function liveOf(deps, sessionId) {
   const run = deps?.liveRuns?.get?.(sessionId) || null;
   const snap = snapshotOf(run, deps?.readRunState);
-  if (!snap && !run) return { running: false, stopping: false, currentTool: null, runId: null, startedAt: null };
+  if (!snap && !run) {
+    return {
+      running: false, stopping: false, currentTool: null, lastTool: null,
+      toolCount: 0, activityLabel: '', userMessage: '', runId: null, startedAt: null
+    };
+  }
+  const { toolCount, lastTool } = toolStatsOf(snap);
   return {
     running: true,
     stopping: !!snap?.stopping,
     currentTool: currentToolOf(snap),
+    lastTool,
+    toolCount,
+    activityLabel: typeof snap?.activityLabel === 'string' ? snap.activityLabel : '',
+    userMessage: typeof snap?.userMessage === 'string' ? snap.userMessage : '',
     runId: snap?.runId ?? null,
     startedAt: snap?.startedAt ?? null,
     seq: snap?.seq ?? null,
     content: snap?.content ?? '',
     events: snap?.events ?? []
   };
+}
+
+/** 纯内存读取当前所有活跃会话（正在跑 或 有挂起提问/审批），零磁盘扫描 */
+export function activeRuntimeSessions(deps = {}, { excludeSessionId = null } = {}) {
+  const exclude = excludeSessionId ? String(excludeSessionId) : '';
+  const ids = new Set();
+  if (deps?.liveRuns && typeof deps.liveRuns.keys === 'function') {
+    for (const sid of deps.liveRuns.keys()) {
+      if (typeof sid === 'string' && sid && sid !== exclude) ids.add(sid);
+    }
+  }
+  for (const q of safeList(deps?.askUsers?.listPending)) {
+    const sid = typeof q?.sessionId === 'string' ? q.sessionId : '';
+    if (sid && sid !== exclude) ids.add(sid);
+  }
+  for (const a of safeList(deps?.permissions?.listPending)) {
+    const sid = typeof a?.sessionId === 'string' ? a.sessionId : '';
+    if (sid && sid !== exclude) ids.add(sid);
+  }
+  const out = [];
+  for (const sid of ids) {
+    const live = liveOf(deps, sid);
+    const { questions, approvals } = pendingCounts(deps, sid);
+    out.push({
+      sessionId: sid,
+      running: live.running,
+      stopping: live.stopping,
+      currentTool: live.currentTool,
+      lastTool: live.lastTool,
+      toolCount: live.toolCount,
+      activityLabel: live.activityLabel,
+      userMessage: live.userMessage ? live.userMessage.slice(0, 120) : '',
+      startedAt: live.startedAt,
+      waitingQuestions: questions.length,
+      waitingApprovals: approvals.length,
+      pendingApprovalSummary: approvals[0] ? String(approvals[0].summary || approvals[0].tool || '').slice(0, 160) : '',
+      pendingQuestionText: questions[0] ? String(questions[0].question || '').slice(0, 160) : '',
+      bgRunning: bgRunningOf(deps, sid)
+    });
+  }
+  return out;
 }
 
 function pendingCounts(deps, sessionId) {

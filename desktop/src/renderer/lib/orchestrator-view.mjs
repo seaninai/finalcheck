@@ -120,7 +120,18 @@ export const SA_TEXT = Object.freeze({
   avatarSaved: '头像已更新',
   nameSaved: '已改名',
   nameEmpty: '名字不能为空',
-  saveFailed: '保存失败：{msg}'
+  saveFailed: '保存失败：{msg}',
+  // 0.42.6 实时会话进度 / 工具折叠条 / 附件预览
+  liveSessionLabel: '进行中的会话',
+  callingTool: '正在调用 {tool}…',
+  toolsCalled: '已调 {n} 次工具',
+  liveThinking: '思考中…',
+  liveStepCount: '{n} 步',
+  liveStepsDone: '已执行 {n} 步',
+  wakeBusyHint: '正在处理后台汇报，新消息将自动排队',
+  waitingApprovalSession: '等待权限审批',
+  waitingQuestionSession: '等待回答提问',
+  clickZoom: '点击查看大图'
 });
 
 /**
@@ -393,6 +404,67 @@ function stepStatusOf(status) {
 const stepMarkOf = (status) => TASK_STEP_MARK[status] || '•';
 const REPORT_KINDS = new Set(['done', 'needs-review', 'failed', 'cancelled']);
 
+function liveTextOf(live) {
+  if (!live || typeof live !== 'object') return '';
+  if (live.stopping) return '停止中…';
+  if (live.currentTool) {
+    return live.toolCount > 1
+      ? `正在调用 ${live.currentTool}… · 已调 ${live.toolCount} 次`
+      : `正在调用 ${live.currentTool}…`;
+  }
+  const act = typeof live.activityLabel === 'string' ? live.activityLabel.trim() : '';
+  if (act) return live.toolCount > 0 ? `${act} · 已调 ${live.toolCount} 次` : act;
+  if (live.toolCount > 0) return `已调 ${live.toolCount} 次工具${live.lastTool ? `（${live.lastTool}）` : ''}`;
+  if (live.running) return '思考中…';
+  return '';
+}
+
+/**
+ * 对话气泡单行实时状态汇总（纯函数）：
+ * 把一条 assistant 消息里的思考/工具事件压成「当前正在做的 1 条状态 + 总步数 + 展开明细」。
+ */
+export function summarizeAgentActivity(msg) {
+  if (!msg || typeof msg !== 'object') return { visible: false, label: '', stepCount: 0, entries: [], running: false };
+  const raw = Array.isArray(msg.events) && msg.events.length
+    ? msg.events
+    : (Array.isArray(msg.trace) ? msg.trace.map((tr, i) => ({
+      type: 'tool',
+      id: tr.callId ?? tr.id ?? `tr-${i}`,
+      name: tr.tool || tr.name || 'tool',
+      status: tr.error || tr.result?.error || ['fail', 'error', 'cancelled', 'interrupted'].includes(tr.status) ? 'fail' : 'ok',
+      ms: tr.ms ?? null
+    })) : []);
+  const entries = raw.filter((e) => e && (e.type === 'tool' || e.type === 'thought' || e.type === 'retry'));
+  const toolEntries = entries.filter((e) => e.type === 'tool');
+  const runningTool = [...toolEntries].reverse().find((e) => e.status === 'running') || null;
+  const lastTool = toolEntries[toolEntries.length - 1] || null;
+  const liveThought = [...entries].reverse().find((e) => e.type === 'thought' && e.live) || null;
+  const streaming = !!msg.streaming;
+
+  let label = '';
+  if (streaming) {
+    if (runningTool) label = `正在调用 ${runningTool.name}…`;
+    else if (typeof msg.activityLabel === 'string' && msg.activityLabel.trim()) label = msg.activityLabel.trim();
+    else if (liveThought) label = '思考中…';
+    else if (lastTool) label = `已完成 ${lastTool.name}`;
+    else label = '思考中…';
+  } else if (toolEntries.length > 0) {
+    const dur = durationTextOf(msg.workedMs);
+    label = `已执行 ${toolEntries.length} 步${dur ? ` · ${dur}` : ''}`;
+  } else if (entries.some((e) => e.type === 'thought') || msg.reasoning) {
+    const dur = durationTextOf(msg.workedMs);
+    label = `思考完成${dur ? ` · ${dur}` : ''}`;
+  }
+
+  return {
+    visible: streaming || entries.length > 0 || !!msg.reasoning,
+    label,
+    stepCount: toolEntries.length,
+    entries,
+    running: streaming
+  };
+}
+
 /**
  * dashboard 快照 → 右栏「任务进度」面板模型。
  *
@@ -401,7 +473,8 @@ const REPORT_KINDS = new Set(['done', 'needs-review', 'failed', 'cancelled']);
  *   · 全部任务到终态（且至少一个 done）→ 最近完成
  *   · pending / running（含 dispatched / 未知）→ 运行中
  *   · plan 被取消 / dropped、或全失败 / 全取消 → 已归档
- * 进度 = done 步数 / 总步数；每步带 mark（✓ / • / ○ / ✗）。
+ * 进度 = done 步数 / 有效总步数（剔除 cancelled，避免取消项永久占分母）；每步带 mark（✓ / • / ○ / ✗）与实时工具状态。
+ * 同时并入内存态 liveSessions 里未归属任何活跃计划的正在运行/待审批会话，避免「嘴上说 3 个在跑、右栏空着」。
  *
  * @param {object|null} snapshot dashboard() 的返回值（可缺字段）
  * @param {{superAgentSessionId?: string|null, now?: number|null}} [opts]
@@ -426,8 +499,18 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     }
   });
 
+  const liveBySession = new Map();
+  for (const ls of (Array.isArray(snap.liveSessions) ? snap.liveSessions : [])) {
+    if (!ls || typeof ls !== 'object') continue;
+    const lsid = String(ls.sessionId ?? '').trim();
+    if (!lsid || (sid && lsid === sid)) continue;
+    liveBySession.set(lsid, ls);
+    if (ls.projectId && !projectIdBySession.has(lsid)) projectIdBySession.set(lsid, String(ls.projectId));
+  }
+
   const groups = { approval: [], running: [], completed: [], archived: [] };
   const reports = [];
+  const coveredLiveSessions = new Set();
   const rawPlans = Array.isArray(snap.plans) ? snap.plans : [];
   // 总控会话挂在哪个项目下（侧栏未展开的项目只能用主进程的 sessionCount，得减掉这一条）
   let superAgentProjectId = '';
@@ -452,6 +535,10 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
       updatedAt = Math.max(updatedAt, Number(x.updatedAt) || 0);
       const label = String(x.label ?? '').trim()
         || String(x.prompt ?? '').trim().slice(0, 80) || '未命名任务';
+      const stepSid = String(x.sessionId ?? '');
+      const live = (status === 'running' || status === 'pending' || status === 'needs-review')
+        ? (x.live || (stepSid ? liveBySession.get(stepSid) : null) || null)
+        : null;
       return {
         id: String(x.id ?? `step-${i}`),
         label,
@@ -459,15 +546,17 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
         statusLabel: TASK_STATUS_LABEL[status],
         mark: stepMarkOf(status),
         summary: clampText(x.resultSummary ?? x.summary, 160),
-        sessionId: String(x.sessionId ?? ''),
+        liveText: live ? liveTextOf(live) : '',
+        sessionId: stepSid,
         projectId: String(x.projectId ?? ''),
         updatedAt: Number(x.updatedAt) || 0
       };
     });
 
-    const total = steps.length;
-    const doneCount = steps.filter((s) => s.status === 'done').length;
-    const terminal = total > 0 && steps.every((s) => s.status === 'done' || s.status === 'failed' || s.status === 'cancelled');
+    const activeSteps = steps.filter((s) => s.status !== 'cancelled');
+    const total = activeSteps.length;
+    const doneCount = activeSteps.filter((s) => s.status === 'done').length;
+    const terminal = steps.length > 0 && steps.every((s) => s.status === 'done' || s.status === 'failed' || s.status === 'cancelled');
     const planStatus = String(plan.status || 'active');
 
     let groupKey = 'running';
@@ -476,17 +565,27 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     else if (terminal) groupKey = doneCount > 0 ? 'completed' : 'archived';
     if (!TASK_GROUP_KEYS.includes(groupKey)) groupKey = 'running';
 
+    if (groupKey === 'running' || groupKey === 'approval') {
+      for (const st of steps) {
+        if (st.sessionId && (st.status === 'running' || st.status === 'pending' || st.status === 'needs-review')) {
+          coveredLiveSessions.add(st.sessionId);
+        }
+      }
+    }
+
     const firstWithProject = steps.find((s) => s.projectId) || null;
-    const firstWithSession = steps.find((s) => s.sessionId) || null;
+    const firstWithSession = steps.find((s) => s.status !== 'cancelled' && s.sessionId) || steps.find((s) => s.sessionId) || null;
     const projectId = firstWithProject?.projectId
       || (firstWithSession ? projectIdBySession.get(firstWithSession.sessionId) : '')
       || '';
     const projectName = projectNames.get(projectId) || '';
     const createdAt = Number(plan.createdAt) || 0;
     const durationMs = (createdAt > 0 && updatedAt > 0) ? Math.max(0, updatedAt - createdAt) : 0;
+    const liveSummary = steps.find((s) => s.liveText)?.liveText || '';
 
     const card = {
       id: String(plan.id ?? `plan-${groups.approval.length + groups.running.length + groups.completed.length + groups.archived.length}`),
+      kind: 'plan',
       planId: String(plan.id ?? ''),
       title: String(plan.title ?? '').trim() || '未命名计划',
       goal: clampText(plan.goal, 200),
@@ -497,6 +596,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
       sessionId: firstWithSession?.sessionId || '',
       steps,
       progress: { done: doneCount, total, text: `${doneCount}/${total} 步` },
+      liveSummary,
       timeText: relTimeText(ref, updatedAt),
       updatedAt,
       createdAt,
@@ -528,6 +628,44 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
         timeText: relTimeText(ref, entryAt)
       });
     }
+  }
+
+  // 并入当前内存里正在跑 / 待审批的普通会话（不被活跃计划覆盖的）
+  for (const [lsid, ls] of liveBySession) {
+    if (coveredLiveSessions.has(lsid)) continue;
+    const waiting = (Number(ls.waitingApprovals) || 0) > 0 || (Number(ls.waitingQuestions) || 0) > 0;
+    if (!waiting && !ls.running) continue;
+    const pid = String(ls.projectId ?? '') || projectIdBySession.get(lsid) || '';
+    const projectName = projectNames.get(pid) || '';
+    const startedAt = Number(ls.startedAt) || ref;
+    const groupKey = waiting ? 'approval' : 'running';
+    const liveSummary = waiting
+      ? (ls.pendingApprovalSummary
+        ? `等待审批：${clampText(ls.pendingApprovalSummary, 100)}`
+        : ls.pendingQuestionText
+          ? `等待回答：${clampText(ls.pendingQuestionText, 100)}`
+          : (Number(ls.waitingApprovals) > 0 ? SA_TEXT.waitingApprovalSession : SA_TEXT.waitingQuestionSession))
+      : liveTextOf(ls);
+    groups[groupKey].push({
+      id: `live-${lsid}`,
+      kind: 'live-session',
+      planId: '',
+      title: String(ls.title || '').trim() || lsid,
+      goal: '',
+      groupKey,
+      status: waiting ? 'needs-review' : 'running',
+      projectId: pid,
+      projectName,
+      sessionId: lsid,
+      steps: [],
+      progress: { done: 0, total: 0, text: '' },
+      liveSummary,
+      timeText: relTimeText(ref, startedAt),
+      updatedAt: startedAt,
+      createdAt: startedAt,
+      durationMs: Math.max(0, ref - startedAt),
+      durationText: durationTextOf(Math.max(0, ref - startedAt))
+    });
   }
 
   const byRecent = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || String(a.id).localeCompare(String(b.id));

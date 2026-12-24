@@ -690,3 +690,33 @@ test('0.42.1：唤醒消息 source=super-agent-wake 在白名单里（存档读�
   const ia = await readFile(new URL('../desktop/src/main/ipc/ipc-agent.mjs', import.meta.url), 'utf8');
   assert.match(ia, /row\.kind === 'orchestrator' \? 'super-agent-wake'/);
 });
+
+test('0.42.6 service：dashboard 返回内存 liveSessions 与任务实时工具状态（不扫全库）', async () => {
+  const { svc, deps } = await serviceHarness();
+  await svc.setSettings({ enabled: true });
+  deps.liveRuns.set('s-manual', {
+    signal: { aborted: false },
+    snapshot: {
+      runId: 'r-m1', seq: 4, startedAt: Date.now() - 30_000,
+      userMessage: '帮我修一下 bug',
+      activityLabel: 'Calling grep_code…',
+      events: [
+        { type: 'tool', id: 'c1', name: 'read_file', status: 'ok', ms: 50 },
+        { type: 'tool', id: 'c2', name: 'grep_code', status: 'running' }
+      ],
+      content: ''
+    }
+  });
+  deps.liveRuns.set('sess-new', {
+    signal: { aborted: false },
+    snapshot: { runId: 'r-sa', seq: 1, startedAt: Date.now(), events: [], content: '' }
+  });
+  const dash = await svc.dashboard();
+  assert.ok(Array.isArray(dash.liveSessions));
+  assert.equal(dash.liveSessions.some((x) => x.sessionId === 'sess-new'), false, '总控自身不在 liveSessions 里');
+  const hit = dash.liveSessions.find((x) => x.sessionId === 's-manual');
+  assert.ok(hit, '正在跑的手动会话必须出现在 liveSessions');
+  assert.equal(hit.running, true);
+  assert.equal(hit.currentTool, 'grep_code');
+  assert.equal(hit.toolCount, 2);
+});
