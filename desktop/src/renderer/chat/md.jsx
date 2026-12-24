@@ -96,7 +96,9 @@ export function AssistantMarkdown({ text }) {
     }
   };
   return <>
-    <div className="md text-sm" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+    {/* 0.42.3：包一层 relative——下面的 sr-only 状态条是 position:absolute，它按静态位置（消息末尾）定位；
+        没有定位祖先时它会以 .app-root 为包含块、跑到内容最底下去，把整个文档的 scrollHeight 撑高 → 整页可滑动。 */}
+    <div className="md text-sm relative" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
     <span role="status" className="sr-only">
       {announcement && <span key={announcement.id}>{announcement.message}</span>}
     </span>

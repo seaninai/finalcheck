@@ -198,13 +198,19 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
       return avatarFile;
     },
 
-    /** dashboard/get 用：把头像文件读成 data URL（读不到给空串，不报错） */
+    /** dashboard/get 用：把头像文件读成 data URL（读不到给空串，不报错）。
+     *  0.42.3：以前一律拼 data:image/png，但用户选的原图可能是 JPEG/WebP（实测真头像是 /9j/ JPEG）——
+     *  MIME 对不上时有些渲染路径不显示（「头像没变」）。现在按魔数给真实 MIME。 */
     async getAvatarDataUrl() {
       const p = state.avatarPath || avatarFile;
       try {
         const buf = await readFile(p);
         if (!buf.length) return '';
-        return 'data:image/png;base64,' + buf.toString('base64');
+        let mime = 'image/png';
+        if (buf[0] === 0xff && buf[1] === 0xd8) mime = 'image/jpeg';
+        else if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') mime = 'image/webp';
+        else if (buf.toString('ascii', 0, 4) === 'GIF8') mime = 'image/gif';
+        return `data:${mime};base64,` + buf.toString('base64');
       } catch { return ''; }
     },
 

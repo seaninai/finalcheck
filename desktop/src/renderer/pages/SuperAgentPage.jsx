@@ -16,6 +16,7 @@ import { t } from '../i18n/core.mjs';
 import { SA_TEXT, filterSuperAgentChat } from '../lib/orchestrator-view.mjs';
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { AssistantMarkdown } from '../chat/md.jsx';
+import Composer from '../components/Composer.jsx';
 
 const REFRESH_MS = 15000;
 
@@ -112,7 +113,7 @@ function Bubble({ message }) {
     );
   }
   return (
-    <div data-testid="sa-chat-assistant" className="flex items-start gap-2">
+    <div data-testid="sa-chat-assistant" className="relative flex items-start gap-2">
       <span aria-hidden="true" className="mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>
       <div className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink/85">
         {message.error
@@ -127,11 +128,23 @@ function Bubble({ message }) {
 
 export default function SuperAgentPage({
   y, superAgent = null, model, error = '', hasApi = false,
-  onToggleListen, onOpenTaskSession
+  onToggleListen, onOpenTaskSession,
+  // 0.42.3：输入框改成与普通会话同一个 Composer 组件（用户：「输入框界面要和正常界面一模一样」）
+  cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
   const sessionId = String(superAgent?.sessionId || '');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState([]);
+  const [pastedBlocks, setPastedBlocks] = useState([]);
+  const [sessCfg, setSessCfg] = useState({ providerId: '', model: '', effort: '' });
+  const [menu, setMenu] = useState(null);
+  const [providerMenu, setProviderMenu] = useState(false);
+  const [effortPos, setEffortPos] = useState(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const saInputRef = useRef(null);
+  const saModelMenuRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
   const [note, setNote] = useState('');
@@ -145,6 +158,12 @@ export default function SuperAgentPage({
     try {
       const s = await y.sessions.open(sessionId);
       if (!aliveRef.current) return;
+      const mc = s?.modelConfig || {};
+      if (mc.providerId || mc.model || mc.effort) {
+        setSessCfg((prev) => (prev.providerId || prev.model
+          ? prev
+          : { providerId: mc.providerId || '', model: mc.model || '', effort: mc.effort || '' }));
+      }
       const raw = Array.isArray(s?.messages) ? s.messages : [];
       setMessages(raw.map((m) => ({
         role: m.role, id: m.id ?? null, content: m.content ?? '',
@@ -183,9 +202,14 @@ export default function SuperAgentPage({
   }, [y, sessionId]);
 
   const send = async () => {
-    const text = String(input || '').trim();
+    const typed = String(input || '').trim();
+    const pasted = pastedBlocks.map((b) => String(b?.text || '')).filter((x) => x.trim());
+    const attach = attachments.length ? '[附件]\n' + attachments.map((a) => `- ${a.path}`).join('\n') : '';
+    const text = [typed, ...pasted, attach].filter((x) => String(x || '').trim()).join('\n\n');
     if (!text || !y?.agentChat || !sessionId || busy) return;
     setInput('');
+    setAttachments([]);
+    setPastedBlocks([]);
     setNote('');
     setBusy(true);
     pendingRef.current = true;
@@ -321,28 +345,28 @@ export default function SuperAgentPage({
 
             {note ? <div role="status" className="shrink-0 px-5 pb-1 text-[11px] text-goldSoft">{note}</div> : null}
 
-            {/* 底部输入框：交代任务，或问进度… */}
-            <div className="shrink-0 border-t border-edge/60 px-5 py-3">
-              <div className="flex items-end gap-2 rounded-xl bg-lift/[0.05] px-3 py-2">
-                <textarea rows={1} value={input} data-testid="sa-chat-input"
-                  onChange={(e) => { setInput(e.target.value); setNote(''); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
-                  placeholder={t(SA_TEXT.placeholder)}
-                  className="min-w-0 flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-ink placeholder:text-mute/40 focus:outline-none" />
-                {pending ? (
-                  <button type="button" onClick={stop} data-testid="sa-chat-stop"
-                    className="shrink-0 rounded-lg bg-lift/[0.08] px-3 py-1.5 text-[12px] text-mute/70 hover:text-ink transition-colors">
-                    {t(SA_TEXT.stop)}
-                  </button>
-                ) : (
-                  <button type="button" onClick={() => void send()} disabled={!input.trim() || !sessionId || busy}
-                    data-testid="sa-chat-send"
-                    className="shrink-0 rounded-lg bg-gold/[0.16] px-3 py-1.5 text-[12px] text-goldSoft hover:bg-gold/[0.26] disabled:opacity-40 disabled:hover:bg-gold/[0.16] transition-colors">
-                    {t(SA_TEXT.send)}
-                  </button>
-                )}
-              </div>
-            </div>
+            {/* 0.42.3 底部输入框：与普通会话完全同一个 Composer（模型/供应商菜单、附件、计划按钮、发送键全一样） */}
+            <Composer
+              y={y} input={input} setInput={setInput} attachments={attachments} setAttachments={setAttachments}
+              comments={[]} onRemoveComment={null}
+              pastedBlocks={pastedBlocks} setPastedBlocks={setPastedBlocks}
+              editing={null} dragging={dragging} busy={pending} stopping={false} steering={false} compacting={false}
+              onToggleEditRestore={() => {}}
+              planMode={false} onTogglePlan={() => {}}
+              approval={null} approvalSessionTitle="" queueItems={[]} menu={menu} providerMenu={providerMenu}
+              permMode={permMode} ctxStats={null} skills={skills} cfg={cfg} sessCfg={sessCfg}
+              effortPos={effortPos} activeId={sessionId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
+              onNotice={(msg) => setNote(String(msg || ''))}
+              inputRef={saInputRef} modelMenuRef={saModelMenuRef}
+              setDragging={setDragging} setMenu={setMenu} setProviderMenu={setProviderMenu} setEffortPos={setEffortPos}
+              setSessCfg={setSessCfg} setCfg={setCfg || (() => {})} setPermMode={setPermMode || (() => {})}
+              cancelEdit={() => {}} chooseSlash={() => {}} decideApproval={() => {}}
+              steerQueueItem={() => {}} moveQueueItemToInput={() => {}}
+              removeQueueItem={() => {}} sendQueueItemNow={() => {}}
+              queueHeld={false}
+              send={() => void send()} stop={stop}
+              onGoSettings={onGoSettings || (() => {})}
+            />
           </section>
 
           {/* ---- 右列：任务进度 ---- */}
