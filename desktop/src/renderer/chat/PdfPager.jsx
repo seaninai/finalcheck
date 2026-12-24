@@ -74,11 +74,15 @@ export function PdfPager({ y, artifact, commenting = false, onComment = null, on
     return () => { cancelled = true; try { loaded?.destroy(); } catch { /* ignore */ } };
   }, [artifact.pdfPath]);
 
-  // 面板宽度变化（拖动调宽）时按新宽度重渲
+  // 面板宽度变化（拖动调宽）时按新宽度重渲；同值跳过（ResizeObserver 会对每个布局变化回调，
+  // 不守卫的话每次都会 setWidth → 重渲染 → 再回调，同类嵌套更新的温床）
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return undefined;
-    const ro = new ResizeObserver(() => setWidth(Math.max(120, Math.floor(el.clientWidth - 32))));
+    const ro = new ResizeObserver(() => setWidth((w) => {
+      const next = Math.max(120, Math.floor(el.clientWidth - 32));
+      return next === w ? w : next;
+    }));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

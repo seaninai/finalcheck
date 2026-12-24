@@ -3,9 +3,10 @@
 // 用法：把一个 <img> 或 <canvas> 包在 relative/inline-block 容器里，然后渲染本组件。
 // targetRef 指向那个元素；overlay 与它严格同尺寸，拖拽得到的坐标就是元素内的 CSS 像素，
 // 截图时再按 naturalWidth/clientWidth 换算成源像素，所以高 DPI 与缩放都不会裁偏。
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n/core.mjs';
+import { sameBox, regionPopoverPos } from '../lib/region-comment.mjs';
 
 const MIN_BOX = 6;      // 小于这个尺寸当误触
 const MAX_SIDE = 1600;  // 裁出来的图最长边（给模型看不需要原图那么大）
@@ -16,7 +17,6 @@ export function RegionComment({ targetRef, active, resetKey = '', hint, onSend, 
   const [box, setBox] = useState(null); // {x,y,w,h,dragging}
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [popPos, setPopPos] = useState({ left: 0, top: 0 });
   const startRef = useRef(null);
 
   useEffect(() => { setBox(null); setDraft(''); startRef.current = null; }, [resetKey]);
@@ -35,18 +35,25 @@ export function RegionComment({ targetRef, active, resetKey = '', hint, onSend, 
     return () => window.removeEventListener('keydown', onKey);
   }, [active, box, onCancel]);
 
-  useLayoutEffect(() => {
-    if (!box || box.dragging) return;
-    const r = targetRef.current?.getBoundingClientRect();
-    if (!r) return;
-    let left = r.left + box.x + box.w + 12;
-    if (left + POP_W > (window.innerWidth || 1200) - 10) left = r.left + box.x - POP_W - 12;
-    left = Math.max(10, Math.min(left, (window.innerWidth || 1200) - POP_W - 10));
-    const top = Math.max(10, Math.min(r.top + box.y, (window.innerHeight || 800) - POP_H - 10));
-    setPopPos({ left, top });
-  }, [box, targetRef]);
-
   if (!active) return null;
+
+  // 0.41.2：弹层位置在渲染期纯计算（以前放在 useLayoutEffect 里 setPopPos，每次都是新对象字面量，
+  // 一旦 effect 反复触发就嵌套更新 50+ 层 → React error #185 → 整棵界面树被卸载、整窗纯黑）。
+  // 渲染期读 targetRef.current 的 rect 只做位置计算，不写任何状态。
+  const popPos = regionPopoverPos({
+    rect: targetRef.current?.getBoundingClientRect?.() || null,
+    box: box && !box.dragging ? box : null,
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    popW: POP_W,
+    popH: POP_H
+  });
+
+  // 写框：同值的重复事件（快速松手时 mouseup/mouseleave 连发）直接跳掉，不再造新对象。
+  const writeBox = (next) => setBox((prev) => {
+    const nv = typeof next === 'function' ? next(prev) : next;
+    return sameBox(prev, nv) ? prev : nv;
+  });
 
   const point = (e) => {
     const el = targetRef.current;
@@ -67,18 +74,18 @@ export function RegionComment({ targetRef, active, resetKey = '', hint, onSend, 
     const p = point(e);
     startRef.current = p;
     setDraft('');
-    setBox({ x: p.x, y: p.y, w: 0, h: 0, dragging: true });
+    writeBox({ x: p.x, y: p.y, w: 0, h: 0, dragging: true });
   };
   const onMove = (e) => {
     if (!startRef.current) return;
     const p = point(e);
     const s = startRef.current;
-    setBox({ x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), w: Math.abs(p.x - s.x), h: Math.abs(p.y - s.y), dragging: true });
+    writeBox({ x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), w: Math.abs(p.x - s.x), h: Math.abs(p.y - s.y), dragging: true });
   };
   const onUp = () => {
     if (!startRef.current) return;
     startRef.current = null;
-    setBox((b) => (b && b.w >= MIN_BOX && b.h >= MIN_BOX ? { ...b, dragging: false } : null));
+    writeBox((b) => (b && b.w >= MIN_BOX && b.h >= MIN_BOX ? { ...b, dragging: false } : null));
   };
 
   const crop = () => {
@@ -143,7 +150,7 @@ export function RegionComment({ targetRef, active, resetKey = '', hint, onSend, 
             style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />
         </>
       )}
-      {box && !box.dragging ? createPortal(
+      {box && !box.dragging && popPos ? createPortal(
         <div data-testid="region-comment-popover"
           className="glass-pop fixed z-[80] rounded-2xl p-2.5 text-[12px] shadow-2xl"
           style={{ left: popPos.left, top: popPos.top, width: POP_W }}

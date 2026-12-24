@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.41.2] - 2026-12-24
+
+### Fixed
+
+- Actually fixed the window turning black after quickly releasing a selection box while commenting on a PDF or image in the right rail (0.41.1 only replaced the black screen with an error card): the popover position was computed in a layout effect that called setState with a fresh object every time; once the effect retriggered it nested more than 50 updates (React #185) and unmounted the whole interface. The popover position is now computed during render (no setState), box updates are skipped when unchanged, and the PDF pager width / mobile panel position got the same equality guards.
+
 ## [0.41.1] - 2026-12-24
 
 ### Fixed

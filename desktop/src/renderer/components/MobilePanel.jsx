@@ -52,11 +52,13 @@ function MobilePopover({ anchor, st, setSt, m, onClose, onOpenSettings }) {
   const [copied, copy] = useCopy();
   const now = useNow(true);
 
-  // 贴着按钮往上弹；窗口变了跟着挪
+  // 贴着按钮往上弹；窗口变了跟着挪；同值跳过（每次都是新对象字面量会让 React 判不出未变）
   useLayoutEffect(() => {
     const place = () => {
       const r = anchor.current?.getBoundingClientRect();
-      if (r) setPos({ left: Math.max(8, r.left - 8), bottom: window.innerHeight - r.top + 8 });
+      if (!r) return;
+      const next = { left: Math.max(8, r.left - 8), bottom: window.innerHeight - r.top + 8 };
+      setPos((prev) => (prev && prev.left === next.left && prev.bottom === next.bottom ? prev : next));
     };
     place();
     window.addEventListener('resize', place);
