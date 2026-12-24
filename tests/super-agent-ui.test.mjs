@@ -534,3 +534,23 @@ test('0.42.6：summarizeAgentActivity 单行实时工具折叠状态随工具调
   assert.equal(s4.stepCount, 2);
   assert.match(s4.label, /已执行 2 步/);
 });
+
+test('0.42.2：buildSuperAgentRowSummary 按 lastSeenReportAt 清除已读汇报红点，但保留待审批计数', () => {
+  const model = {
+    approval: [],
+    running: [],
+    reports: [
+      { id: 'r1', at: 1000, taskLabel: '旧汇报' },
+      { id: 'r2', at: 2000, taskLabel: '新汇报' }
+    ]
+  };
+  assert.equal(buildSuperAgentRowSummary(model).badgeCount, 2);
+  assert.equal(buildSuperAgentRowSummary(model, { lastSeenReportAt: 1500 }).badgeCount, 1);
+  const allRead = buildSuperAgentRowSummary(model, { lastSeenReportAt: 2000 });
+  assert.equal(allRead.badgeCount, 0);
+  assert.equal(allRead.subtitleKey, SA_TEXT.idleNow);
+  // 待审批不因已读而被清掉
+  const withApproval = buildSuperAgentRowSummary({ ...model, approval: [{ title: '发版' }] }, { lastSeenReportAt: 9999 });
+  assert.equal(withApproval.badgeCount, 1);
+  assert.equal(withApproval.subtitleKey, SA_TEXT.awaitingApproval);
+});

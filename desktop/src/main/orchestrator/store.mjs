@@ -137,6 +137,9 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
   const avatarFile = path.join(dataRoot, AVATAR_FILE);
   let state = await readSnapshot(file);
   let queue = Promise.resolve();
+  // 内存缓存头像 data URL（dashboard 每 5s 轮询，绝不反复读盘 + base64 编码）
+  let avatarCache = { loaded: false, path: '', value: '' };
+  const invalidateAvatarCache = () => { avatarCache = { loaded: false, path: '', value: '' }; };
 
   function serialize(operation) {
     const next = queue.then(operation);
@@ -170,7 +173,11 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
   const store = {
     file,
     avatarFile,
-    load: async () => { await serialize(async () => { state = await readSnapshot(file); }); return structuredClone(state); },
+    load: async () => {
+      await serialize(async () => { state = await readSnapshot(file); });
+      invalidateAvatarCache();
+      return structuredClone(state);
+    },
     getDataRoot: () => dataRoot,
     getState: () => structuredClone(state),
 
@@ -179,7 +186,10 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
         if (typeof patch.enabled === 'boolean') draft.enabled = patch.enabled;
         if (typeof patch.name === 'string' && patch.name.trim()) draft.name = patch.name.trim().slice(0, 80);
         if ('sessionId' in patch) draft.sessionId = typeof patch.sessionId === 'string' && patch.sessionId ? patch.sessionId : null;
-        if (typeof patch.avatarPath === 'string') draft.avatarPath = patch.avatarPath;
+        if (typeof patch.avatarPath === 'string') {
+          draft.avatarPath = patch.avatarPath;
+          invalidateAvatarCache();
+        }
       });
     },
 
@@ -194,24 +204,33 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
       const temp = `${avatarFile}.${randomUUID()}.tmp`;
       await writeFile(temp, buf);
       await rename(temp, avatarFile);
+      invalidateAvatarCache();
       await store.patchSettings({ avatarPath: avatarFile });
       return avatarFile;
     },
 
-    /** dashboard/get 用：把头像文件读成 data URL（读不到给空串，不报错）。
-     *  0.42.3：以前一律拼 data:image/png，但用户选的原图可能是 JPEG/WebP（实测真头像是 /9j/ JPEG）——
-     *  MIME 对不上时有些渲染路径不显示（「头像没变」）。现在按魔数给真实 MIME。 */
+    /** dashboard/get 用：把头像文件读成 data URL（读不到给空串，不报错；命中内存缓存免读盘）。
+     *  0.42.3：按魔数给真实 MIME，避免 JPEG/WebP 拼成 png 导致不显示。 */
     async getAvatarDataUrl() {
       const p = state.avatarPath || avatarFile;
+      if (avatarCache.loaded && avatarCache.path === p) return avatarCache.value;
       try {
         const buf = await readFile(p);
-        if (!buf.length) return '';
+        if (!buf.length) {
+          avatarCache = { loaded: true, path: p, value: '' };
+          return '';
+        }
         let mime = 'image/png';
         if (buf[0] === 0xff && buf[1] === 0xd8) mime = 'image/jpeg';
         else if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') mime = 'image/webp';
         else if (buf.toString('ascii', 0, 4) === 'GIF8') mime = 'image/gif';
-        return `data:${mime};base64,` + buf.toString('base64');
-      } catch { return ''; }
+        const val = `data:${mime};base64,` + buf.toString('base64');
+        avatarCache = { loaded: true, path: p, value: val };
+        return val;
+      } catch {
+        avatarCache = { loaded: true, path: p, value: '' };
+        return '';
+      }
     },
 
     async createPlan({ title, goal } = {}) {

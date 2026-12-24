@@ -10,6 +10,8 @@
 // 这里输出的文案都是**中文原文**（i18n 的 key）：渲染层统一用 t(x) 包一层（中文原样返回、英文查词典），
 // 与 RightRail.jsx 里 t(railTabLabel(tab)) 的用法一致。
 
+import { timelineEntries } from './process-events.mjs';
+
 /** 会话状态判定用到的中文文案（i18n key） */
 export const SESSION_STATUS_LABEL = Object.freeze({
   running: '在跑',
@@ -421,20 +423,11 @@ function liveTextOf(live) {
 
 /**
  * 对话气泡单行实时状态汇总（纯函数）：
- * 把一条 assistant 消息里的思考/工具事件压成「当前正在做的 1 条状态 + 总步数 + 展开明细」。
+ * 复用 timelineEntries 统一解析实时 events 与磁盘 trace/reasoning，压成「当前动作 + 总步数 + 展开明细」。
  */
 export function summarizeAgentActivity(msg) {
   if (!msg || typeof msg !== 'object') return { visible: false, label: '', stepCount: 0, entries: [], running: false };
-  const raw = Array.isArray(msg.events) && msg.events.length
-    ? msg.events
-    : (Array.isArray(msg.trace) ? msg.trace.map((tr, i) => ({
-      type: 'tool',
-      id: tr.callId ?? tr.id ?? `tr-${i}`,
-      name: tr.tool || tr.name || 'tool',
-      status: tr.error || tr.result?.error || ['fail', 'error', 'cancelled', 'interrupted'].includes(tr.status) ? 'fail' : 'ok',
-      ms: tr.ms ?? null
-    })) : []);
-  const entries = raw.filter((e) => e && (e.type === 'tool' || e.type === 'thought' || e.type === 'retry'));
+  const entries = timelineEntries(msg);
   const toolEntries = entries.filter((e) => e.type === 'tool');
   const runningTool = [...toolEntries].reverse().find((e) => e.status === 'running') || null;
   const lastTool = toolEntries[toolEntries.length - 1] || null;
@@ -672,15 +665,25 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
   for (const key of TASK_GROUP_KEYS) groups[key].sort(byRecent);
   reports.sort((a, b) => (b.at || 0) - (a.at || 0) || String(a.id).localeCompare(String(b.id)));
 
-  // 会话概览复用 buildDashboardModel（「全部会话」tab 已删，仅用于会话计数）；总控会话本身不出现在列表里
-  const dash = buildDashboardModel(snap, ref);
-  const projects = dash.projects.map((p) => ({
-    ...p,
-    sessions: withoutSuperAgentSessions(p.sessions, sid)
-  }));
-  const settings = dash.settings;
-  // 0.42.2：dashboard 不再扫全部会话（sessions=[]），「统管 N 个工作区」按 projects 条数算，
-  //        superAgentProjectId 直接用主进程传来的。
+  // 项目与会话摘要直接从 snap 提取，不再重复跑整套已废弃的 buildDashboardModel
+  const projects = rawProjects
+    .filter((p) => p && typeof p === 'object')
+    .map((p, i) => {
+      const pid = String(p.projectId ?? '').trim() || `project-${i}`;
+      const sessions = withoutSuperAgentSessions(Array.isArray(p.sessions) ? p.sessions : [], sid);
+      return {
+        projectId: pid,
+        project: projectNames.get(pid) || '未命名项目',
+        path: typeof p.path === 'string' ? p.path : '',
+        sessions
+      };
+    });
+  const rawSettings = snap.settings && typeof snap.settings === 'object' ? snap.settings : {};
+  const settings = {
+    enabled: rawSettings.enabled === true,
+    name: String(rawSettings.name ?? '').trim() || 'Super-Agent',
+    avatarDataUrl: typeof rawSettings.avatarDataUrl === 'string' ? rawSettings.avatarDataUrl : ''
+  };
   const workspaceCount = rawProjects.length || projects.length;
   const superAgentProjectFromSnapshot = String(snap.superAgentProjectId ?? '') || superAgentProjectId;
 
@@ -710,14 +713,15 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
 
 /**
  * 左栏顶部那一行的副标题 + 未读数字徽标（纯函数）。
- * 有一条等你批准 → 副标题「{标题}等你批准」、徽标=待审批数；否则给出在跑 / 新进展 / 待命。
+ * 有一条等你批准 → 副标题「{标题}等你批准」、徽标=待审批数；否则给出在跑 / 新进展（仅算未读）/ 待命。
  * 返回值里的 subtitleKey 是 i18n key（中文原文），渲染层用 t(key, vars) 包一层。
  */
-export function buildSuperAgentRowSummary(model) {
+export function buildSuperAgentRowSummary(model, { lastSeenReportAt = 0 } = {}) {
   const m = model && typeof model === 'object' ? model : {};
   const approval = Array.isArray(m.approval) ? m.approval : [];
   const running = Array.isArray(m.running) ? m.running : [];
-  const reports = Array.isArray(m.reports) ? m.reports : [];
+  const seenAt = Number(lastSeenReportAt) || 0;
+  const reports = (Array.isArray(m.reports) ? m.reports : []).filter((r) => seenAt <= 0 || (Number(r?.at) || 0) > seenAt);
   if (approval.length > 0) {
     return { subtitleKey: SA_TEXT.awaitingApproval, subtitleVars: { title: approval[0].title }, badgeCount: approval.length };
   }

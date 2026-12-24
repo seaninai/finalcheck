@@ -561,8 +561,20 @@ export default function App() {
       : null
   ) || null;
 
-  // 0.42.1 Super-Agent 模型（独立整页的「任务进度」+ 左栏那一行的副标题/徽标）
-  const superAgentModel = useSuperAgentModel(y, superAgent?.sessionId || null);
+  // 0.42.1 Super-Agent 模型（独立整页的「任务进度」+ 左栏那一行的副标题/徽标；进入页面即标已读清掉旧红点）
+  const [superAgentSeenAt, setSuperAgentSeenAt] = useState(() => {
+    try { return Number(localStorage.getItem('fc.superAgentSeenAt')) || 0; } catch { return 0; }
+  });
+  const superAgentModel = useSuperAgentModel(y, superAgent?.sessionId || null, { lastSeenReportAt: superAgentSeenAt });
+  useEffect(() => {
+    if (page !== 'superagent') return;
+    const latest = (superAgentModel.model?.reports || []).reduce((m, r) => Math.max(m, Number(r?.at) || 0), 0);
+    const mark = Math.max(Date.now(), latest);
+    if (mark > superAgentSeenAt) {
+      setSuperAgentSeenAt(mark);
+      try { localStorage.setItem('fc.superAgentSeenAt', String(mark)); } catch { /* 忽略 */ }
+    }
+  }, [page, superAgentModel.model?.reports, superAgentSeenAt]);
 
   // 当前项目默认展开；显式状态优先（可同时展开多个 Workspace）
   const isProjectExpanded = (p) => {

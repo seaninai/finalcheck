@@ -2,7 +2,7 @@
 // 全部 node:test + 假依赖，不起 Electron、不碰真数据目录。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -719,4 +719,24 @@ test('0.42.6 service：dashboard 返回内存 liveSessions 与任务实时工具
   assert.equal(hit.running, true);
   assert.equal(hit.currentTool, 'grep_code');
   assert.equal(hit.toolCount, 2);
+});
+
+test('0.42.2 store：getAvatarDataUrl 命中内存缓存且 saveAvatar / load 时失效', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'fc-orch-avatar-'));
+  try {
+    const store = await createOrchestratorStore({ getDataRoot: () => dir });
+    assert.equal(await store.getAvatarDataUrl(), '');
+    const png1 = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64');
+    await store.saveAvatar(png1);
+    const first = await store.getAvatarDataUrl();
+    assert.equal(first, png1);
+    // 二次读取命中缓存
+    assert.equal(await store.getAvatarDataUrl(), png1);
+    // 换成新图后缓存自动失效
+    const jpg2 = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 8]).toString('base64');
+    await store.saveAvatar(jpg2);
+    assert.equal(await store.getAvatarDataUrl(), jpg2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -41,15 +41,18 @@ export async function createOrchestrator(deps = {}) {
 
   const selfSessionId = () => store.getState().sessionId || null;
 
-  /** 轻量缓存（只查当下活跃的那几条会话，绝不扫全库） */
+  /** 轻量缓存（只查当下活跃的那几条会话，绝不扫全库；已确定非默认标题缓存 10 分钟，避免频繁 loadSession） */
   const sessionMetaCache = new Map();
-  const SESSION_META_TTL_MS = 30000;
+  const SESSION_META_SHORT_TTL_MS = 30000;
+  const SESSION_META_LONG_TTL_MS = 10 * 60_000;
+  const isGenericTitle = (title) => !title || title === '新会话' || title === 'New Session';
   async function resolveActiveSessionMeta(sessionId, fallbackProjectId = '') {
     const sid = String(sessionId || '').trim();
     if (!sid) return { title: '', projectId: fallbackProjectId || '' };
     const hit = sessionMetaCache.get(sid);
     const now = nowMs();
-    if (hit && now - hit.at < SESSION_META_TTL_MS) {
+    const ttl = hit && !isGenericTitle(hit.title) ? SESSION_META_LONG_TTL_MS : SESSION_META_SHORT_TTL_MS;
+    if (hit && now - hit.at < ttl) {
       return { title: hit.title, projectId: hit.projectId || fallbackProjectId || '' };
     }
     let projectId = fallbackProjectId || projectOfSession(sid) || '';

@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.42.2] - 2026-12-25
+
+### Fixed
+
+- Fixed messages in Super-Agent showing "Thinking…" and then disappearing, or stalling when a background report arrived mid-turn: active streaming turns are no longer overwritten by periodic reloads, and messages sent while busy or during background wake-ups queue automatically and send once the turn settles.
+- Fixed image attachments in Super-Agent rendering as raw file paths instead of thumbnails: attachments now use thumbnail previews and the lightbox viewer like regular chats, including image-only sends.
+- Fixed clicking a running session in the sidebar from the Super-Agent page getting stuck on the Super-Agent view: clicking an active running session now switches back to chat immediately, and opening a task session switches to its workspace automatically.
+- Fixed the right-side "Task progress" board missing manually started running sessions, counting cancelled steps in the denominator (stuck at 0/2), and hiding live activity: the board now reads in-memory live sessions and pending approvals/questions with real-time tool activity and excludes cancelled steps from progress totals.
+- Fixed Super-Agent avatar cropping zooming into a tiny center square, chat bubbles ignoring custom avatars, and whole-page scrolling: avatars now crop to the largest centered square with MIME detection, bubbles follow the custom avatar, and the composer matches regular sessions.
+
+### Improved
+
+- Added a single-line collapsible live status bar above Super-Agent replies that updates on each tool call and expands to show full steps; automatic report rows expand on click, and opening the page clears read report badges.
+- Improved dashboard performance and maintainability by removing full-session polling, caching avatars and session titles in memory, and splitting the Super-Agent page into dedicated board and bubble components.
+
 ## [0.42.1] - 2026-12-24
 
 ### Added

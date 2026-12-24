@@ -14,7 +14,7 @@ function snapshotSignature(s) {
   try { const { at: _at, ...rest } = s; return JSON.stringify(rest); } catch { return ''; }
 }
 
-export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS } = {}) {
+export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS, lastSeenReportAt = 0 } = {}) {
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState('');
   const aliveRef = useRef(true);
@@ -70,7 +70,10 @@ export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS } 
     () => buildTaskProgressModel(snapshot, { superAgentSessionId }),
     [snapshot, superAgentSessionId]
   );
-  const summary = useMemo(() => buildSuperAgentRowSummary(model), [model]);
+  const summary = useMemo(
+    () => buildSuperAgentRowSummary(model, { lastSeenReportAt }),
+    [model, lastSeenReportAt]
+  );
 
   return { snapshot, model, summary, error, hasApi, refresh: pull };
 }
