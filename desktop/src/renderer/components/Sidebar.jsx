@@ -7,6 +7,7 @@ import { sidebarUpdateButton } from '../lib/sidebar-update.mjs';
 import { applySidebarOrder, moveSidebarItem, readSidebarOrders, saveSidebarOrder, sidebarGroupKey } from '../lib/sidebar-order.mjs';
 import { IconPlusCircle, IconFolderPlus, IconFolder, IconPlus, IconTrash, IconArchive, IconUnarchive, IconGear, Spinner } from './Icons.jsx';
 import { MobileButton } from './MobilePanel.jsx';
+import SuperAgentToggle from './SuperAgentToggle.jsx';
 import { useSidebarSort } from './useSidebarSort.js';
 
 const SESSION_PREVIEW = 5; // 每个工作区默认露出几条会话，其余走 Show more
@@ -43,6 +44,8 @@ export default function Sidebar({
   setShowAllSessions, setShowArchived,
   onNewSession, onAddProject, onToggleProject, onOpenSession, onNewSessionInProject,
   onRemoveProject, onArchiveSession, onOpenRowMenu, onSettings, onMobileSettings,
+  // 0.42.0 Super-Agent（总控）：状态（主进程推）+ 两个动作（开总控会话 / 开右栏看板）
+  superAgent = null, onOpenSuperAgent = null, onOpenSuperAgentPanel = null,
   collapsed = false
 }) {
   // 折叠动画的性能约束（本仓踩过的坑）：
@@ -114,6 +117,9 @@ export default function Sidebar({
       <div className="w-[212px] flex flex-col flex-1 min-h-0 fc-sidebar-inner">
       {/* 最上面一条：New Session（居中、全英文，仿 ZCode） */}
       <div className="px-2 pt-2.5 pb-1">
+        {/* 0.42.0 Super-Agent（总控）开关块：放 New Session 上面（总控是「往上派活」的入口，先于单会话） */}
+        <SuperAgentToggle y={y} superAgent={superAgent}
+          onOpenSuperAgent={onOpenSuperAgent} onOpenSuperAgentPanel={onOpenSuperAgentPanel} />
         <button onClick={onNewSession} disabled={!y || !activeProjectId}
           className="glass-row w-full flex items-center justify-center gap-2 rounded-xl px-2.5 h-9 text-[13px] font-medium text-ink/90 hover:text-ink disabled:opacity-35">
           <IconPlusCircle /> New Session

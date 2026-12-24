@@ -137,7 +137,8 @@ test('接线：三处 createAgentTools 都带规则；无人值守回合不吃 a
   const ia = read('desktop/src/main/ipc/ipc-agent.mjs');
   assert.equal((ia.match(/^\s*permissionRules,$/gm) || []).length, 3, '主回合 / 子代理 / 工作流 gate');
   // 0.40.5：allow 规则在 wakeup / background 回合照常生效；只有仍在受限的回合（listener / long / unattended）不吃
-  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background'\);/);
+  // 0.42.0：Super-Agent 唤醒回合（kind=orchestrator）也按正常回合吃 allow 规则
+  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background' \|\| job\?\.kind === 'orchestrator'\);/);
   assert.match(ia, /const restricted = unattended \|\| \(Boolean\(job\) && !fullToolTurn\);/);
   assert.match(ia, /allow: restricted \? \[\] : pr\.allow, deny: pr\.deny/);
   const b = read('desktop/src/main/backend.mjs');

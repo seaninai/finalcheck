@@ -209,7 +209,8 @@ test('计划模式接线：渲染层传 planMode、无人值守不进计划模�
   const ia = read('desktop/src/main/ipc/ipc-agent.mjs');
   assert.match(ia, /planMode: opts\?\.planMode === true/);
   // 0.40.5：wakeup / background 走正常回合（restricted=false），只有 listener / long / unattended 仍受限
-  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background'\);/);
+  // 0.42.0：Super-Agent 唤醒回合（kind=orchestrator）同样是正常回合
+  assert.match(ia, /const fullToolTurn = unattended \? false : \(job\?\.kind === 'wakeup' \|\| job\?\.kind === 'background' \|\| job\?\.kind === 'orchestrator'\);/);
   assert.match(ia, /const restricted = unattended \|\| \(Boolean\(job\) && !fullToolTurn\);/);
   assert.match(ia, /const planGate = planMode && !restricted/);
   assert.match(ia, /turnSchema\.splice\(0, turnSchema\.length, \.\.\.fullSchema\(\)\)/);

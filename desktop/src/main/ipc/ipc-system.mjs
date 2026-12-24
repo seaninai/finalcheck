@@ -18,7 +18,7 @@ const contentTokens = (m) => {
   return estTokens(c);
 };
 
-export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksConfig, sessionProjectPathOf, sessionUsage, mcpSchemas = null }) {
+export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksConfig, sessionProjectPathOf, sessionUsage, mcpSchemas = null, getOrchestrator = null }) {
   // 输入框 Context 指示器：按当前会话 + 系统提示 + 工具 schema + 技能目录估算
   ipcMain.handle('finalcheck:context:stats', async (_e, payload = {}) => {
     const cfg = await store.loadConfig();
@@ -132,6 +132,8 @@ export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksC
   permissions.setApprovalEmitter((payload) => {
     const w = getWin();
     if (w && !w.isDestroyed()) w.webContents.send('finalcheck:approval-request', payload);
+    // Super-Agent 总控：有人要审批 → 进唤醒批次（orchestrator 自己 debounce）
+    try { getOrchestrator?.()?.onApproval?.(payload); } catch { /* 总控记账失败不影响审批 */ }
   });
   // PermissionRequest hook：审批条之前先问策略。只有 hook 明确返回 allow/deny 才覆盖；
   // 无该事件 / matcher 未命中 / hook 执行失败（无意见）一律回原审批流程，不静默放行。
