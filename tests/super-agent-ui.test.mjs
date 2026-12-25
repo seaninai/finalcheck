@@ -9,7 +9,7 @@ import {
   buildDashboardModel, relTimeText, sessionStatusOf,
   SESSION_STATUS_LABEL, PROJECT_STATE_LABEL, PLAN_STATUS_LABEL, TASK_STATUS_LABEL,
   SA_TEXT, buildTaskProgressModel, buildSuperAgentRowSummary, summarizeAgentActivity,
-  filterSuperAgentChat, isAutoWakeMessage, withoutSuperAgentSessions,
+  filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat, withoutSuperAgentSessions,
   durationTextOf, WAKE_MESSAGE_PREFIX
 } from '../desktop/src/renderer/lib/orchestrator-view.mjs';
 import { setLanguage, hasTranslation, t } from '../desktop/src/renderer/i18n/core.mjs';
@@ -272,12 +272,13 @@ test('0.42.3：唤醒包（系统指令）不上屏，非空唤醒总结回复�
   assert.deepEqual(filterSuperAgentChat(undefined), []);
   assert.deepEqual(filterSuperAgentChat(null), []);
 
-  // 空唤醒助手消息（仅静默记账）不上屏，非空总结保留
+  // 空唤醒助手消息（仅静默记账）与「（内部记录：…）」不上屏，非空总结保留
   const multi = [
     { role: 'user', content: '帮我盯着' },
     { role: 'assistant', content: '好。' },
     { role: 'user', content: '唤醒事件正文…', source: 'super-agent-wake' },
     { role: 'assistant', content: '   ' },
+    { role: 'assistant', content: '（内部记录：重复复核，跳过）' },
     { role: 'assistant', content: '实验报告已核对完成。' },
     { role: 'user', content: '再问一句' },
     { role: 'assistant', content: '真人这轮的回复。' }
@@ -287,6 +288,26 @@ test('0.42.3：唤醒包（系统指令）不上屏，非空唤醒总结回复�
   assert.equal(shown2[2].autoReport, true);
   assert.equal(shown2[4].autoReport, undefined);
   assert.equal(isAutoWakeMessage({ role: 'user', content: 'x', source: 'super-agent-wake' }), true, 'source 字段也识别');
+
+  // 切回页面重接正在跑的回合：磁盘末尾未落定空占位被实时流原位替换，绝不渲染出两个头像
+  const reattached = mergeLiveStreamIntoChat(
+    [
+      { role: 'user', content: '现在看看' },
+      { role: 'assistant', content: '', interrupted: true, trace: [{ tool: 'session_overview', status: 'ok' }] }
+    ],
+    { role: 'assistant', content: '', streaming: true, events: [{ type: 'tool', id: 'c2', name: 'plan_status', status: 'running' }] }
+  );
+  assert.equal(reattached.length, 2, '原位替换末尾占位，不会多出第二个助手头像');
+  assert.equal(reattached[1].streaming, true);
+  assert.equal(reattached[1].trace.length, 1);
+
+  // 末尾是已完成的正常回复时，新来的后台唤醒流追加为一条新气泡
+  const appended = mergeLiveStreamIntoChat(
+    [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '已完成。', interrupted: false }],
+    { role: 'assistant', content: '', streaming: true, autoReport: true, events: [] }
+  );
+  assert.equal(appended.length, 3);
+  assert.equal(appended[2].streaming, true);
 
   // 左栏那一行的副标题 / 未读数字徽标（审批 > 待核对 > 运行中 > 未读汇报 > 待命）
   assert.equal(SA_TEXT.awaitingApproval, '{title}等你批准');

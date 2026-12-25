@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
-import { SA_TEXT, filterSuperAgentChat } from '../lib/orchestrator-view.mjs';
+import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat } from '../lib/orchestrator-view.mjs';
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs';
@@ -114,18 +114,19 @@ export default function SuperAgentPage({
         if (!aliveRef.current || pendingRef.current) return;
         const snap = readRunSnapshot(rs);
         if (snap) {
+          const isWake = !snap.userMessage || isAutoWakeMessage({ role: 'user', content: snap.userMessage });
           wakeBusyRef.current = true;
           setWakeBusy(true);
           setWakeStream({
             role: 'assistant',
             content: typeof snap.content === 'string' ? snap.content : '',
             streaming: true,
-            autoReport: true,
+            autoReport: isWake,
             events: Array.isArray(snap.events) ? snap.events : [],
             startedAt: Number(snap.startedAt) || Date.now(),
             activityLabel: typeof snap.activityLabel === 'string' && snap.activityLabel.trim()
               ? snap.activityLabel.trim()
-              : t(SA_TEXT.checkingResult)
+              : (isWake ? t(SA_TEXT.checkingResult) : '')
           });
         }
       } catch { /* 忽略 */ }
@@ -402,12 +403,16 @@ export default function SuperAgentPage({
   };
 
   const shown = useMemo(() => filterSuperAgentChat(messages), [messages]);
+  const displayMessages = useMemo(
+    () => (wakeStream && !pending ? mergeLiveStreamIntoChat(shown, wakeStream) : shown),
+    [shown, wakeStream, pending]
+  );
 
   useEffect(() => {
     const el = ledRef.current;
     if (!el || typeof el.scrollTo !== 'function') return;
     el.scrollTo({ top: el.scrollHeight });
-  }, [shown.length, pending, Boolean(wakeStream)]);
+  }, [displayMessages.length, pending]);
 
   const reports = model?.reports || [];
   const workspaces = model?.workspaceCount || 0;
@@ -447,21 +452,14 @@ export default function SuperAgentPage({
         <div className="flex-1 min-h-0 flex">
           <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
             <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
-              {shown.length === 0 && !wakeStream ? (
+              {displayMessages.length === 0 ? (
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
                   {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
                 </div>
-              ) : (
-                <>
-                  {shown.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} avatar={avatar} />)}
-                  {wakeStream && !pending ? (
-                    <SuperAgentBubble key="wake-stream" y={y} message={wakeStream} avatar={avatar} />
-                  ) : null}
-                </>
-              )}
+              ) : displayMessages.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} avatar={avatar} />)}
             </div>
 
-            {wakeBusy && !pending ? (
+            {wakeBusy && !pending && wakeStream?.autoReport ? (
               <div data-testid="sa-wake-busy" className="shrink-0 px-5 pb-1 flex items-center gap-1.5 text-[11px] text-goldSoft/80">
                 <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-pulse" />
                 <span>{t(SA_TEXT.wakeBusyHint)}</span>

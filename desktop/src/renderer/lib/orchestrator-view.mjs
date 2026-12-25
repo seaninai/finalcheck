@@ -362,9 +362,12 @@ export function isAutoWakeMessage(message) {
   return String(m.content ?? '').trim().startsWith(WAKE_MESSAGE_PREFIX);
 }
 
+const INTERNAL_WAKE_NOTE_RE = /^\s*[（(]?\s*(?:内部记录|仅内部记账|内部记账|internal note)\s*[：:]/i;
+
 /**
  * 对话区显示「人发的 + Super-Agent 的回复」：
  *   · 隐藏系统注入的唤醒包（【Super-Agent 唤醒】… / source='super-agent-wake'）与 notice，不让子会话原始事件刷屏；
+ *   · 隐藏仅内部记账的唤醒回复（如「（内部记录：…）」）和空白回复；
  *   · 保留 Super-Agent 唤醒验收后写给用户的非空总结回复（标记 autoReport: true），让用户能看到它看完结果的汇报。
  */
 export function filterSuperAgentChat(messages) {
@@ -378,12 +381,37 @@ export function filterSuperAgentChat(messages) {
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     if (m.role === 'user') { inAutoTurn = false; out.push(m); continue; }
     if (inAutoTurn) {
-      if (String(m.content ?? '').trim() || m.streaming) out.push({ ...m, autoReport: true });
+      const text = String(m.content ?? '').trim();
+      if (m.streaming || (text && !INTERNAL_WAKE_NOTE_RE.test(text))) {
+        out.push({ ...m, autoReport: true });
+      }
       continue;
     }
     out.push(m);
   }
   return out;
+}
+
+/**
+ * 把进行中的实时流（后台唤醒或切回页面重接上的活跃回合）合并进对话列表：
+ * 若末尾已是磁盘读回的本回合未落定占位气泡（interrupted 或空正文无报错），原位替换，绝不渲染出两个头像。
+ */
+export function mergeLiveStreamIntoChat(shown, liveStream) {
+  const list = Array.isArray(shown) ? shown.slice() : [];
+  if (!liveStream || typeof liveStream !== 'object') return list;
+  const last = list[list.length - 1];
+  const isPendingTail = last && last.role === 'assistant'
+    && (last.interrupted === true || (!String(last.content || '').trim() && !last.error));
+  if (isPendingTail) {
+    list[list.length - 1] = {
+      ...liveStream,
+      content: liveStream.content || last.content || '',
+      trace: Array.isArray(last.trace) && last.trace.length ? last.trace : (liveStream.trace || [])
+    };
+    return list;
+  }
+  list.push(liveStream);
+  return list;
 }
 
 /** 侧栏 / 顶部计数要去掉的：总控会话本身（它只在左栏顶部那一行 + 独立页面里） */
