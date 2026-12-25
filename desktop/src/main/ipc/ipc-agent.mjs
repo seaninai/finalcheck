@@ -839,7 +839,7 @@ export function registerAgentIpc({
       }
       if (job?.kind === 'wakeup') await sessions.appendNotice(sessionId, '⏰ 定时唤醒触发：' + String(job.label || job.prompt).slice(0, 60), 'wakeup');
       if (job?.kind === 'listener') await sessions.appendNotice(sessionId, '👂 监听器触发：' + String(job.label || '监听器').slice(0, 60), 'listener');
-      if (job) sendToWin('finalcheck:agent-event', { sessionId, runId: chatAbort.snapshot.runId, seq: ++chatAbort.snapshot.seq, ev: { kind: 'run-started' } });
+      if (job) sendToWin('finalcheck:agent-event', { sessionId, runId: chatAbort.snapshot.runId, seq: ++chatAbort.snapshot.seq, ev: { kind: 'run-started', jobKind: job.kind || null } });
       result = await runAgentChat({ messages, sessionId, chatAbort, unattended, planMode, job, fromPhone });
       // 0.29.2：到点收尾单独标 'deadline'，不在界面上冒充「用户已停止」
       outcome = result?.deadlineHit ? 'deadline' : result?.cancelled || result?.interrupted ? 'stopped' : result?.error ? 'error' : 'ok';
@@ -2543,7 +2543,10 @@ export function registerAgentIpc({
       const result = await executeChat({ messages, sessionId: row.sessionId, job: row, chatAbort });
       if (typeof result?.answer === 'string' && result.answer.trim()) answerOut = result.answer.trim().slice(0, 2000);
       const journal = (await durableRuns.list()).find((run) => run.id === row.id);
-      const requiresWrite = (row.kind === 'long' || row.kind === 'orchestrator-task') && analyzeTurnIntent([{ role: 'user', content: row.prompt }]).writesFiles;
+      // 只有受限的 kind='long' 才在 restricted 工具包装里记录 journal.verifiedWrite；
+      // kind='orchestrator-task' 走 fullToolTurn（restricted=false），不会写 checkpoint，
+      // 不应按 !journal?.verifiedWrite 误判成 missingExecution（否则写文件子任务必定死循环进 needs-review）。
+      const requiresWrite = row.kind === 'long' && analyzeTurnIntent([{ role: 'user', content: row.prompt }]).writesFiles;
       if (requiresWrite && result && !journal?.verifiedWrite) result.missingExecution = true;
       ({ status, error } = durableOutcome(result, chatAbort.signal.aborted, journal));
     } catch (err) {

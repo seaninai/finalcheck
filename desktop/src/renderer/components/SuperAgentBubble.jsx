@@ -91,17 +91,27 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
         ? <img data-testid="sa-chat-avatar" src={avatar} alt="" className="mt-0.5 w-6 h-6 shrink-0 rounded-full object-cover" />
         : <span aria-hidden="true" className="mt-0.5 w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
       <div className="min-w-0 flex-1 text-[13.5px] leading-relaxed text-ink/85">
-        {/* 完成态：顶部极淡单行折叠触发器（默认收起） */}
-        {!message.streaming && act.visible && act.label ? (
-          <div data-testid="sa-activity-fold" className="mb-1.5">
-            <button type="button" onClick={() => hasEntries && setStepsOpen((v) => !v)}
-              aria-expanded={stepsOpen}
-              className={`inline-flex items-center gap-1.5 text-[12px] text-mute/65 ${hasEntries ? 'hover:text-ink/85 cursor-pointer' : 'cursor-default'} transition-colors`}>
-              <span>{act.label}</span>
-              {hasEntries ? (
-                <span aria-hidden="true" className={`text-[10px] text-mute/45 transition-transform duration-150 ${stepsOpen ? 'rotate-180' : ''}`}>▾</span>
-              ) : null}
-            </button>
+        {/* 完成态：顶部极淡单行折叠触发器（默认收起）；自动汇报带轻标签 */}
+        {!message.streaming && ((act.visible && act.label) || message.autoReport) ? (
+          <div data-testid="sa-activity-fold" className="mb-1.5 flex items-center gap-1.5">
+            {message.autoReport ? (
+              <span data-testid="sa-auto-report-tag" className="text-[11px] text-goldSoft/75">
+                {t(SA_TEXT.autoReportTag)}
+              </span>
+            ) : null}
+            {message.autoReport && act.visible && act.label ? (
+              <span aria-hidden="true" className="text-[11px] text-mute/35">·</span>
+            ) : null}
+            {act.visible && act.label ? (
+              <button type="button" onClick={() => hasEntries && setStepsOpen((v) => !v)}
+                aria-expanded={stepsOpen}
+                className={`inline-flex items-center gap-1.5 text-[12px] text-mute/65 ${hasEntries ? 'hover:text-ink/85 cursor-pointer' : 'cursor-default'} transition-colors`}>
+                <span>{act.label}</span>
+                {hasEntries ? (
+                  <span aria-hidden="true" className={`text-[10px] text-mute/45 transition-transform duration-150 ${stepsOpen ? 'rotate-180' : ''}`}>▾</span>
+                ) : null}
+              </button>
+            ) : null}
           </div>
         ) : null}
 

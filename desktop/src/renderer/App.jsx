@@ -2655,6 +2655,7 @@ export default function App() {
             hasApi={superAgentModel.hasApi}
             onToggleListen={toggleSuperAgentListen}
             onOpenTaskSession={openTaskSession}
+            onRefresh={superAgentModel.refresh}
             cfg={cfg} setCfg={setCfg} permMode={permMode} setPermMode={setPermMode} skills={skills}
             onGoSettings={() => setPage('settings')}
           />

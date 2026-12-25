@@ -105,11 +105,12 @@ function GroupTitle({ children, count }) {
   );
 }
 
-export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onOpenTaskSession }) {
+export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession }) {
   useLanguage();
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const reviewList = Array.isArray(model?.review) ? model.review : [];
   const emptyAll = !model
-    || (model.approval.length === 0 && model.running.length === 0 && model.completed.length === 0 && model.archived.length === 0);
+    || (model.approval.length === 0 && reviewList.length === 0 && model.running.length === 0 && model.completed.length === 0 && model.archived.length === 0);
 
   return (
     <aside className="w-[340px] shrink-0 flex flex-col min-h-0">
@@ -135,15 +136,40 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
                 <GroupTitle count={model.approval.length}>{t(SA_TEXT.groupApproval)}</GroupTitle>
                 <div className="space-y-2">
                   {model.approval.map((card) => (
+                    <TaskCard key={card.id} card={card} actions={card.sessionId ? (
+                      <button type="button" data-testid="sa-open-session"
+                        onClick={() => onOpenTaskSession?.(card.sessionId, card.projectId)}
+                        className="rounded-lg bg-gold/[0.16] px-2.5 py-1.5 text-[11.5px] text-goldSoft hover:bg-gold/[0.26] transition-colors">
+                        {t(SA_TEXT.openSession)}
+                      </button>
+                    ) : null} />
+                  ))}
+                </div>
+              </>
+            ) : null}
+
+            {reviewList.length > 0 ? (
+              <>
+                <GroupTitle count={reviewList.length}>{t(SA_TEXT.groupReview)}</GroupTitle>
+                <div className="space-y-2">
+                  {reviewList.map((card) => (
                     <TaskCard key={card.id} card={card} actions={(
                       <>
                         {card.kind !== 'live-session' ? (
-                          <button type="button" data-testid="sa-approve"
-                            disabled={approvingId === (card.planId || card.id)}
-                            onClick={() => onApprove?.(card)}
-                            className="rounded-lg bg-gold/[0.16] px-2.5 py-1.5 text-[11.5px] text-goldSoft hover:bg-gold/[0.26] disabled:opacity-50 transition-colors">
-                            {t(SA_TEXT.approve)}
-                          </button>
+                          <>
+                            <button type="button" data-testid="sa-complete"
+                              disabled={approvingId === (card.planId || card.id)}
+                              onClick={() => onComplete?.(card)}
+                              className="rounded-lg bg-gold/[0.16] px-2.5 py-1.5 text-[11.5px] text-goldSoft hover:bg-gold/[0.26] disabled:opacity-50 transition-colors">
+                              {t(SA_TEXT.markDone)}
+                            </button>
+                            <button type="button" data-testid="sa-approve"
+                              disabled={approvingId === (card.planId || card.id)}
+                              onClick={() => onApprove?.(card)}
+                              className="rounded-lg border border-lift/[0.1] px-2.5 py-1.5 text-[11.5px] text-mute/75 hover:text-ink/90 hover:border-lift/[0.18] disabled:opacity-50 transition-colors">
+                              {t(SA_TEXT.retryCheck)}
+                            </button>
+                          </>
                         ) : null}
                         {card.sessionId ? (
                           <button type="button" data-testid="sa-open-session"

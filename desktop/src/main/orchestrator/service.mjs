@@ -74,9 +74,10 @@ export async function createOrchestrator(deps = {}) {
     return { title, projectId };
   }
 
-  /** 给某个 task 补内存里的实时运行状态（不扫磁盘） */
+  /** 给某个 task 补内存里的实时运行状态（不扫磁盘）；仅在任务本身运行/派发中时绑定，防止旧步骤串台 */
   function liveInfoForTask(sDeps, task) {
     if (!task?.sessionId) return null;
+    if (task.status !== 'running' && task.status !== 'dispatched') return null;
     const live = liveOf(sDeps, task.sessionId);
     if (!live.running) return null;
     return {
@@ -88,6 +89,11 @@ export async function createOrchestrator(deps = {}) {
       activityLabel: live.activityLabel,
       startedAt: live.startedAt
     };
+  }
+  function notifyChanged() {
+    void api.payload().then((out) => {
+      try { deps.getWin?.()?.webContents?.send('finalcheck:super-agent:changed', out); } catch { /* 窗口未就绪 */ }
+    }).catch(() => {});
   }
   function projectOfSession(sessionId) {
     const s = store.getState();
@@ -120,7 +126,8 @@ export async function createOrchestrator(deps = {}) {
           } catch { /* 解析失败回落 */ }
         }
         return projectOfSession(sessionId);
-      }
+      },
+      onMutated: notifyChanged
     });
     return tools;
   }
@@ -243,6 +250,7 @@ export async function createOrchestrator(deps = {}) {
         ...(ev.reason === 'plan-all-terminal' && plan ? { planTitle: plan.title } : {})
       });
     }
+    notifyChanged();
     return { task: updated || task, event: ev };
   }
 
@@ -304,6 +312,7 @@ export async function createOrchestrator(deps = {}) {
           planId: task.planId || null, taskId: task.id,
           question: String(payload.question || '').slice(0, 600)
         });
+        notifyChanged();
       } catch (e) { log('[super-agent] onAskUser 失败：' + (e?.message || e)); }
     },
 
@@ -319,6 +328,7 @@ export async function createOrchestrator(deps = {}) {
           planId: task.planId || null, taskId: task.id,
           tool: String(payload.tool || ''), summary: String(payload.summary || '').slice(0, 300)
         });
+        notifyChanged();
       } catch (e) { log('[super-agent] onApproval 失败：' + (e?.message || e)); }
     },
 
@@ -452,8 +462,37 @@ export async function createOrchestrator(deps = {}) {
         } catch (e) { log('[super-agent] approveTask 派活失败：' + (e?.message || e)); }
       }
       if (!count) return { ok: false, error: '重新派活失败（通道不可用或会话不存在）' };
-      await store.addInbox(pid, { kind: 'approve', text: `用户批准继续：${count} 个待复核任务已重新派发`, at: nowMs() }).catch(() => {});
+      await store.addInbox(pid, { kind: 'approve', text: `用户重新派发核对：${count} 个待核对任务已重新派发`, at: nowMs() }).catch(() => {});
+      notifyChanged();
       return { ok: true, planId: pid, count };
+    },
+
+    /**
+     * 0.42.3：「标为完成」——把该计划里 needs-review 的任务直接结案为 done（不再重跑）；
+     * 若全部任务都已到终态且至少一个 done，顺带把计划标为 done。
+     */
+    async completePlan(planId) {
+      const pid = String(planId || '').trim();
+      if (!pid) return { ok: false, error: '缺少 planId' };
+      const state = store.getState();
+      const plan = state.plans.find((p) => p && p.id === pid);
+      if (!plan) return { ok: false, error: '没有这个计划' };
+      const tasks = state.tasks.filter((t) => t && t.planId === pid && t.status === 'needs-review');
+      if (!tasks.length) return { ok: false, error: '这个计划里没有待核对的任务' };
+      for (const t of tasks) {
+        await store.updateTask(t.id, {
+          status: 'done',
+          ...(t.resultSummary ? {} : { resultSummary: '已人工确认完成' })
+        }).catch(() => {});
+      }
+      const after = store.getState();
+      const sum = summarizePlan(after.tasks, pid);
+      if (sum.allTerminal && sum.counts.done > 0 && plan.status === 'active') {
+        await store.updatePlan(pid, { status: 'done' }).catch(() => {});
+      }
+      await store.addInbox(pid, { kind: 'done', text: `用户确认完成：${tasks.length} 个待核对任务已结案`, at: nowMs() }).catch(() => {});
+      notifyChanged();
+      return { ok: true, planId: pid, count: tasks.length };
     },
 
     registerIpc(ipcMain) {
@@ -463,6 +502,7 @@ export async function createOrchestrator(deps = {}) {
       ipcMain.handle('finalcheck:super-agent:open', () => api.open());
       ipcMain.handle('finalcheck:super-agent:dashboard', () => api.dashboard());
       ipcMain.handle('finalcheck:super-agent:approve', (_e, planId) => api.approveTask(planId));
+      ipcMain.handle('finalcheck:super-agent:complete', (_e, planId) => api.completePlan(planId));
     },
 
     /** 测试/诊断用：计划终态汇总 */

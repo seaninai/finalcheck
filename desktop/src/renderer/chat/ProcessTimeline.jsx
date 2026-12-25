@@ -209,6 +209,8 @@ function toolMeta(e) {
       return { icon: 'tool', label: t('派发任务'), detail: oneLine(a.label || a.prompt || '', 120) };
     case 'cancel_task':
       return { icon: 'tool', label: t('取消任务'), detail: oneLine(a.taskId || '', 80) };
+    case 'resolve_task':
+      return { icon: 'edit', label: t('结案任务'), detail: oneLine(a.summary || a.status || a.taskId || '', 100) };
     case 'answer_question':
       return { icon: 'edit', label: t('转达回答'), detail: oneLine(a.answer || '', 120) };
     case 'decide_approval':

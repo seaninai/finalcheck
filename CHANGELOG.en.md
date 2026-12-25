@@ -10,11 +10,13 @@ Keep each item to one sentence, describe what users actually notice, and avoid i
 
 ### Fixed
 
+- Fixed Super-Agent file-writing subtasks falsely landing in "Needs approval" and looping forever on "Approve & continue": full-tool orchestrator subtasks are no longer checked against restricted-mode write checkpoints; split true approvals (permission prompts and session questions) from "Needs review" items, which now offer clear "Mark done" and "Retry" actions.
+- Fixed Super-Agent hiding live result-checking activity after subtasks finish and the right-hand task board failing to refresh or leaking live status onto old steps: background wake-ups now stream live "Reviewing task results…" progress and keep Super-Agent's summary reply in chat (while still hiding raw system wake prompts), every task/plan state change immediately notifies the board, settled steps no longer inherit live tool status from newer turns, and finished plans move immediately to "Recently completed".
 - Fixed messages sent to Super-Agent disappearing with "This session is still running" when a background report was being processed: active-run detection now reads the real `runId` and the main process returns a language-independent `SESSION_RUNNING` code, so messages queue seamlessly and send as soon as the background turn settles.
 
 ### Improved
 
-- Upgraded Super-Agent's live activity and step timeline to match regular chats: while running, live replies stream cleanly above a subtle breathing-dots status bar with human-readable actions and a compact step toggle that expands into the full ProcessTimeline rail (all 10 orchestrator tools now have localized labels and summaries); completed turns collapse into a quiet single line, and Super-Agent now gives a brief natural acknowledgment before multi-step tool calls.
+- Upgraded Super-Agent's live activity and step timeline to match regular chats: while running, live replies stream cleanly above a subtle breathing-dots status bar with human-readable actions and a compact step toggle that expands into the full ProcessTimeline rail (all orchestrator tools have localized labels and summaries, plus a new `resolve_task` tool); completed turns collapse into a quiet single line, and Super-Agent now gives a brief natural acknowledgment before multi-step tool calls.
 - Added complete English translations for the entire Super-Agent UI (sidebar entry, dedicated page, task progress board, relative times, durations, and live tool statuses) with live language switching.
 
 ## [0.42.2] - 2026-12-25

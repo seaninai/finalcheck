@@ -740,3 +740,54 @@ test('0.42.2 store：getAvatarDataUrl 命中内存缓存且 saveAvatar / load �
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('0.42.3 service：completePlan / resolve_task / finish_plan 闭环 needs-review + 推送 changed + 不串台', async () => {
+  const pushed = [];
+  const { svc, deps } = await serviceHarness({
+    getWin: () => ({ webContents: { send: (ch, payload) => pushed.push({ ch, payload }) } })
+  });
+  await svc.setSettings({ enabled: true });
+  const tools = svc.toolsFor('sess-new').handlers;
+  const { planId } = await tools.plan_create({ title: '实验报告', goal: 'g' });
+  const d1 = await tools.dispatch_task({ planId, sessionId: 's-1', prompt: '写报告', label: '写报告' });
+  await svc.store.updateTask(d1.taskId, { status: 'needs-review', resultSummary: '核对完成' });
+
+  // 即使 s-1 正在跑其他任务，已进入 needs-review 的旧步骤也不得串台贴上 live
+  deps.liveRuns.set('s-1', {
+    signal: { aborted: false },
+    snapshot: { runId: 'r-other', seq: 2, startedAt: Date.now(), activityLabel: 'Waiting…', events: [{ type: 'tool', id: 'c1', name: 'run_command', status: 'running' }], content: '' }
+  });
+  const dashBefore = await svc.dashboard();
+  const planBefore = dashBefore.plans.find((p) => p.id === planId);
+  assert.equal(planBefore.tasks[0].live, null, 'needs-review 任务不得串台绑定 live');
+
+  // completePlan 直接把 needs-review 标为 done 且把全终态计划置为 done，并推送 changed
+  const pushedBefore = pushed.length;
+  const doneRes = await svc.completePlan(planId);
+  assert.equal(doneRes.ok, true);
+  assert.equal(doneRes.count, 1);
+  const stAfter = svc.store.getState();
+  assert.equal(stAfter.tasks.find((t) => t.id === d1.taskId).status, 'done');
+  assert.equal(stAfter.plans.find((p) => p.id === planId).status, 'done');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(pushed.length > pushedBefore && pushed.some((x) => x.ch === 'finalcheck:super-agent:changed'), 'completePlan 推送 changed');
+
+  // resolve_task + finish_plan 同样能把 needs-review 闭环
+  const { planId: p2 } = await tools.plan_create({ title: '计划二', goal: 'g2' });
+  const d2 = await tools.dispatch_task({ planId: p2, sessionId: 's-1', prompt: '活二', label: '活二' });
+  await svc.store.updateTask(d2.taskId, { status: 'needs-review', resultSummary: '待核对' });
+  const r2 = await tools.resolve_task({ taskId: d2.taskId, status: 'done', summary: '已确认产物齐全' });
+  assert.equal(r2.ok, true);
+  assert.equal(svc.store.getState().tasks.find((t) => t.id === d2.taskId).status, 'done');
+
+  const { planId: p3 } = await tools.plan_create({ title: '计划三', goal: 'g3' });
+  const d3 = await tools.dispatch_task({ planId: p3, sessionId: 's-1', prompt: '活三', label: '活三' });
+  await svc.store.updateTask(d3.taskId, { status: 'needs-review', resultSummary: '待核对' });
+  const f3 = await tools.finish_plan({ planId: p3, summary: '全部完成' });
+  assert.equal(f3.ok, true);
+  assert.equal(svc.store.getState().tasks.find((t) => t.id === d3.taskId).status, 'done', 'finish_plan 自动闭环残留 needs-review');
+
+  // orchestrator-task 走 fullToolTurn，不再走受限模式的 missingExecution 误判
+  const ia = await readFile(new URL('../desktop/src/main/ipc/ipc-agent.mjs', import.meta.url), 'utf8');
+  assert.match(ia, /const requiresWrite = row\.kind === 'long' && analyzeTurnIntent/);
+});

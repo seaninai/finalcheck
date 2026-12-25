@@ -84,12 +84,15 @@ export const SA_TEXT = Object.freeze({
   tabActive: '活跃',
   tabAll: '全部会话',
   groupApproval: '待审批',
+  groupReview: '待核对',
   groupRunning: '运行中',
   groupCompleted: '最近完成',
   groupArchived: '已归档会话',
   groupSessions: '会话',
   approve: '批准继续',
   approveSay: '批准继续：{title}',
+  markDone: '标为完成',
+  retryCheck: '重试',
   completedLine: '{project}，用时 {d}',
   openSession: '进入会话查看',
   stepsText: '{done}/{total} 步',
@@ -105,10 +108,13 @@ export const SA_TEXT = Object.freeze({
   emptyChat: '还没有对话。在下面交代一个任务开始。',
   noSessionHint: '打开「自动监听」后会自动建一个总控会话。',
   awaitingApproval: '{title}等你批准',
+  awaitingReview: '{title}待核对',
   runningNow: '正在处理 {n} 个任务',
   unreadNow: '有 {n} 条新进展',
   idleNow: '待命中',
   approveSent: '已发出批准，等 Super-Agent 继续',
+  markedDoneSent: '已标为完成',
+  retrySent: '已重新派发核对',
   // 左栏开关块
   blockLabel: 'Super-Agent 总控',
   turnOn: '开启 Super-Agent',
@@ -136,7 +142,10 @@ export const SA_TEXT = Object.freeze({
   waitingQuestionSession: '等待回答提问',
   clickZoom: '点击查看大图',
   hideSteps: '收起过程',
-  attachmentCount: '[{n} 个附件]'
+  attachmentCount: '[{n} 个附件]',
+  autoReportTag: '自动汇报',
+  checkingResult: '正在查看任务结果…',
+  queuedStep: '排队等待中…'
 });
 
 /**
@@ -354,23 +363,24 @@ export function isAutoWakeMessage(message) {
 }
 
 /**
- * 对话区只显示「人发的 + Super-Agent 对这段话的回复」。
- * 唤醒包（【Super-Agent 唤醒】…）以及它后面那一整段自动回合的回复都不上屏——
- * 整个「唤醒回合」从唤醒的 user 消息到下一个真人 user 消息之前全部跳过：
- * 它们只以右侧任务进度卡片 / 折叠汇报行的形式出现。
- * notice / 其它 role 行同样不进对话区。
+ * 对话区显示「人发的 + Super-Agent 的回复」：
+ *   · 隐藏系统注入的唤醒包（【Super-Agent 唤醒】… / source='super-agent-wake'）与 notice，不让子会话原始事件刷屏；
+ *   · 保留 Super-Agent 唤醒验收后写给用户的非空总结回复（标记 autoReport: true），让用户能看到它看完结果的汇报。
  */
 export function filterSuperAgentChat(messages) {
   const list = Array.isArray(messages) ? messages : [];
   const out = [];
-  let inAutoTurn = false; // 正在跳过一段自动唤醒回合（唤醒包 + 它的全部 assistant 回复）
+  let inAutoTurn = false;
   for (const raw of list) {
     const m = raw && typeof raw === 'object' ? raw : null;
     if (!m) continue;
     if (isAutoWakeMessage(m)) { inAutoTurn = true; continue; }
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     if (m.role === 'user') { inAutoTurn = false; out.push(m); continue; }
-    if (inAutoTurn) continue;
+    if (inAutoTurn) {
+      if (String(m.content ?? '').trim() || m.streaming) out.push({ ...m, autoReport: true });
+      continue;
+    }
     out.push(m);
   }
   return out;
@@ -398,7 +408,7 @@ export function durationTextOf(ms) {
 }
 
 const TASK_STEP_MARK = Object.freeze({ done: '✓', pending: '○', failed: '✗', cancelled: '✗' });
-const TASK_GROUP_KEYS = Object.freeze(['approval', 'running', 'completed', 'archived']);
+const TASK_GROUP_KEYS = Object.freeze(['approval', 'review', 'running', 'completed', 'archived']);
 /** 任务状态兜底：主进程 policy.normalizeTaskStatus 会给 done / needs-review / failed / cancelled / running；dispatched / 未知按「进行中」看 */
 function stepStatusOf(status) {
   const s = String(status ?? '');
@@ -417,6 +427,7 @@ const ORCH_TOOL_LABEL = Object.freeze({
   finish_plan: '完成计划',
   dispatch_task: '派发任务',
   cancel_task: '取消任务',
+  resolve_task: '结案任务',
   answer_question: '转达回答',
   decide_approval: '转达审批',
   set_project_state: '更新项目状态'
@@ -444,6 +455,7 @@ export function formatToolAction(e) {
       : name === 'dispatch_task' ? (a.label || a.prompt || '')
       : name === 'plan_create' ? (a.title || a.goal || '')
       : name === 'finish_plan' ? (a.summary || a.planId || '')
+      : name === 'resolve_task' ? (a.summary || a.status || a.taskId || '')
       : name === 'session_detail' ? (a.sessionId || '')
       : name === 'answer_question' ? (a.answer || '')
       : name === 'decide_approval' ? (a.decision || '')
@@ -526,11 +538,13 @@ export function summarizeAgentActivity(msg) {
  * dashboard 快照 → 右栏「任务进度」面板模型。
  *
  * 映射规则（用户口径）：plan 的 tasks 是「步骤」，一个 plan 一张卡：
- *   · 有 needs-review → 待审批
- *   · 全部任务到终态（且至少一个 done）→ 最近完成
- *   · pending / running（含 dispatched / 未知）→ 运行中
- *   · plan 被取消 / dropped、或全失败 / 全取消 → 已归档
+ *   · 关联会话真正在等权限审批 / ask_user 提问 → 待审批（approval）
+ *   · 有 needs-review（执行中断/校验存疑）→ 待核对（review，支持「标为完成 / 重试」）
+ *   · plan.status === 'done' 或全部任务到终态（且至少一个 done）→ 最近完成（completed）
+ *   · pending / running（含 dispatched / 未知）→ 运行中（running）
+ *   · plan 被取消 / dropped、或全失败 / 全取消 → 已归档（archived）
  * 进度 = done 步数 / 有效总步数（剔除 cancelled，避免取消项永久占分母）；每步带 mark（✓ / • / ○ / ✗）与实时工具状态。
+ * 实时状态只挂给当前正在运行的步骤（同会话多步排队时只挂第一条），绝不串台贴到旧的 needs-review / done 步骤上。
  * 同时并入内存态 liveSessions 里未归属任何活跃计划的正在运行/待审批会话，避免「嘴上说 3 个在跑、右栏空着」。
  *
  * @param {object|null} snapshot dashboard() 的返回值（可缺字段）
@@ -565,7 +579,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     if (ls.projectId && !projectIdBySession.has(lsid)) projectIdBySession.set(lsid, String(ls.projectId));
   }
 
-  const groups = { approval: [], running: [], completed: [], archived: [] };
+  const groups = { approval: [], review: [], running: [], completed: [], archived: [] };
   const reports = [];
   const coveredLiveSessions = new Set();
   const rawPlans = Array.isArray(snap.plans) ? snap.plans : [];
@@ -578,6 +592,15 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     }
   }
 
+  const formatWaitSummary = (ls) => {
+    if (!ls) return '';
+    if (ls.pendingApprovalSummary) return t('等待审批：{text}', { text: clampText(ls.pendingApprovalSummary, 100) });
+    if (ls.pendingQuestionText) return t('等待回答：{text}', { text: clampText(ls.pendingQuestionText, 100) });
+    if ((Number(ls.waitingApprovals) || 0) > 0) return t(SA_TEXT.waitingApprovalSession);
+    if ((Number(ls.waitingQuestions) || 0) > 0) return t(SA_TEXT.waitingQuestionSession);
+    return '';
+  };
+
   for (const rawPlan of rawPlans) {
     const plan = rawPlan && typeof rawPlan === 'object' ? rawPlan : null;
     if (!plan) continue;
@@ -587,15 +610,31 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     if (rawTasks.length > 0 && tasks.length === 0) continue;
 
     let updatedAt = Number(plan.updatedAt) || 0;
+    const claimedSessions = new Set();
+    let waitingSessionInfo = null;
     const steps = tasks.map((x, i) => {
       const status = stepStatusOf(x.status);
       updatedAt = Math.max(updatedAt, Number(x.updatedAt) || 0);
       const label = String(x.label ?? '').trim()
         || String(x.prompt ?? '').trim().slice(0, 80) || '未命名任务';
       const stepSid = String(x.sessionId ?? '');
-      const live = (status === 'running' || status === 'pending' || status === 'needs-review')
-        ? (x.live || (stepSid ? liveBySession.get(stepSid) : null) || null)
-        : null;
+      const ls = stepSid ? liveBySession.get(stepSid) : null;
+      const isStepActive = status === 'running' || status === 'pending';
+      if (isStepActive && ls && ((Number(ls.waitingApprovals) || 0) > 0 || (Number(ls.waitingQuestions) || 0) > 0) && !waitingSessionInfo) {
+        waitingSessionInfo = ls;
+      }
+      let liveText = '';
+      if (status === 'running') {
+        const live = x.live || ls || null;
+        if (stepSid && claimedSessions.has(stepSid)) {
+          liveText = t(SA_TEXT.queuedStep);
+        } else if (live) {
+          if (stepSid) claimedSessions.add(stepSid);
+          liveText = ((Number(ls?.waitingApprovals) || 0) > 0 || (Number(ls?.waitingQuestions) || 0) > 0)
+            ? formatWaitSummary(ls)
+            : liveTextOf(live);
+        }
+      }
       return {
         id: String(x.id ?? `step-${i}`),
         label,
@@ -603,7 +642,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
         statusLabel: TASK_STATUS_LABEL[status],
         mark: stepMarkOf(status),
         summary: clampText(x.resultSummary ?? x.summary, 160),
-        liveText: live ? liveTextOf(live) : '',
+        liveText,
         sessionId: stepSid,
         projectId: String(x.projectId ?? ''),
         updatedAt: Number(x.updatedAt) || 0
@@ -618,13 +657,15 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
 
     let groupKey = 'running';
     if (planStatus === 'cancelled' || planStatus === 'dropped') groupKey = 'archived';
-    else if (steps.some((s) => s.status === 'needs-review')) groupKey = 'approval';
+    else if (planStatus === 'done') groupKey = 'completed';
+    else if (waitingSessionInfo) groupKey = 'approval';
+    else if (steps.some((s) => s.status === 'needs-review')) groupKey = 'review';
     else if (terminal) groupKey = doneCount > 0 ? 'completed' : 'archived';
     if (!TASK_GROUP_KEYS.includes(groupKey)) groupKey = 'running';
 
     if (groupKey === 'running' || groupKey === 'approval') {
       for (const st of steps) {
-        if (st.sessionId && (st.status === 'running' || st.status === 'pending' || st.status === 'needs-review')) {
+        if (st.sessionId && (st.status === 'running' || st.status === 'pending')) {
           coveredLiveSessions.add(st.sessionId);
         }
       }
@@ -638,10 +679,12 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     const projectName = projectNames.get(projectId) || '';
     const createdAt = Number(plan.createdAt) || 0;
     const durationMs = (createdAt > 0 && updatedAt > 0) ? Math.max(0, updatedAt - createdAt) : 0;
-    const liveSummary = steps.find((s) => s.liveText)?.liveText || '';
+    const liveSummary = waitingSessionInfo
+      ? formatWaitSummary(waitingSessionInfo)
+      : (steps.find((s) => s.liveText)?.liveText || '');
 
     const card = {
-      id: String(plan.id ?? `plan-${groups.approval.length + groups.running.length + groups.completed.length + groups.archived.length}`),
+      id: String(plan.id ?? `plan-${groups.approval.length + groups.review.length + groups.running.length + groups.completed.length + groups.archived.length}`),
       kind: 'plan',
       planId: String(plan.id ?? ''),
       title: String(plan.title ?? '').trim() || '未命名计划',
@@ -670,14 +713,14 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
       const taskLabel = String(task?.label ?? '').trim()
         || clampText(task?.prompt, 60) || card.title;
       const pid = String(task?.projectId ?? '') || projectId;
-      const projectName = projectNames.get(pid) || card.projectName;
+      const entryProjectName = projectNames.get(pid) || card.projectName;
       const entryAt = Number(entry.at) || 0;
       reports.push({
         id: String(entry.id ?? `report-${reports.length}`),
         planId: card.id,
         taskId: String(entry.taskId ?? ''),
         taskLabel,
-        projectName,
+        projectName: entryProjectName,
         kind,
         text: clampText(entry.text, 300),
         sessionId: String(entry.sessionId ?? task?.sessionId ?? ''),
@@ -696,13 +739,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     const projectName = projectNames.get(pid) || '';
     const startedAt = Number(ls.startedAt) || ref;
     const groupKey = waiting ? 'approval' : 'running';
-    const liveSummary = waiting
-      ? (ls.pendingApprovalSummary
-        ? t('等待审批：{text}', { text: clampText(ls.pendingApprovalSummary, 100) })
-        : ls.pendingQuestionText
-          ? t('等待回答：{text}', { text: clampText(ls.pendingQuestionText, 100) })
-          : t(Number(ls.waitingApprovals) > 0 ? SA_TEXT.waitingApprovalSession : SA_TEXT.waitingQuestionSession))
-      : liveTextOf(ls);
+    const liveSummary = waiting ? formatWaitSummary(ls) : liveTextOf(ls);
     groups[groupKey].push({
       id: `live-${lsid}`,
       kind: 'live-session',
@@ -710,7 +747,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
       title: String(ls.title || '').trim() || lsid,
       goal: '',
       groupKey,
-      status: waiting ? 'needs-review' : 'running',
+      status: waiting ? 'waiting' : 'running',
       projectId: pid,
       projectName,
       sessionId: lsid,
@@ -753,6 +790,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
 
   return {
     approval: groups.approval,
+    review: groups.review,
     running: groups.running,
     completed: groups.completed,
     archived: groups.archived,
@@ -760,6 +798,7 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     projects,
     counts: {
       approval: groups.approval.length,
+      review: groups.review.length,
       running: groups.running.length,
       completed: groups.completed.length,
       archived: groups.archived.length,
@@ -777,17 +816,20 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
 
 /**
  * 左栏顶部那一行的副标题 + 未读数字徽标（纯函数）。
- * 有一条等你批准 → 副标题「{标题}等你批准」、徽标=待审批数；否则给出在跑 / 新进展（仅算未读）/ 待命。
- * 返回值里的 subtitleKey 是 i18n key（中文原文），渲染层用 t(key, vars) 包一层。
+ * 优先级：真正在等审批/回答 → 待核对 → 在跑 → 有未读自动汇报 → 待命。
  */
 export function buildSuperAgentRowSummary(model, { lastSeenReportAt = 0 } = {}) {
   const m = model && typeof model === 'object' ? model : {};
   const approval = Array.isArray(m.approval) ? m.approval : [];
+  const review = Array.isArray(m.review) ? m.review : [];
   const running = Array.isArray(m.running) ? m.running : [];
   const seenAt = Number(lastSeenReportAt) || 0;
   const reports = (Array.isArray(m.reports) ? m.reports : []).filter((r) => seenAt <= 0 || (Number(r?.at) || 0) > seenAt);
   if (approval.length > 0) {
     return { subtitleKey: SA_TEXT.awaitingApproval, subtitleVars: { title: approval[0].title }, badgeCount: approval.length };
+  }
+  if (review.length > 0) {
+    return { subtitleKey: SA_TEXT.awaitingReview, subtitleVars: { title: review[0].title }, badgeCount: review.length };
   }
   if (running.length > 0) {
     return { subtitleKey: SA_TEXT.runningNow, subtitleVars: { n: running.length }, badgeCount: 0 };

@@ -15,10 +15,14 @@ import { SuperAgentBubble, SuperAgentReportRows } from '../components/SuperAgent
 const REFRESH_MS = 15000;
 
 /** 主进程 readAgentRunState 返回 { runId, seq, ... }（无 .running 字段），同时兼容 unwrapIpc / 测试假值 */
-function isRunActive(rs) {
-  if (!rs || typeof rs !== 'object') return false;
+function readRunSnapshot(rs) {
+  if (!rs || typeof rs !== 'object') return null;
   const inner = rs.data && typeof rs.data === 'object' ? rs.data : rs;
-  return Boolean(inner.runId || inner.running === true);
+  return (inner.runId || inner.running === true) ? inner : null;
+}
+
+function isRunActive(rs) {
+  return Boolean(readRunSnapshot(rs));
 }
 
 function isSessionRunningError(r) {
@@ -29,7 +33,7 @@ function isSessionRunningError(r) {
 
 export default function SuperAgentPage({
   y, superAgent = null, model, error = '', hasApi = false,
-  onToggleListen, onOpenTaskSession,
+  onToggleListen, onOpenTaskSession, onRefresh = null,
   cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
   useLanguage();
@@ -48,6 +52,7 @@ export default function SuperAgentPage({
   const [queueItems, setQueueItems] = useState([]);
   const [pending, setPending] = useState(false);
   const [wakeBusy, setWakeBusy] = useState(false);
+  const [wakeStream, setWakeStream] = useState(null);
   const [note, setNote] = useState('');
   const [approvingId, setApprovingId] = useState('');
 
@@ -107,9 +112,21 @@ export default function SuperAgentPage({
       try {
         const rs = await y.agentRunState(sessionId);
         if (!aliveRef.current || pendingRef.current) return;
-        if (isRunActive(rs)) {
+        const snap = readRunSnapshot(rs);
+        if (snap) {
           wakeBusyRef.current = true;
           setWakeBusy(true);
+          setWakeStream({
+            role: 'assistant',
+            content: typeof snap.content === 'string' ? snap.content : '',
+            streaming: true,
+            autoReport: true,
+            events: Array.isArray(snap.events) ? snap.events : [],
+            startedAt: Number(snap.startedAt) || Date.now(),
+            activityLabel: typeof snap.activityLabel === 'string' && snap.activityLabel.trim()
+              ? snap.activityLabel.trim()
+              : t(SA_TEXT.checkingResult)
+          });
         }
       } catch { /* 忽略 */ }
     })();
@@ -129,34 +146,42 @@ export default function SuperAgentPage({
           if (!isRunActive(rs) && aliveRef.current && wakeBusyRef.current) {
             wakeBusyRef.current = false;
             setWakeBusy(false);
+            setWakeStream(null);
             await load();
+            onRefresh?.();
             pumpQueue();
           }
         } catch { /* 忽略 */ }
       })();
     }, 1500);
     return () => clearInterval(tmr);
-  }, [wakeBusy, sessionId, y, load, pumpQueue]);
+  }, [wakeBusy, sessionId, y, load, onRefresh, pumpQueue]);
 
-  // 流式 token
+  // 流式 token（同时覆盖用户主动发消息与后台唤醒验收汇报）
   useEffect(() => {
     if (!y?.onAgentToken || !sessionId) return undefined;
     return y.onAgentToken((p) => {
       const sid = p && typeof p === 'object' ? p.sessionId : null;
-      if (!sid || sid !== sessionId || !pendingRef.current) return;
+      if (!sid || sid !== sessionId) return;
       const txt = typeof p.text === 'string' ? p.text : '';
       if (!txt) return;
-      setMessages((prev) => {
-        const next = [...prev];
-        const last = next[next.length - 1];
-        if (!last || last.role !== 'assistant' || !last.streaming) return prev;
-        next[next.length - 1] = { ...last, content: (last.content || '') + txt };
-        return next;
-      });
+      if (pendingRef.current) {
+        setMessages((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (!last || last.role !== 'assistant' || !last.streaming) return prev;
+          next[next.length - 1] = { ...last, content: (last.content || '') + txt };
+          return next;
+        });
+      } else if (wakeBusyRef.current) {
+        setWakeStream((prev) => (prev
+          ? { ...prev, content: (prev.content || '') + txt }
+          : { role: 'assistant', content: txt, streaming: true, autoReport: true, events: [], startedAt: Date.now(), activityLabel: t(SA_TEXT.checkingResult) }));
+      }
     });
   }, [y, sessionId]);
 
-  // 实时事件流（思考 / 工具调用 / 后台唤醒起止）
+  // 实时事件流（思考 / 工具调用 / 后台唤醒起止：后台唤醒同样展示「正在查看结果」实时动态）
   useEffect(() => {
     if (!y?.onAgentEvent || !sessionId) return undefined;
     return y.onAgentEvent((p) => {
@@ -164,27 +189,44 @@ export default function SuperAgentPage({
       const ev = p && typeof p === 'object' ? p.ev : p;
       if (!sid || sid !== sessionId || !ev?.kind) return;
       if (ev.kind === 'run-started') {
-        if (!pendingRef.current) { wakeBusyRef.current = true; setWakeBusy(true); }
+        if (!pendingRef.current) {
+          wakeBusyRef.current = true;
+          setWakeBusy(true);
+          setWakeStream({
+            role: 'assistant', content: '', streaming: true, autoReport: true,
+            events: [], startedAt: Date.now(), activityLabel: t(SA_TEXT.checkingResult)
+          });
+        }
         return;
       }
       if (ev.kind === 'run-settled') {
         if (!pendingRef.current) {
           wakeBusyRef.current = false;
           setWakeBusy(false);
-          void load().then(() => pumpQueue());
+          setWakeStream(null);
+          void load().then(() => { onRefresh?.(); pumpQueue(); });
         }
         return;
       }
-      if (!pendingRef.current) return;
-      setMessages((prev) => {
-        const next = [...prev];
-        const last = next[next.length - 1];
-        if (!last || last.role !== 'assistant' || !last.streaming) return prev;
-        next[next.length - 1] = applyAgentEvent(last, ev);
-        return next;
-      });
+      if (pendingRef.current) {
+        setMessages((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (!last || last.role !== 'assistant' || !last.streaming) return prev;
+          next[next.length - 1] = applyAgentEvent(last, ev);
+          return next;
+        });
+      } else if (wakeBusyRef.current) {
+        setWakeStream((prev) => {
+          const base = prev || {
+            role: 'assistant', content: '', streaming: true, autoReport: true,
+            events: [], startedAt: Date.now(), activityLabel: t(SA_TEXT.checkingResult)
+          };
+          return applyAgentEvent(base, ev);
+        });
+      }
     });
-  }, [y, sessionId, load, pumpQueue]);
+  }, [y, sessionId, load, onRefresh, pumpQueue]);
 
   const sendNow = useCallback(async (payload) => {
     if (!payload?.finalText || !y?.agentChat || !sessionId) return;
@@ -213,6 +255,10 @@ export default function SuperAgentPage({
         setMessages((prev) => prev.slice(0, -2));
         wakeBusyRef.current = true;
         setWakeBusy(true);
+        setWakeStream((prev) => prev || {
+          role: 'assistant', content: '', streaming: true, autoReport: true,
+          events: [], startedAt: Date.now(), activityLabel: t(SA_TEXT.checkingResult)
+        });
         setQueueItems((prev) => [payload, ...prev]);
         return;
       }
@@ -321,8 +367,33 @@ export default function SuperAgentPage({
     try {
       const r = await y.superAgent.approve(planId);
       if (!aliveRef.current) return;
-      if (r && r.ok) setNote(t(SA_TEXT.approveSent));
-      else setNote(String(r?.error || t(SA_TEXT.saveFailed, { msg: 'approve' })));
+      if (r && r.ok) {
+        setNote(t(SA_TEXT.retrySent));
+        onRefresh?.();
+      } else {
+        setNote(String(r?.error || t(SA_TEXT.saveFailed, { msg: 'retry' })));
+      }
+    } catch (e) {
+      if (aliveRef.current) setNote(t(SA_TEXT.saveFailed, { msg: e?.message || e }));
+    } finally {
+      if (aliveRef.current) setApprovingId('');
+    }
+  };
+
+  const complete = async (card) => {
+    const planId = card?.planId || card?.id || '';
+    if (!planId || !y?.superAgent?.complete || approvingId) return;
+    setNote('');
+    setApprovingId(planId);
+    try {
+      const r = await y.superAgent.complete(planId);
+      if (!aliveRef.current) return;
+      if (r && r.ok) {
+        setNote(t(SA_TEXT.markedDoneSent));
+        onRefresh?.();
+      } else {
+        setNote(String(r?.error || t(SA_TEXT.saveFailed, { msg: 'complete' })));
+      }
     } catch (e) {
       if (aliveRef.current) setNote(t(SA_TEXT.saveFailed, { msg: e?.message || e }));
     } finally {
@@ -336,7 +407,7 @@ export default function SuperAgentPage({
     const el = ledRef.current;
     if (!el || typeof el.scrollTo !== 'function') return;
     el.scrollTo({ top: el.scrollHeight });
-  }, [shown.length, pending]);
+  }, [shown.length, pending, Boolean(wakeStream)]);
 
   const reports = model?.reports || [];
   const workspaces = model?.workspaceCount || 0;
@@ -376,11 +447,18 @@ export default function SuperAgentPage({
         <div className="flex-1 min-h-0 flex">
           <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
             <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
-              {shown.length === 0 ? (
+              {shown.length === 0 && !wakeStream ? (
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
                   {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
                 </div>
-              ) : shown.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} avatar={avatar} />)}
+              ) : (
+                <>
+                  {shown.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} avatar={avatar} />)}
+                  {wakeStream && !pending ? (
+                    <SuperAgentBubble key="wake-stream" y={y} message={wakeStream} avatar={avatar} />
+                  ) : null}
+                </>
+              )}
             </div>
 
             {wakeBusy && !pending ? (
@@ -419,7 +497,7 @@ export default function SuperAgentPage({
 
           <SuperAgentBoard
             model={model} error={error} approvingId={approvingId}
-            onApprove={approve} onOpenTaskSession={onOpenTaskSession}
+            onApprove={approve} onComplete={complete} onOpenTaskSession={onOpenTaskSession}
           />
         </div>
       )}

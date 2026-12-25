@@ -6,7 +6,7 @@ import { MAX_TASKS_PER_PLAN, MAX_INBOX_PER_PLAN } from './store.mjs';
 
 export const ORCHESTRATOR_TOOL_NAMES = [
   'session_overview', 'session_detail', 'plan_create', 'plan_status', 'finish_plan',
-  'dispatch_task', 'cancel_task', 'answer_question', 'decide_approval', 'set_project_state'
+  'dispatch_task', 'cancel_task', 'resolve_task', 'answer_question', 'decide_approval', 'set_project_state'
 ];
 
 const DECISIONS = ['allowed-once', 'always-session', 'rejected'];
@@ -111,6 +111,22 @@ export const TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'resolve_task',
+      description: '把一个待核对（needs-review）或进行中的任务显式结案（例如用 session_detail 核实产物已齐全后标为 done，或确认无法完成标为 failed / cancelled）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '任务 id' },
+          status: { type: 'string', enum: ['done', 'failed', 'cancelled'], description: '结案状态' },
+          summary: { type: 'string', description: '可选：简短核验说明' }
+        },
+        required: ['taskId', 'status']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'answer_question',
       description: '把一个挂起的 ask_user 提问用用户明确说出的答案回答。绝不替用户编答案——只能转述用户的原话。',
       parameters: {
@@ -167,7 +183,8 @@ const err = (message) => ({ ok: false, error: message });
  * @param {() => (string|null)} o.getSelfSessionId  总控自己的会话 id（禁止派给自己）
  * @param {(projectId:string) => (string|null)} [o.projectOfSession]  会话 → 项目 id（dashboard 归类用）
  */
-export function createOrchestratorTools({ store, deps, dispatch, cancelTask, getSelfSessionId, projectOfSession = null }) {
+export function createOrchestratorTools({ store, deps, dispatch, cancelTask, getSelfSessionId, projectOfSession = null, onMutated = null }) {
+  const notify = () => { try { onMutated?.(); } catch { /* 通知失败不影响工具返回 */ } };
   const handlers = {
     async session_overview(args = {}) {
       const pid = typeof args?.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : null;
@@ -186,6 +203,7 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       if (!title) return err('缺少 title');
       if (!goal) return err('缺少 goal');
       const plan = await store.createPlan({ title, goal });
+      notify();
       return { ok: true, planId: plan.id, plan };
     },
 
@@ -210,8 +228,15 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       if (!planId) return err('缺少 planId');
       const summary = String(args?.summary || '').trim();
       try {
+        // 计划完结时，把其下仍滞留在 needs-review 的步骤一并闭环，避免右栏继续卡在「待核对」
+        const before = store.getState();
+        const staleReviews = before.tasks.filter((t) => t && t.planId === planId && t.status === 'needs-review');
+        for (const t of staleReviews) {
+          await store.updateTask(t.id, { status: 'done', ...(t.resultSummary ? {} : summary ? { resultSummary: summary } : {}) }).catch(() => {});
+        }
         const plan = await store.updatePlan(planId, { status: 'done', summary });
         await store.prunePlans(20);
+        notify();
         return { ok: true, planId: plan.id, status: plan.status, summary: plan.summary };
       } catch (e) { return err(String(e?.message || e)); }
     },
@@ -254,6 +279,7 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       }
       const runId = sent?.item?.id ?? sent?.id ?? sent?.row?.id ?? null;
       const updated = await store.updateTask(task.id, { runId, status: 'dispatched' }).catch(() => task);
+      notify();
       return { ok: true, taskId: task.id, planId, sessionId, runId: updated?.runId ?? runId };
     },
 
@@ -268,7 +294,23 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       try { r = typeof cancelTask === 'function' ? await cancelTask(taskId) : null; }
       catch (e) { return err(String(e?.message || e)); }
       const updated = await store.updateTask(taskId, { status: 'cancelled' }).catch(() => task);
+      notify();
       return { ok: true, taskId, status: updated?.status || 'cancelled', ...(r ? { cancelled: r } : {}) };
+    },
+
+    async resolve_task(args = {}) {
+      const taskId = String(args?.taskId || '').trim();
+      const status = String(args?.status || '').trim();
+      if (!taskId) return err('缺少 taskId');
+      if (!['done', 'failed', 'cancelled'].includes(status)) return err('status 只能是 done / failed / cancelled');
+      const state = store.getState();
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) return err('没有这个任务：' + taskId);
+      const summary = String(args?.summary || '').trim();
+      const patch = { status, ...(summary ? { resultSummary: summary } : {}) };
+      const updated = await store.updateTask(taskId, patch).catch(() => task);
+      notify();
+      return { ok: true, taskId, status: updated?.status || status, summary: updated?.resultSummary || summary };
     },
 
     async answer_question(args = {}) {
@@ -281,6 +323,7 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       try { r = deps.askUsers.answer({ callId, answer }); }
       catch (e) { return err(String(e?.message || e)); }
       if (!r || r.ok === false) return err(String(r?.error || '回答失败（该提问可能已失效）'));
+      notify();
       return { ok: true, callId, answer: r.answer ?? answer };
     },
 
@@ -294,6 +337,7 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       try { delivered = deps.permissions.decide(callId, decision) === true; }
       catch (e) { return err(String(e?.message || e)); }
       if (!delivered) return err('审批条已失效或已被处理（callId 不在台账里）');
+      notify();
       return { ok: true, callId, decision };
     },
 
@@ -302,6 +346,7 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
       if (!projectId) return err('缺少 projectId');
       try {
         const saved = await store.setProjectState(projectId, String(args?.state || 'idle'), String(args?.note || ''));
+        notify();
         return { ok: true, projectId, ...saved };
       } catch (e) { return err(String(e?.message || e)); }
     }
