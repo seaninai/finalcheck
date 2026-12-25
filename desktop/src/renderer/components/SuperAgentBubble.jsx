@@ -1,7 +1,7 @@
 // Super-Agent 对话气泡：
 //   · 进行中：实时流式正文 + 底部原生 WorkingStatus（呼吸三点 + 人话动作 + 计时）+ 右侧「N 步 ▾」展开精致 EntryList
 //   · 已完成：顶部极淡单行「已处理 N 步 · 耗时 ▾」（默认折叠），点开复用 ProcessTimeline 的细线纵轴 EntryList
-//   · 用户附件缩略图 + 大图灯箱；底部自动汇报行可点击展开原文
+//   · 用户附件缩略图 + 大图灯箱
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
@@ -158,44 +158,6 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
           </div>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-/** 底部自动汇报折叠行：默认折叠成单行，点击展开看原文与快捷进入会话 */
-export function SuperAgentReportRows({ reports = [], onOpenTaskSession }) {
-  useLanguage();
-  const [openId, setOpenId] = useState('');
-  if (!Array.isArray(reports) || reports.length === 0) return null;
-  return (
-    <div data-testid="sa-report-row" className="shrink-0 px-5 pb-1 space-y-0.5">
-      {reports.slice(0, 3).map((r) => {
-        const expanded = openId === r.id;
-        return (
-          <div key={r.id} className="text-[11.5px] text-mute/60">
-            <button type="button" onClick={() => setOpenId((cur) => (cur === r.id ? '' : r.id))}
-              aria-expanded={expanded} title={r.text || ''}
-              className="w-full flex items-center gap-1.5 py-1 text-left hover:text-ink/85 transition-colors">
-              <span aria-hidden="true" className="shrink-0 text-mute/45 text-[10px]">{expanded ? '▾' : '▸'}</span>
-              <span className="min-w-0 flex-1 truncate">
-                {t(SA_TEXT.reportLine, { project: r.projectName || t(SA_TEXT.groupSessions), label: r.taskLabel })}
-              </span>
-              {r.timeText ? <span className="shrink-0 text-[10.5px] text-mute/40 tabular-nums">{t(r.timeText)}</span> : null}
-            </button>
-            {expanded ? (
-              <div className="mb-1.5 ml-3.5 rounded-lg border border-lift/[0.06] bg-lift/[0.03] px-2.5 py-2 text-[11.5px] text-ink/75 leading-relaxed">
-                <div className="whitespace-pre-wrap break-words">{r.text || '—'}</div>
-                {r.sessionId ? (
-                  <button type="button" onClick={() => onOpenTaskSession?.(r.sessionId, null)}
-                    className="mt-1.5 text-[11px] text-goldSoft/85 hover:text-goldSoft transition-colors">
-                    {t(SA_TEXT.openSession)}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
     </div>
   );
 }

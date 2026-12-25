@@ -17,6 +17,7 @@ Keep each item to one sentence, describe what users actually notice, and avoid i
 ### Improved
 
 - Upgraded Super-Agent's live activity and step timeline to match regular chats: while running, live replies stream cleanly above a subtle breathing-dots status bar with human-readable actions and a compact step toggle that expands into the full ProcessTimeline rail (all orchestrator tools have localized labels and summaries, plus a new `resolve_task` tool); completed turns collapse into a quiet single line, and Super-Agent now gives a brief natural acknowledgment before multi-step tool calls.
+- Removed the stale pinned "Auto report" rows above the Super-Agent composer for a clean chat layout; "Recently completed" cards in the right panel now expand on click to inspect steps or jump to the session.
 - Added complete English translations for the entire Super-Agent UI (sidebar entry, dedicated page, task progress board, relative times, durations, and live tool statuses) with live language switching.
 
 ## [0.42.2] - 2026-12-25

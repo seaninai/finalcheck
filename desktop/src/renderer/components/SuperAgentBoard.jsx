@@ -96,6 +96,42 @@ function TaskCard({ card, actions = null, showSteps = true }) {
   );
 }
 
+function CompletedCard({ card, onOpenTaskSession }) {
+  const [open, setOpen] = useState(false);
+  const canExpand = (Array.isArray(card.steps) && card.steps.length > 0) || Boolean(card.sessionId);
+  return (
+    <div data-testid="sa-progress-card" data-group={card.groupKey} data-kind={card.kind || 'plan'} data-plan-id={card.planId || card.id}
+      className="rounded-xl border border-lift/[0.07] bg-lift/[0.035] px-3 py-2.5 transition-colors hover:border-lift/[0.12]">
+      <button type="button" onClick={() => canExpand && setOpen((v) => !v)} aria-expanded={open}
+        className={`w-full text-left ${canExpand ? 'cursor-pointer' : 'cursor-default'}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <h4 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/85" title={card.title}>{card.title}</h4>
+          {canExpand ? (
+            <span aria-hidden="true" className={`shrink-0 text-[10px] text-mute/40 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}>▾</span>
+          ) : null}
+        </div>
+        <div className="mt-0.5 truncate text-[11px] text-mute/55">
+          {card.durationText ? t(SA_TEXT.completedLine, { project: card.projectName || '', d: card.durationText }) : (card.projectName || '')}
+        </div>
+      </button>
+      {open ? (
+        <div className="mt-2 pt-2 border-t border-lift/[0.06]">
+          <StepsList steps={card.steps} />
+          {card.sessionId ? (
+            <div className="mt-2 flex items-center">
+              <button type="button" data-testid="sa-open-session"
+                onClick={() => onOpenTaskSession?.(card.sessionId, card.projectId)}
+                className="text-[11.5px] text-mute/60 hover:text-goldSoft transition-colors">
+                {t(SA_TEXT.openSession)}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function GroupTitle({ children, count }) {
   return (
     <div className="mb-1.5 mt-3 first:mt-0 flex items-center gap-1.5 px-0.5">
@@ -206,7 +242,9 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
               <>
                 <GroupTitle count={model.completed.length}>{t(SA_TEXT.groupCompleted)}</GroupTitle>
                 <div className="space-y-2">
-                  {model.completed.map((card) => <TaskCard key={card.id} card={card} showSteps={false} />)}
+                  {model.completed.map((card) => (
+                    <CompletedCard key={card.id} card={card} onOpenTaskSession={onOpenTaskSession} />
+                  ))}
                 </div>
               </>
             ) : null}

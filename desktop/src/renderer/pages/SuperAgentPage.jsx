@@ -10,7 +10,7 @@ import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs';
 import Composer from '../components/Composer.jsx';
 import SuperAgentBoard from '../components/SuperAgentBoard.jsx';
-import { SuperAgentBubble, SuperAgentReportRows } from '../components/SuperAgentBubble.jsx';
+import { SuperAgentBubble } from '../components/SuperAgentBubble.jsx';
 
 const REFRESH_MS = 15000;
 
@@ -414,7 +414,6 @@ export default function SuperAgentPage({
     el.scrollTo({ top: el.scrollHeight });
   }, [displayMessages.length, pending]);
 
-  const reports = model?.reports || [];
   const workspaces = model?.workspaceCount || 0;
   const enabled = superAgent?.enabled === true;
   const name = String(superAgent?.name || '').trim() || 'Super-Agent';
@@ -451,7 +450,7 @@ export default function SuperAgentPage({
       ) : (
         <div className="flex-1 min-h-0 flex">
           <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
-            <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+            <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 space-y-5">
               {displayMessages.length === 0 ? (
                 <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
                   {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
@@ -465,8 +464,6 @@ export default function SuperAgentPage({
                 <span>{t(SA_TEXT.wakeBusyHint)}</span>
               </div>
             ) : null}
-
-            <SuperAgentReportRows reports={reports} onOpenTaskSession={onOpenTaskSession} />
 
             {note ? <div role="status" className="shrink-0 px-5 pb-1 text-[11px] text-goldSoft">{note}</div> : null}
 
