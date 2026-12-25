@@ -11,6 +11,7 @@
 // 与 RightRail.jsx 里 t(railTabLabel(tab)) 的用法一致。
 
 import { timelineEntries } from './process-events.mjs';
+import { t } from '../i18n/core.mjs';
 
 /** 会话状态判定用到的中文文案（i18n key） */
 export const SESSION_STATUS_LABEL = Object.freeze({
@@ -133,7 +134,9 @@ export const SA_TEXT = Object.freeze({
   wakeBusyHint: '正在处理后台汇报，新消息将自动排队',
   waitingApprovalSession: '等待权限审批',
   waitingQuestionSession: '等待回答提问',
-  clickZoom: '点击查看大图'
+  clickZoom: '点击查看大图',
+  hideSteps: '收起过程',
+  attachmentCount: '[{n} 个附件]'
 });
 
 /**
@@ -147,16 +150,16 @@ export function relTimeText(now, at) {
   if (!Number.isFinite(n) || !Number.isFinite(a) || a <= 0) return '';
   const diff = Math.max(0, n - a);
   const sec = Math.floor(diff / 1000);
-  if (sec < 60) return '刚刚';
+  if (sec < 60) return t('刚刚');
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} 分钟前`;
+  if (min < 60) return t('{n} 分钟前', { n: min });
   const hour = Math.floor(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
+  if (hour < 24) return t('{n} 小时前', { n: hour });
   const day = Math.floor(hour / 24);
-  if (day < 30) return `${day} 天前`;
+  if (day < 30) return t('{n} 天前', { n: day });
   const month = Math.floor(day / 30);
-  if (month < 12) return `${month} 个月前`;
-  return `${Math.floor(month / 12)} 年前`;
+  if (month < 12) return t('{n} 个月前', { n: month });
+  return t('{n} 年前', { n: Math.floor(month / 12) });
 }
 
 /** 单行摘要：折叠空白 + 截断（超长不把整行撑爆，完整内容留在 title 里由 UI 决定） */
@@ -381,17 +384,17 @@ export function withoutSuperAgentSessions(list, superAgentSessionId) {
   return rows.filter((s) => String(s?.id ?? '') !== sid);
 }
 
-/** 耗时文案（纯函数）：卡片上的「6 分钟」这类 */
+/** 耗时文案（纯函数）：卡片上的「6 分钟」/「6m」这类 */
 export function durationTextOf(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return '';
   const sec = Math.floor(n / 1000);
-  if (sec < 60) return '刚刚';
+  if (sec < 60) return t('刚刚');
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} 分钟`;
+  if (min < 60) return t('{n} 分钟', { n: min });
   const hour = Math.floor(min / 60);
-  if (hour < 24) return `${hour} 小时`;
-  return `${Math.floor(hour / 24)} 天`;
+  if (hour < 24) return t('{n} 小时', { n: hour });
+  return t('{n} 天', { n: Math.floor(hour / 24) });
 }
 
 const TASK_STEP_MARK = Object.freeze({ done: '✓', pending: '○', failed: '✗', cancelled: '✗' });
@@ -406,18 +409,78 @@ function stepStatusOf(status) {
 const stepMarkOf = (status) => TASK_STEP_MARK[status] || '•';
 const REPORT_KINDS = new Set(['done', 'needs-review', 'failed', 'cancelled']);
 
+const ORCH_TOOL_LABEL = Object.freeze({
+  session_overview: '总览会话',
+  session_detail: '查看会话',
+  plan_create: '新建计划',
+  plan_status: '查看计划',
+  finish_plan: '完成计划',
+  dispatch_task: '派发任务',
+  cancel_task: '取消任务',
+  answer_question: '转达回答',
+  decide_approval: '转达审批',
+  set_project_state: '更新项目状态'
+});
+
+function parseToolArgsSafe(args) {
+  if (!args) return {};
+  if (typeof args === 'object') return args;
+  try { return JSON.parse(String(args)); } catch { return {}; }
+}
+
+function baseOfPath(p) {
+  const s = String(p || '').replace(/\\/g, '/');
+  const i = s.lastIndexOf('/');
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+
+/** 工具事件 → 人话动作文案（用于底部单行 WorkingStatus，中英双语） */
+export function formatToolAction(e) {
+  const name = String(e?.name || 'tool');
+  const a = parseToolArgsSafe(e?.args);
+  if (Object.prototype.hasOwnProperty.call(ORCH_TOOL_LABEL, name)) {
+    const head = t(ORCH_TOOL_LABEL[name]);
+    const rawDetail = name === 'session_overview' ? (a.projectId || t('全部工作区'))
+      : name === 'dispatch_task' ? (a.label || a.prompt || '')
+      : name === 'plan_create' ? (a.title || a.goal || '')
+      : name === 'finish_plan' ? (a.summary || a.planId || '')
+      : name === 'session_detail' ? (a.sessionId || '')
+      : name === 'answer_question' ? (a.answer || '')
+      : name === 'decide_approval' ? (a.decision || '')
+      : (a.note || a.state || a.taskId || a.planId || '');
+    const detail = clampText(rawDetail, 56);
+    return detail ? `${head} · ${detail}` : head;
+  }
+  if (name === 'run_command') {
+    const purpose = clampText(a.label || a.description || a.command || '', 56);
+    return purpose ? `Terminal · ${purpose}` : 'Terminal';
+  }
+  if (name === 'read_file') return a.path ? `Read · ${baseOfPath(a.path)}` : 'Read';
+  if (name === 'edit_file') return a.path ? `Edit · ${baseOfPath(a.path)}` : 'Edit';
+  if (name === 'write_file') return a.path ? `Write · ${baseOfPath(a.path)}` : 'Write';
+  const summary = clampText(a.action_summary || '', 48);
+  return summary ? `${name} · ${summary}` : t('正在调用 {tool}…', { tool: name });
+}
+
 function liveTextOf(live) {
   if (!live || typeof live !== 'object') return '';
-  if (live.stopping) return '停止中…';
+  if (live.stopping) return t('停止中…');
   if (live.currentTool) {
+    const toolName = Object.prototype.hasOwnProperty.call(ORCH_TOOL_LABEL, live.currentTool)
+      ? t(ORCH_TOOL_LABEL[live.currentTool])
+      : live.currentTool;
     return live.toolCount > 1
-      ? `正在调用 ${live.currentTool}… · 已调 ${live.toolCount} 次`
-      : `正在调用 ${live.currentTool}…`;
+      ? t('正在调用 {tool}… · 已调 {n} 次', { tool: toolName, n: live.toolCount })
+      : t('正在调用 {tool}…', { tool: toolName });
   }
   const act = typeof live.activityLabel === 'string' ? live.activityLabel.trim() : '';
-  if (act) return live.toolCount > 0 ? `${act} · 已调 ${live.toolCount} 次` : act;
-  if (live.toolCount > 0) return `已调 ${live.toolCount} 次工具${live.lastTool ? `（${live.lastTool}）` : ''}`;
-  if (live.running) return '思考中…';
+  if (act) return live.toolCount > 0 ? t('{act} · 已调 {n} 次', { act, n: live.toolCount }) : act;
+  if (live.toolCount > 0) {
+    return live.lastTool
+      ? t('已调 {n} 次工具（{tool}）', { n: live.toolCount, tool: live.lastTool })
+      : t('已调 {n} 次工具', { n: live.toolCount });
+  }
+  if (live.running) return t('思考中…');
   return '';
 }
 
@@ -426,7 +489,7 @@ function liveTextOf(live) {
  * 复用 timelineEntries 统一解析实时 events 与磁盘 trace/reasoning，压成「当前动作 + 总步数 + 展开明细」。
  */
 export function summarizeAgentActivity(msg) {
-  if (!msg || typeof msg !== 'object') return { visible: false, label: '', stepCount: 0, entries: [], running: false };
+  if (!msg || typeof msg !== 'object') return { visible: false, label: '', workingLabel: '', stepCount: 0, entries: [], running: false };
   const entries = timelineEntries(msg);
   const toolEntries = entries.filter((e) => e.type === 'tool');
   const runningTool = [...toolEntries].reverse().find((e) => e.status === 'running') || null;
@@ -436,22 +499,23 @@ export function summarizeAgentActivity(msg) {
 
   let label = '';
   if (streaming) {
-    if (runningTool) label = `正在调用 ${runningTool.name}…`;
+    if (runningTool) label = formatToolAction(runningTool);
     else if (typeof msg.activityLabel === 'string' && msg.activityLabel.trim()) label = msg.activityLabel.trim();
-    else if (liveThought) label = '思考中…';
-    else if (lastTool) label = `已完成 ${lastTool.name}`;
-    else label = '思考中…';
+    else if (liveThought) label = t('思考中…');
+    else if (lastTool) label = t('已完成 {tool}', { tool: formatToolAction(lastTool) });
+    else label = t('思考中…');
   } else if (toolEntries.length > 0) {
     const dur = durationTextOf(msg.workedMs);
-    label = `已执行 ${toolEntries.length} 步${dur ? ` · ${dur}` : ''}`;
+    label = dur ? t('已处理 {n} 步 · {d}', { n: toolEntries.length, d: dur }) : t('已处理 {n} 步', { n: toolEntries.length });
   } else if (entries.some((e) => e.type === 'thought') || msg.reasoning) {
     const dur = durationTextOf(msg.workedMs);
-    label = `思考完成${dur ? ` · ${dur}` : ''}`;
+    label = dur ? t('思考完成 · {d}', { d: dur }) : t('思考完成');
   }
 
   return {
     visible: streaming || entries.length > 0 || !!msg.reasoning,
     label,
+    workingLabel: label,
     stepCount: toolEntries.length,
     entries,
     running: streaming
@@ -634,10 +698,10 @@ export function buildTaskProgressModel(snapshot, { superAgentSessionId = null, n
     const groupKey = waiting ? 'approval' : 'running';
     const liveSummary = waiting
       ? (ls.pendingApprovalSummary
-        ? `等待审批：${clampText(ls.pendingApprovalSummary, 100)}`
+        ? t('等待审批：{text}', { text: clampText(ls.pendingApprovalSummary, 100) })
         : ls.pendingQuestionText
-          ? `等待回答：${clampText(ls.pendingQuestionText, 100)}`
-          : (Number(ls.waitingApprovals) > 0 ? SA_TEXT.waitingApprovalSession : SA_TEXT.waitingQuestionSession))
+          ? t('等待回答：{text}', { text: clampText(ls.pendingQuestionText, 100) })
+          : t(Number(ls.waitingApprovals) > 0 ? SA_TEXT.waitingApprovalSession : SA_TEXT.waitingQuestionSession))
       : liveTextOf(ls);
     groups[groupKey].push({
       id: `live-${lsid}`,

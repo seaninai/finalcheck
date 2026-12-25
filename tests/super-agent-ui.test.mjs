@@ -7,11 +7,12 @@ import assert from 'node:assert/strict';
 
 import {
   buildDashboardModel, relTimeText, sessionStatusOf,
-  SESSION_STATUS_LABEL, TASK_STATUS_LABEL,
+  SESSION_STATUS_LABEL, PROJECT_STATE_LABEL, PLAN_STATUS_LABEL, TASK_STATUS_LABEL,
   SA_TEXT, buildTaskProgressModel, buildSuperAgentRowSummary, summarizeAgentActivity,
   filterSuperAgentChat, isAutoWakeMessage, withoutSuperAgentSessions,
   durationTextOf, WAKE_MESSAGE_PREFIX
 } from '../desktop/src/renderer/lib/orchestrator-view.mjs';
+import { setLanguage, hasTranslation, t } from '../desktop/src/renderer/i18n/core.mjs';
 import {
   RAIL_KINDS, emptyRail, openRailTab, railTabLabel, activeRailTab, openLauncherTab
 } from '../desktop/src/renderer/lib/rail-tabs.mjs';
@@ -512,17 +513,17 @@ test('0.42.6：summarizeAgentActivity 单行实时工具折叠状态随工具调
       { type: 'tool', id: 'c1', name: 'session_overview', status: 'running' }
     ]
   });
-  assert.equal(s2.label, '正在调用 session_overview…');
+  assert.equal(s2.label, '总览会话 · 全部工作区');
   assert.equal(s2.stepCount, 1);
 
   const s3 = summarizeAgentActivity({
     streaming: true,
     events: [
       { type: 'tool', id: 'c1', name: 'session_overview', status: 'ok', ms: 120 },
-      { type: 'tool', id: 'c2', name: 'dispatch_task', status: 'running' }
+      { type: 'tool', id: 'c2', name: 'dispatch_task', args: '{"label":"BOSS 续投 100 份"}', status: 'running' }
     ]
   });
-  assert.equal(s3.label, '正在调用 dispatch_task…');
+  assert.equal(s3.label, '派发任务 · BOSS 续投 100 份');
   assert.equal(s3.stepCount, 2);
 
   const s4 = summarizeAgentActivity({
@@ -532,7 +533,39 @@ test('0.42.6：summarizeAgentActivity 单行实时工具折叠状态随工具调
   });
   assert.equal(s4.running, false);
   assert.equal(s4.stepCount, 2);
-  assert.match(s4.label, /已执行 2 步/);
+  assert.match(s4.label, /已处理 2 步/);
+});
+
+test('0.42.3：Super-Agent 全部文案与实时状态具备完整英文翻译', () => {
+  const allTables = [SA_TEXT, SESSION_STATUS_LABEL, PROJECT_STATE_LABEL, PLAN_STATUS_LABEL, TASK_STATUS_LABEL];
+  const missing = [];
+  for (const tbl of allTables) {
+    for (const v of Object.values(tbl)) {
+      if (!hasTranslation(v)) missing.push(v);
+    }
+  }
+  assert.deepEqual(missing, [], `以下 Super-Agent 文案缺少英文翻译：${missing.join(', ')}`);
+
+  setLanguage('en');
+  try {
+    assert.equal(t(SA_TEXT.progressTitle), 'Task progress');
+    assert.equal(t(SA_TEXT.workspaces, { n: 8 }), 'Managing 8 workspaces');
+    assert.equal(relTimeText(NOW, NOW - 5 * 60_000), '5m ago');
+    assert.equal(durationTextOf(6 * 60_000), '6m');
+    const enRunning = summarizeAgentActivity({
+      streaming: true,
+      events: [{ type: 'tool', id: 'c1', name: 'dispatch_task', args: '{"label":"BOSS 100"}', status: 'running' }]
+    });
+    assert.equal(enRunning.label, 'Dispatch task · BOSS 100');
+    const enDone = summarizeAgentActivity({
+      streaming: false,
+      workedMs: 120_000,
+      trace: [{ tool: 'session_overview', status: 'ok' }, { tool: 'dispatch_task', status: 'ok' }]
+    });
+    assert.equal(enDone.label, 'Completed 2 steps · 2m');
+  } finally {
+    setLanguage('zh');
+  }
 });
 
 test('0.42.2：buildSuperAgentRowSummary 按 lastSeenReportAt 清除已读汇报红点，但保留待审批计数', () => {

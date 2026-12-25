@@ -1,10 +1,15 @@
-// Super-Agent 对话气泡、单行实时工具折叠条、图片附件预览与可展开自动汇报行。
+// Super-Agent 对话气泡：
+//   · 进行中：实时流式正文 + 底部原生 WorkingStatus（呼吸三点 + 人话动作 + 计时）+ 右侧「N 步 ▾」展开精致 EntryList
+//   · 已完成：顶部极淡单行「已处理 N 步 · 耗时 ▾」（默认折叠），点开复用 ProcessTimeline 的细线纵轴 EntryList
+//   · 用户附件缩略图 + 大图灯箱；底部自动汇报行可点击展开原文
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
+import { useLanguage } from '../i18n/index.jsx';
 import { SA_TEXT, summarizeAgentActivity } from '../lib/orchestrator-view.mjs';
 import { splitAttachmentBlock, baseName, IMG_EXT_RE, previewFromPath } from '../lib/app-helpers.mjs';
 import { openLightbox } from '../lib/lightbox.mjs';
 import { AssistantMarkdown } from '../chat/md.jsx';
+import { EntryList, WorkingStatus } from '../chat/ProcessTimeline.jsx';
 import { IconCopy } from './Icons.jsx';
 
 function SuperAgentAttachments({ y, files }) {
@@ -52,56 +57,16 @@ function SuperAgentAttachments({ y, files }) {
   );
 }
 
-/** 单行可展开的思考/工具状态条：默认折叠，每次工具调用实时更新当前动作 */
-function ActivityFold({ message }) {
-  const [open, setOpen] = useState(false);
-  const act = useMemo(() => summarizeAgentActivity(message), [message]);
-  if (!act.visible) return null;
-  const hasDetails = act.entries.length > 0 || !!message?.reasoning;
-  return (
-    <div data-testid="sa-activity-fold" className="mb-1.5">
-      <button type="button" onClick={() => hasDetails && setOpen((v) => !v)}
-        aria-expanded={open}
-        className={`inline-flex items-center gap-1.5 text-[11.5px] text-mute/65 ${hasDetails ? 'hover:text-ink/85 cursor-pointer' : 'cursor-default'} transition-colors`}>
-        <span aria-hidden="true" className="text-[10px] text-mute/45">{hasDetails ? (open ? '▾' : '▸') : '•'}</span>
-        {act.running ? <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-pulse" /> : null}
-        <span className="truncate max-w-[420px]">{act.label}</span>
-        {act.running && act.stepCount > 0 ? (
-          <span className="text-[10.5px] text-mute/45 tabular-nums">({t(SA_TEXT.liveStepCount, { n: act.stepCount })})</span>
-        ) : null}
-      </button>
-      {open && hasDetails ? (
-        <div className="mt-1.5 ml-1 border-l border-edge/60 pl-2.5 space-y-1 text-[11px] text-mute/65">
-          {act.entries.map((e, idx) => (
-            <div key={e.id || `${e.type}-${idx}`} className="flex items-baseline gap-1.5 min-w-0">
-              {e.type === 'tool' ? (
-                <>
-                  <span className={`shrink-0 ${e.status === 'fail' ? 'text-red-400' : e.status === 'running' ? 'text-goldSoft' : 'text-emerald-400/80'}`}>
-                    {e.status === 'fail' ? '✗' : e.status === 'running' ? '•' : '✓'}
-                  </span>
-                  <span className="font-mono text-ink/75 truncate">{e.name}</span>
-                  {Number.isFinite(e.ms) ? <span className="shrink-0 text-[10px] text-mute/40 tabular-nums">{e.ms >= 1000 ? `${(e.ms / 1000).toFixed(1)}s` : `${e.ms}ms`}</span> : null}
-                </>
-              ) : e.type === 'retry' ? (
-                <span className="text-amber-300/80 truncate">{`重试 ${e.attempt || ''}/${e.max || ''} ${e.reason || ''}`}</span>
-              ) : (
-                <span className="text-mute/55 truncate">{String(e.text || '').replace(/\s+/g, ' ').slice(0, 140) || 'Thought'}</span>
-              )}
-            </div>
-          ))}
-          {act.entries.length === 0 && message?.reasoning ? (
-            <div className="text-mute/55 whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
-              {String(message.reasoning).slice(0, 400)}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** 对话里的一个气泡（user 右、assistant 左） */
 export function SuperAgentBubble({ y, message, avatar = '' }) {
+  const language = useLanguage();
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const fallbackStartRef = useRef(0);
+  if (message?.streaming && !message.startedAt && !fallbackStartRef.current) {
+    fallbackStartRef.current = Date.now();
+  }
+  const act = useMemo(() => summarizeAgentActivity(message), [message, language]);
+
   const isUser = message.role === 'user';
   if (isUser) {
     const u = splitAttachmentBlock(message.content || '');
@@ -116,18 +81,64 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
       </div>
     );
   }
+
+  const hasEntries = act.entries.length > 0;
+  const startedAt = message.startedAt || fallbackStartRef.current;
+
   return (
-    <div data-testid="sa-chat-assistant" className="group relative flex items-start gap-2">
+    <div data-testid="sa-chat-assistant" className="group relative flex items-start gap-2.5">
       {avatar
-        ? <img data-testid="sa-chat-avatar" src={avatar} alt="" className="mt-0.5 w-5 h-5 shrink-0 rounded-full object-cover" />
-        : <span aria-hidden="true" className="mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
-      <div className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink/85">
-        <ActivityFold message={message} />
+        ? <img data-testid="sa-chat-avatar" src={avatar} alt="" className="mt-0.5 w-6 h-6 shrink-0 rounded-full object-cover" />
+        : <span aria-hidden="true" className="mt-0.5 w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
+      <div className="min-w-0 flex-1 text-[13.5px] leading-relaxed text-ink/85">
+        {/* 完成态：顶部极淡单行折叠触发器（默认收起） */}
+        {!message.streaming && act.visible && act.label ? (
+          <div data-testid="sa-activity-fold" className="mb-1.5">
+            <button type="button" onClick={() => hasEntries && setStepsOpen((v) => !v)}
+              aria-expanded={stepsOpen}
+              className={`inline-flex items-center gap-1.5 text-[12px] text-mute/65 ${hasEntries ? 'hover:text-ink/85 cursor-pointer' : 'cursor-default'} transition-colors`}>
+              <span>{act.label}</span>
+              {hasEntries ? (
+                <span aria-hidden="true" className={`text-[10px] text-mute/45 transition-transform duration-150 ${stepsOpen ? 'rotate-180' : ''}`}>▾</span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
+
+        {/* 展开态：复用普通会话原生 ProcessTimeline 的精致细线纵轴 EntryList */}
+        {stepsOpen && hasEntries ? (
+          <div data-testid="sa-activity-timeline" className="mb-2.5 animate-[fadeIn_.18s_ease]">
+            <EntryList entries={act.entries} offset={0} cardInBody={!message.streaming && !message.error} language={language} />
+          </div>
+        ) : null}
+
+        {/* 正文（含调工具前模型自然说出的过渡语，实时流式显示） */}
         {message.error
           ? <div role="alert" className="text-[12px] text-red-300">{message.error}</div>
           : (message.content
             ? <AssistantMarkdown text={message.content} />
             : (!message.streaming ? <span className="text-mute/45 text-[12px]">{t(SA_TEXT.liveThinking)}</span> : null))}
+
+        {/* 进行中：底部原生 WorkingStatus 呼吸三点 + 人话当前动作 + 右侧轻量步骤展开按钮 */}
+        {message.streaming ? (
+          <div data-testid="sa-activity-fold" className={`flex items-center gap-2 min-w-0 ${message.content ? 'mt-2.5' : 'mt-0.5'}`}>
+            <WorkingStatus
+              startedAt={startedAt}
+              label={act.workingLabel}
+              tone={message.activityTone || 'activity'}
+              className="min-w-0 flex-1"
+            />
+            {hasEntries ? (
+              <button type="button" onClick={() => setStepsOpen((v) => !v)} aria-expanded={stepsOpen}
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-lift/[0.08] bg-lift/[0.035] px-2 py-0.5 text-[11px] text-mute/70 hover:text-ink/90 hover:border-lift/[0.15] transition-colors tabular-nums">
+                <span>{stepsOpen ? t(SA_TEXT.hideSteps) : t(SA_TEXT.liveStepCount, { n: act.stepCount || act.entries.length })}</span>
+                <span aria-hidden="true" className={`text-[9px] transition-transform duration-150 ${stepsOpen ? 'rotate-180' : ''}`}>▾</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 完成态悬停复制 */}
         {!message.streaming && message.content ? (
           <div className="mt-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
             <button type="button" title={t('复制')} onClick={() => y?.copyText?.(message.content)}
@@ -143,6 +154,7 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
 
 /** 底部自动汇报折叠行：默认折叠成单行，点击展开看原文与快捷进入会话 */
 export function SuperAgentReportRows({ reports = [], onOpenTaskSession }) {
+  useLanguage();
   const [openId, setOpenId] = useState('');
   if (!Array.isArray(reports) || reports.length === 0) return null;
   return (

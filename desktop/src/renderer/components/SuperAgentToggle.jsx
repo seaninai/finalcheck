@@ -6,6 +6,7 @@
 // y.superAgent 不存在（浏览器直开）时整块不渲染——不占侧栏位置。
 import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
+import { useLanguage } from '../i18n/index.jsx';
 import { SA_TEXT } from '../lib/orchestrator-view.mjs';
 
 export const AVATAR_MAX_BYTES = 4 * 1024 * 1024; // 0.42.2：从 256KB 提到 4MB（手机拍的图常 >256KB，用户报「头像换不了」）；选完会在本地缩到 128px 再传
@@ -46,6 +47,7 @@ function shrinkAvatar(file) {
 const DEFAULT_NAME = 'Super-Agent';
 
 export default function SuperAgentToggle({ y, superAgent = null, summary = null, onOpenSuperAgent }) {
+  useLanguage();
   const api = y?.superAgent;
   const [me, setMe] = useState(() => (superAgent && typeof superAgent === 'object' ? superAgent : null));
   const [open, setOpen] = useState(false);

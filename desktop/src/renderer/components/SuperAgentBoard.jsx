@@ -2,6 +2,7 @@
 // 纯展示组件：数据由 buildTaskProgressModel 算好，这里只负责渲染和事件回调。
 import React, { useState } from 'react';
 import { t } from '../i18n/core.mjs';
+import { useLanguage } from '../i18n/index.jsx';
 import { SA_TEXT } from '../lib/orchestrator-view.mjs';
 
 function ProgressBar({ progress }) {
@@ -105,6 +106,7 @@ function GroupTitle({ children, count }) {
 }
 
 export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onOpenTaskSession }) {
+  useLanguage();
   const [archivedOpen, setArchivedOpen] = useState(false);
   const emptyAll = !model
     || (model.approval.length === 0 && model.running.length === 0 && model.completed.length === 0 && model.archived.length === 0);

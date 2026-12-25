@@ -4,6 +4,7 @@
 // 组件本身只负责画；判定与映射在 orchestrator-view.mjs（纯函数，已被单测钉住）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildTaskProgressModel, buildSuperAgentRowSummary } from './orchestrator-view.mjs';
+import { useLanguage } from '../i18n/index.jsx';
 
 const POLL_MS = 5000;
 
@@ -15,6 +16,7 @@ function snapshotSignature(s) {
 }
 
 export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS, lastSeenReportAt = 0 } = {}) {
+  const language = useLanguage();
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState('');
   const aliveRef = useRef(true);
@@ -68,11 +70,11 @@ export function useSuperAgentModel(y, superAgentSessionId, { pollMs = POLL_MS, l
 
   const model = useMemo(
     () => buildTaskProgressModel(snapshot, { superAgentSessionId }),
-    [snapshot, superAgentSessionId]
+    [snapshot, superAgentSessionId, language]
   );
   const summary = useMemo(
     () => buildSuperAgentRowSummary(model, { lastSeenReportAt }),
-    [model, lastSeenReportAt]
+    [model, lastSeenReportAt, language]
   );
 
   return { snapshot, model, summary, error, hasApi, refresh: pull };

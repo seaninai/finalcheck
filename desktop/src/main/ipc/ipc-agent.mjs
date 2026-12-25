@@ -814,7 +814,7 @@ export function registerAgentIpc({
 
   ipcMain.handle('finalcheck:agent-chat', (e, messages, _legacyConfirmedHosts = [], sessionId = null, opts = null) => {
     if (!Array.isArray(messages)) throw new TypeError('Invalid conversation messages');
-    if (sessionId && liveRuns.has(sessionId)) return { error: t('这个会话还在运行，先停止再恢复文件') };
+    if (sessionId && liveRuns.has(sessionId)) return { error: t('这个会话还在运行，先停止再恢复文件'), code: 'SESSION_RUNNING' };
     const cleanMessages = messages.filter(Boolean).map(({ source: _source, ...message }) => message);
     if (sessionId && opts?.unattended !== true) heldBackground.delete(sessionId);
     // fromPhone：手机访问转发过来的回合（mobile-access 在事件对象上做的标记）。只用来拦「手机上让 AI 建命令监听器」。

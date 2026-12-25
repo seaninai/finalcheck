@@ -3,6 +3,7 @@
 //   右列 = SuperAgentBoard（任务进度 + 实时运行会话）
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
+import { useLanguage } from '../i18n/index.jsx';
 import { SA_TEXT, filterSuperAgentChat } from '../lib/orchestrator-view.mjs';
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
@@ -13,11 +14,25 @@ import { SuperAgentBubble, SuperAgentReportRows } from '../components/SuperAgent
 
 const REFRESH_MS = 15000;
 
+/** 主进程 readAgentRunState 返回 { runId, seq, ... }（无 .running 字段），同时兼容 unwrapIpc / 测试假值 */
+function isRunActive(rs) {
+  if (!rs || typeof rs !== 'object') return false;
+  const inner = rs.data && typeof rs.data === 'object' ? rs.data : rs;
+  return Boolean(inner.runId || inner.running === true);
+}
+
+function isSessionRunningError(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (r.code === 'SESSION_RUNNING') return true;
+  return /还在运行|still running/i.test(String(r.error || ''));
+}
+
 export default function SuperAgentPage({
   y, superAgent = null, model, error = '', hasApi = false,
   onToggleListen, onOpenTaskSession,
   cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
+  useLanguage();
   const sessionId = String(superAgent?.sessionId || '');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -92,7 +107,7 @@ export default function SuperAgentPage({
       try {
         const rs = await y.agentRunState(sessionId);
         if (!aliveRef.current || pendingRef.current) return;
-        if (rs?.running || rs?.data?.running) {
+        if (isRunActive(rs)) {
           wakeBusyRef.current = true;
           setWakeBusy(true);
         }
@@ -111,7 +126,7 @@ export default function SuperAgentPage({
       void (async () => {
         try {
           const rs = await y.agentRunState(sessionId);
-          if (!(rs?.running || rs?.data?.running) && aliveRef.current && wakeBusyRef.current) {
+          if (!isRunActive(rs) && aliveRef.current && wakeBusyRef.current) {
             wakeBusyRef.current = false;
             setWakeBusy(false);
             await load();
@@ -194,7 +209,7 @@ export default function SuperAgentPage({
       ]);
       const r = await y.agentChat(wire, [], sessionId, { planMode });
       if (!aliveRef.current) return;
-      if (r?.error && /还在运行/.test(String(r.error))) {
+      if (isSessionRunningError(r)) {
         setMessages((prev) => prev.slice(0, -2));
         wakeBusyRef.current = true;
         setWakeBusy(true);
@@ -257,7 +272,7 @@ export default function SuperAgentPage({
     const finalText = composeFinalText(text, attachments);
     const payload = {
       id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text: typed || (attachments.length ? `[${attachments.length} 个附件]` : text.slice(0, 60)),
+      text: typed || (attachments.length ? t(SA_TEXT.attachmentCount, { n: attachments.length }) : text.slice(0, 60)),
       rawText: typed,
       previews: attachments,
       finalText

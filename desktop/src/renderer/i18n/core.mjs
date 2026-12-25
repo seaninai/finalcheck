@@ -10,8 +10,9 @@ import { EN_SETTINGS } from './en/settings.js';
 import { EN_MAIN } from './en/main.js';
 import { EN_CHECKS } from './en/checks.js';
 import { EN_TITLES } from './en/titles.js';
+import { EN_SUPER_AGENT } from './en/super-agent.js';
 
-const DICTS = [EN_COMMON, EN_APP, EN_CHAT, EN_SETTINGS, EN_MAIN, EN_CHECKS, EN_TITLES];
+const DICTS = [EN_COMMON, EN_APP, EN_CHAT, EN_SETTINGS, EN_MAIN, EN_CHECKS, EN_TITLES, EN_SUPER_AGENT];
 const EN = Object.freeze(Object.assign({}, ...DICTS));
 
 // 只有两个态：界面语言不再有 auto（旧配置的 auto 由 resolveLanguage 落成实际值）

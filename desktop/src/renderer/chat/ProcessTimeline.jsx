@@ -195,6 +195,26 @@ function toolMeta(e) {
     case 'listener':
       // 0.37.0 监听器：行内显示名字 / 仓库 / 命令，别只显示一个工具名
       return { icon: 'list', label: 'Listener', detail: oneLine(a.name || a.repo || a.command || '', 120) };
+    case 'session_overview':
+      return { icon: 'list', label: t('总览会话'), detail: a.projectId ? oneLine(a.projectId, 80) : t('全部工作区') };
+    case 'session_detail':
+      return { icon: 'file', label: t('查看会话'), detail: oneLine(a.sessionId || '', 80) };
+    case 'plan_create':
+      return { icon: 'edit', label: t('新建计划'), detail: oneLine(a.title || a.goal || '', 120) };
+    case 'plan_status':
+      return { icon: 'list', label: t('查看计划'), detail: oneLine(a.planId || '', 80) };
+    case 'finish_plan':
+      return { icon: 'edit', label: t('完成计划'), detail: oneLine(a.summary || a.planId || '', 120) };
+    case 'dispatch_task':
+      return { icon: 'tool', label: t('派发任务'), detail: oneLine(a.label || a.prompt || '', 120) };
+    case 'cancel_task':
+      return { icon: 'tool', label: t('取消任务'), detail: oneLine(a.taskId || '', 80) };
+    case 'answer_question':
+      return { icon: 'edit', label: t('转达回答'), detail: oneLine(a.answer || '', 120) };
+    case 'decide_approval':
+      return { icon: 'shield', label: t('转达审批'), detail: oneLine(a.decision || '', 80) };
+    case 'set_project_state':
+      return { icon: 'edit', label: t('更新项目状态'), detail: oneLine(a.note || a.state || '', 100) };
     default:
       // 0.35.1 桌面 / 浏览器动作：有 action_summary 就显示它
       return a.action_summary
@@ -387,7 +407,7 @@ function ToolEntry({ e, cardInBody }) {
 }
 
 /* 条目列：Thought / 工具 / 重试，左侧细线纵轴 */
-const EntryList = React.memo(function EntryList({ entries, cardInBody, offset, language }) {
+export const EntryList = React.memo(function EntryList({ entries, cardInBody, offset, language }) {
   if (!entries.length) return null;
   return (
     <div className="ml-0.5 border-l border-edge/80 pl-3 space-y-1.5">
