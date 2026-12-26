@@ -7,6 +7,8 @@ import SettingsPage from './pages/SettingsPage.jsx';
 // 0.42.1 Super-Agent 独立整页（page === 'superagent'）：不再走右栏 tab
 import SuperAgentPage from './pages/SuperAgentPage.jsx';
 import { useSuperAgentModel } from './lib/use-super-agent-model.mjs';
+import { useApprovalQueue } from './lib/use-approval-queue.mjs';
+import { useQueueAndRewind } from './lib/use-queue-and-rewind.mjs';
 import { SA_TEXT } from './lib/orchestrator-view.mjs';
 import { api } from './lib/ui.jsx';
 import { mergeRunningRun, shouldReloadSessionFromDisk } from './lib/session-restore.mjs';
@@ -62,8 +64,8 @@ export { default as FirstRunCard } from './components/FirstRunCard.jsx';
 import ChatStatusBanners from './components/ChatStatusBanners.jsx';
 import { railKeyOf, collapsedInMap, unwrapIpc, deriveDraftRunners } from './lib/app-runtime-helpers.mjs';
 import {
-  enqueue, takeNext, removeById, moveToInput,
-  steerMessageText, insertUserBubble, planSteer,
+  enqueue, takeNext,
+  steerMessageText,
   turnOutcomeOf, holdsQueue, canAutoPump, STOPPING_WATCHDOG_MS, expiredStopping,
 } from './lib/queue-steer.mjs';
 
@@ -144,7 +146,6 @@ export default function App() {
   const stoppedRef = useRef(new Set()); // 手动停止过的会话：屏蔽迟到的流式事件把消息变回 streaming
   const stoppingRef = useRef(new Set()); // 已发出停止请求的会话：阻止重复点击
   const steerRef = useRef(new Set()); // 正在 Steer 的会话：连点不能并发起两个新回合
-  const approvalsRef = useRef([]);    // 排队中的审批（并行子代理可能同时要命令审批）
   const pumpingRef = useRef(false);   // 正在消费队首 → 防止 effect 在 runningIds 落定前重复派发
   const turnOutcomeRef = useRef(new Map()); // sid → 上一轮收尾类型（ok/stopped/error）：stopped/error 不自动发队列
   const inflightRef = useRef(new Set()); // 仍在 send 里的会话：回合收尾前不自动发下一条（防旧 finally 清掉新一轮状态）
@@ -157,7 +158,6 @@ export default function App() {
   // 由主进程 compact-start/compact-end 事件驱动，手动 /compact 另有本地兜底（reducer 幂等）。
   const [compaction, setCompaction] = useState(COMPACTION_IDLE);
   const compactionRef = useRef(COMPACTION_IDLE); // 异步回调（stop / runCompact）里读最新值
-  const [approval, setApproval] = useState(null); // 待审批：{callId, tool, summary}（主进程 fail-closed 推送）
   const [askCards, setAskCards] = useState([]); // 回合中途提问卡（实时）：[{callId,sessionId,question,options,multiSelect,status,...}]
   const askCardsRef = useRef([]); // 与 askCards 同步：回合收尾/停止回调里读最新值
   const [confirmBox, setConfirmBox] = useState(null); // 自定义确认框：{text, resolve}
@@ -1345,29 +1345,12 @@ export default function App() {
     }
   };
 
-  // 权限审批：主进程推送待确认条目（run_command 等）→ 聊天流渲染确认条；多条排队（并行子代理）
-  useEffect(() => {
-    if (!y?.onApprovalRequest) return undefined;
-    return y.onApprovalRequest((p) => {
-      if (!p || !p.callId) return;
-      setApproval((cur) => {
-        if (!cur) return p;
-        approvalsRef.current.push(p);
-        return cur;
-      });
-    });
-  }, [y]);
-
-  // 0.42.1：审批条上显示「来自会话：{名称}」——用 Super-Agent 看板那份会话列表（含所有项目）查标题
-  const approvalSessionTitle = (() => {
-    const sid = approval && typeof approval === 'object' ? String(approval.sessionId || '') : '';
-    if (!sid) return '';
-    for (const p of (superAgentModel.model?.projects || [])) {
-      const hit = (p.sessions || []).find((s) => String(s.id) === sid);
-      if (hit) return String(hit.title || '').trim();
-    }
-    return '';
-  })();
+  // 权限审批队列（含跨端同步关闭、会话标题查找与决策回传，抽离至 lib/use-approval-queue.mjs）
+  const { approval, approvalSessionTitle, decideApproval, clearApprovals } = useApprovalQueue({
+    y,
+    superAgentProjects: superAgentModel.model?.projects,
+    pushNotice
+  });
 
   // 这条会话现在显示在哪一栏（主对话 / 分屏）；两边都不是 = 后台会话，不抢右栏
   const paneOf = (sid) => {
@@ -1551,22 +1534,7 @@ export default function App() {
     });
   }, [y]);
 
-  // 回填审批决定：点击即回传主进程并收起确认条（主进程侧超时 120s 兜底拒绝）
-  const decideApproval = async (decision, { saveRule = false } = {}) => {
-    if (!approval || !y?.approvalDecide) return;
-    const { callId, rule } = approval;
-    // 0.33.0「总是允许（存为规则）」：先写进 config.permissionRules（以后的会话都免审），本次按本会话总是允许放行
-    if (saveRule && rule && y.permissionRulesAdd) {
-      try {
-        const r = await y.permissionRulesAdd('allow', rule);
-        if (r?.ok) pushNotice(t('已存为长期规则：{rule}（可在设置 → 权限规则里改）', { rule }));
-      } catch { /* 存规则失败不影响本次决定 */ }
-    }
-    // 并发子代理可能同时要审批：先弹下一个排队项，再回传决定
-    const next = approvalsRef.current.shift() || null;
-    setApproval(next);
-    try { await y.approvalDecide(callId, decision); } catch { /* 决定回传失败由主进程超时兜底拒绝 */ }
-  };
+  // decideApproval 由 useApprovalQueue 提供
 
   const isHtmlArtifactPath = (p) => /\.html?$/i.test(String(p || '').trim());
 
@@ -2164,7 +2132,7 @@ export default function App() {
       stoppedRef.current.delete(sid);
       setStoppingIds((prev) => { if (!prev[sid]) return prev; const n = { ...prev }; delete n[sid]; return n; });
       pumpingRef.current = false; // 允许自动发送 effect 消费下一条排队消息
-      if (isActive()) { setApproval(null); approvalsRef.current = []; } // 本轮结束清掉残留确认条（超时未决的主进程侧已按拒绝兜底）
+      if (isActive()) clearApprovals(); // 本轮结束清掉残留确认条（超时未决的主进程侧已按拒绝兜底）
       // 后台会话跑完 → 绿点（表示「已完成」）；当前正在看的会话不留点
       if (!isActive()) {
         try { await y?.sessions?.flags?.(sid, { unread: true }); } catch { /* 忽略 */ }
@@ -2228,16 +2196,7 @@ export default function App() {
     });
   }, [y]);
 
-  // 审批 / 提问在另一端处理掉了：这边的卡片跟着收起（谁先点算谁的）
-  useEffect(() => {
-    if (!y?.onApprovalResolved) return undefined;
-    const me = selfOrigin();
-    return y.onApprovalResolved((p) => {
-      if (!p?.callId || isOwnSync(p, me)) return;
-      approvalsRef.current = approvalsRef.current.filter((a) => a?.callId !== p.callId);
-      setApproval((cur) => (cur?.callId === p.callId ? (approvalsRef.current.shift() || null) : cur));
-    });
-  }, [y]);
+  // 提问在另一端处理掉了：这边的卡片跟着收起（审批同步已移入 useApprovalQueue）
   useEffect(() => {
     if (!y?.onAskUserResolved) return undefined;
     const me = selfOrigin();
@@ -2313,97 +2272,6 @@ export default function App() {
     return () => clearInterval(timer);
   }, [stoppingIds]);
 
-  // ---- 队列卡片操作：Steer（中断当前回合并用这条消息重开）/ 取回编辑 / 移除 ----
-  const removeQueueItem = (id) => {
-    if (!activeId) return;
-    setQueueBySession((prev) => ({ ...prev, [activeId]: removeById(prev[activeId], id) }));
-  };
-  const moveQueueItemToInput = (id) => {
-    const sid = activeId;
-    if (!sid) return;
-    const { item } = moveToInput(queueBySession[sid] || [], id);
-    if (!item) return;
-    setQueueBySession((prev) => ({ ...prev, [sid]: removeById(prev[sid], id) }));
-    if (item.text) setInput((prev) => (prev.trim() ? prev.replace(/\s+$/, '') + '\n' + item.text : item.text));
-    if (item.pasted?.length) {
-      setPastedBlocks((prev) => [...prev, ...item.pasted.map((text) => ({ id: nextPasteId(), text, lines: countLines(text), expanded: false }))]);
-    }
-    if (item.previews?.length) {
-      setAttachments((prev) => {
-        const have = new Set(prev.map((a) => a.path));
-        return [...prev, ...item.previews.filter((a) => !have.has(a.path))];
-      });
-    }
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
-  // 手动发送某条排队消息：停止/报错收尾后队列不再自动发，这条路径就是「点发送」。
-  // 只发这一条，不打断任何回合；与自动泵共用 pumpingRef，避免同一拍抢队首。
-  const sendQueueItemNow = (id) => {
-    const sid = activeIdRef.current ?? activeId;
-    if (!sid) return;
-    const item = (queueBySession[sid] || []).find((x) => x && x.id === id);
-    if (!item) return;
-    if (runningIds[sid] || stoppingIds[sid] || inflightRef.current.has(sid)) {
-      pushNotice(t('当前回合仍在运行，无法立即发送排队消息（可等它结束或点停止）'));
-      return;
-    }
-    pumpingRef.current = true;
-    setQueueBySession((prev) => ({ ...prev, [sid]: removeById(prev[sid], id) }));
-    Promise.resolve().then(() => sendRef.current?.(item)); // send 的 finally 会释放 pumpingRef
-  };
-  // 等旧回合真正收尾：sendOnce 的 finally 会清 inflightRef/stoppingRef/runsRef。
-  // 必须等（而不是只发 abort 就走），否则旧回合收尾时的 setMessages 会覆盖新回合的流式气泡，
-  // 旧 finally 的 setRunningIds(delete) 也会把新回合的「运行中」误清掉（与队列泵的守卫同一个原因）。
-  const waitTurnSettled = async (sid, timeoutMs = 8000) => {
-    const t0 = Date.now();
-    while (inflightRef.current.has(sid) || stoppingRef.current.has(sid) || runsRef.current.has(sid)) {
-      if (Date.now() - t0 >= timeoutMs) return false;
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    return true;
-  };
-  // Steer（照 ZCode）：排队项立刻作为「用户消息」上屏 → 中断当前回合 → 用同一条消息重开一个回合。
-  // 旧回合迟到的 token/turn-end 由 stop() 已有的 stoppedRef 机制屏蔽，这里不另造一套。
-  const steerQueueItem = async (item) => {
-    const sid = activeIdRef.current ?? activeId;
-    const note = (content) => setMessages((prev) => [...prev, { role: 'notice', content }]);
-    if (!sid || !item) return;
-    if (steerRef.current.has(sid)) return; // 上一次 Steer 还在进行：连点直接忽略（不能并发起两个新回合）
-    if (stoppingRef.current.has(sid)) return; // 正在中断：同一会话同一时刻只允许一条控制链
-    const plan = planSteer(queueBySession[sid] || [], messages, item.id);
-    if (!plan.item) return; // 已被取回/移除：幂等，什么都不做
-    if (!plan.text) { note(t('这条排队消息是空的，无法 Steer')); return; }
-    steerRef.current.add(sid);
-    setSteeringIds((prev) => ({ ...prev, [sid]: true }));
-    // ① 立刻可见：本地占位气泡（local:true，不参与 wire history）
-    setMessages((prev) => insertUserBubble(prev, plan.text));
-    scrollDown();
-    // ④ 无论后面成败都出队：点过 Steer 的这条不再留在排队区
-    setQueueBySession((prev) => ({ ...prev, [sid]: removeById(prev[sid], item.id) }));
-    try {
-      // ② 中断当前回合（stop() 会置 stoppedRef/stoppingRef 再 cancelChat，迟到事件只补内容不回退状态）
-      if (runningIds[sid] || stoppingIds[sid] || inflightRef.current.has(sid)) await stop();
-      // ③ 等旧回合收尾，再用同一条消息开新回合
-      if (!(await waitTurnSettled(sid))) {
-        note(t('旧回合没有及时停止，这条消息已保留在对话里；等它停下来后请手动重发'));
-        return;
-      }
-      // 等旧回合的这段时间用户可能切走了：sendOnce 按「当前 activeId」发送，绝不能把这条发到别的会话
-      if (activeIdRef.current !== sid) {
-        note(t('会话已切换，这条 Steer 消息没有发送（已从排队区移除）'));
-        return;
-      }
-      // 真实消息由 sendOnce 自己入列并上屏（占位气泡会被过滤掉），不 await 整轮以免锁死按钮
-      const p = sendRef.current?.({ text: item.text || '', pasted: item.pasted || [], previews: item.previews || [] });
-      if (p?.catch) p.catch(() => {}); // send 内部已兜异常，这里只防未处理的拒绝
-    } catch (e) {
-      note(t('Steer 失败：{msg}（这条消息已保留在对话里）', { msg: e?.message || e }));
-    } finally {
-      steerRef.current.delete(sid);
-      setSteeringIds((prev) => { if (!prev[sid]) return prev; const n = { ...prev }; delete n[sid]; return n; });
-    }
-  };
-
   // 停止本回合：中断主进程里的流（用户实测：长回合无法中止=像卡死）
   // 点击即生效：先同步把 UI 切到「已中断/停止中」，再通知主进程杀工具进程树；
   // 迟到的 token / turn-end 用 stoppedRef 屏蔽，只能补内容，不能把消息变回 streaming。
@@ -2446,66 +2314,18 @@ export default function App() {
     try { await y?.cancelChat(sid); } catch { /* 忽略 */ }
   };
 
-  // 编辑历史用户消息：回填输入框；发送时先把会话回退到该条之前
-  const startEdit = (index, text, keepTurns, files = []) => {
-    setEditing({ index, keepTurns, prevAttachments: attachments, prevPasted: pastedBlocks });
-    // 0.33.0：算一下这条之后 AI 改过几个能恢复的文件（有才在横幅里给「同时恢复文件」的勾选，默认不勾）
-    if (activeId && y?.checkpointPlan) {
-      const sid = activeId;
-      y.checkpointPlan(sid, keepTurns).then((plan) => {
-        const n = (plan?.files || []).filter((f) => f.action === 'restore' || f.action === 'delete').length;
-        setEditing((e) => (e && e.index === index && activeIdRef.current === sid ? { ...e, restorable: n } : e));
-      }).catch(() => {});
-    }
-    setInput(text);
-    // 被编辑的消息里如果有图片/附件，一起带回输入框（可删可加，和正常发送一致）
-    setAttachments((files || []).map((p) => ({ path: p, name: baseName(p), preview: null })));
-    setMenu(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
-  // 0.33.0：用户消息上的「恢复文件到这条消息之前」：先出计划给用户看，确认后执行（对话不动）
-  const openRewindFiles = async (keepTurns) => {
-    if (!activeId || !y?.checkpointPlan) return;
-    const sid = activeId;
-    setRewindBox({ sid, keepTurns, loading: true });
-    try {
-      const plan = await y.checkpointPlan(sid, keepTurns);
-      setRewindBox((b) => (b && b.sid === sid ? { ...b, loading: false, plan } : b));
-    } catch (e) {
-      setRewindBox((b) => (b && b.sid === sid ? { ...b, loading: false, error: String(e?.message || e) } : b));
-    }
-  };
-  const confirmRewindFiles = async () => {
-    const box = rewindBox;
-    if (!box) return;
-    if (runningIds[box.sid]) { setRewindBox({ ...box, error: t('这个会话还在运行，先停止再恢复文件') }); return; }
-    setRewindBox({ ...box, applying: true, error: '' });
-    try {
-      const r = await y.checkpointRestore(box.sid, box.keepTurns);
-      if (r?.error) setRewindBox({ ...box, applying: false, error: String(r.error) });
-      else {
-        setRewindBox({ ...box, applying: false, result: r });
-        pushNotice(t('已恢复 {r} 个、删除 {d} 个文件', { r: r.restored || 0, d: r.deleted || 0 }) + (r.failed ? t('，{n} 个失败', { n: r.failed }) : ''));
-      }
-    } catch (e) {
-      setRewindBox({ ...box, applying: false, error: String(e?.message || e) });
-    }
-  };
-  const cancelEdit = () => {
-    setAttachments(editing?.prevAttachments || []);
-    setPastedBlocks(editing?.prevPasted || []);
-    setEditing(null);
-    setInput('');
-  };
-  // 消息区的「编辑并从这条重开」：粘贴块也要一起回填（先回填正文与附件，再放粘贴块）
-  const editMessage = (index, text, keepTurns, files, pasted) => {
-    if (pasted) {
-      startEdit(index, text, keepTurns, files);
-      setPastedBlocks(pasted.map((x) => ({ id: nextPasteId(), text: x, lines: countLines(x), expanded: false })));
-    } else {
-      startEdit(index, text, keepTurns, files);
-    }
-  };
+  // ---- 队列卡片操作（Steer / 取回 / 发送 / 移除）与消息编辑/文件回退（抽离至 lib/use-queue-and-rewind.mjs） ----
+  const {
+    removeQueueItem, moveQueueItemToInput, sendQueueItemNow, steerQueueItem,
+    startEdit, openRewindFiles, confirmRewindFiles, cancelEdit, editMessage
+  } = useQueueAndRewind({
+    y, activeId, activeIdRef, queueBySession, setQueueBySession,
+    messages, setMessages, runningIds, stoppingIds, setSteeringIds,
+    inflightRef, stoppingRef, runsRef, pumpingRef, steerRef, sendRef,
+    inputRef, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks,
+    editing, setEditing, rewindBox, setRewindBox, setMenu, scrollDown, pushNotice, stop
+  });
+
   const openStep = (s) => {
     const sid = s?.sessionId || activeId;
     if (sid == null) return;
