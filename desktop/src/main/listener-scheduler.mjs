@@ -11,6 +11,7 @@
 //   ⑤ 每次检查前先确认会话还活着——没新事件可投递时也要能发现会话被删，然后停用（不再定时去查）。
 //
 // 调度器只负责计时、去重、投递，不自己起回合：回合由 ipc-agent.mjs 的 executeDurable 执行（和定时唤醒同一条路）。
+import { createSerializer } from './async-utils.mjs';
 import { loadListeners, saveListeners } from './listener-store.mjs';
 import { sanitizeListeners, freshItems, eventPrompt, eventOccurrence, publicListener, githubHourlyLoad, LISTENER_LIMITS } from './listeners.mjs';
 
@@ -32,15 +33,9 @@ let notify = async () => {};
 let changed = () => {};
 let sessionProjectPath = null;
 let githubBudgetLimited = () => false;   // 没配 GitHub 令牌 → 要控制每小时请求次数
-let queue = Promise.resolve();
+const serialize = createSerializer();
 let tickPending = null;
 const inflight = new Set();               // 正在查的监听器 id（tick 之间不重复查同一个）
-
-function serialize(operation) {
-  const result = queue.then(operation);
-  queue = result.catch(() => {});
-  return result;
-}
 
 const isDue = (item, at) => item.enabled !== false && Number(item.nextAt) > 0 && Number(item.nextAt) <= at;
 

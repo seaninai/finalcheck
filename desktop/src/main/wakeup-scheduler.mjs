@@ -16,6 +16,7 @@
 //
 // 改动这个文件时请守住两条：① 投递失败不能推进时间（否则又变成「宁可漏一次」）；
 // ② 所有写操作走 serialize()，别绕过队列直接改 items。
+import { createSerializer } from './async-utils.mjs';
 import { loadWakeups, saveWakeups } from './wakeup-store.mjs';
 import { dueItems, advanceDue, sanitizeItems, REPEAT_ONCE } from './wakeups.mjs';
 
@@ -27,14 +28,8 @@ let getDataRootFn = null;
 let deliver = async () => {};
 let cancel = async () => {};
 let enable = async () => {};
-let queue = Promise.resolve();
+const serialize = createSerializer();
 let tickPending = null;
-
-function serialize(operation) {
-  const result = queue.then(operation);
-  queue = result.catch(() => {});
-  return result;
-}
 
 export function listWakeups() {
   return items.map((it) => ({ ...it }));

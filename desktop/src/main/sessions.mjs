@@ -4,6 +4,7 @@
 // - sqlite（生产默认，Electron 运行时）：<项目>/.finalcheck/finalcheck.db，WAL，参数绑定；
 // - json（兼容旧测试 / FINALCHECK_SESSION_STORE=json）：<项目>/.finalcheck/sessions/session-<id>.json。
 // 旧 JSON 只在 sqlite 后端首次打开该项目时「只读导入」，永不删除/覆盖。
+import { atomicWriteFile as atomicWrite } from './async-utils.mjs';
 import { readdir, readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -1447,12 +1448,7 @@ const withQueue = (id, fn) => {
 };
 
 // 终审 P2#7：tmp+rename 原子写，防写盘中途截断导致会话丢失
-async function atomicWrite(file, data) {
-  const tmp = file + '.tmp';
-  await writeFile(tmp, data, 'utf8');
-  const { rename } = await import('node:fs/promises');
-  await rename(tmp, file);
-}
+// atomicWrite 已统一收口到 ./async-utils.mjs
 
 // 会话标题只取可读形式：技能展开段折成「✦ 名称」，工作流模板折成「Workflow · 任务」
 /**
