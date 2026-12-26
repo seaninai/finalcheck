@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.43.1] - 2026-12-26
+
+### Improved
+
+- HTML artifacts opened from the right panel now open in the system default browser by default instead of rendering inside the panel, with styles, scripts and images from the same folder and subfolders loading correctly.
+
 ## [0.43.0] - 2026-12-26
 
 ### Added
