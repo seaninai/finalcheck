@@ -315,7 +315,7 @@ export default function Composer({
               </div>
             ) : null}
             <div data-testid="approval-summary"
-              className="glass-card mt-2 rounded-xl px-3 py-2 font-mono text-xs text-ink/90 break-all whitespace-pre-wrap max-h-28 overflow-y-auto">
+              className="glass-card mt-2 rounded-xl px-3 py-2 font-mono text-xs text-ink/90 break-all whitespace-pre-wrap max-h-28 overflow-y-auto overscroll-contain">
               {approval.summary || t('(空命令)')}
             </div>
             <div className="mt-2.5 flex items-center gap-2">
@@ -331,7 +331,7 @@ export default function Composer({
                 </button>
               ) : null}
               <button data-testid="approval-reject" onClick={() => decideApproval('rejected')}
-                className="ml-auto rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/10 transition-all duration-200">{t('拒绝')}</button>
+                className="ml-auto rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/10 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60">{t('拒绝')}</button>
             </div>
           </div>
         )}
@@ -488,7 +488,7 @@ export default function Composer({
                 <IconShield />
               </button>
               {menu === 'perm' && (
-                <div className="glass-pop absolute bottom-full mb-1.5 left-0 w-60 rounded-2xl p-1.5 z-40">
+                <div className="glass-pop pop-in absolute bottom-full mb-1.5 left-0 w-60 rounded-2xl p-1.5 z-40">
                   <button onClick={() => changeMode('ask')} className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors text-xs ${permMode === 'ask' ? 'bg-gold/10 text-goldSoft' : 'hover:bg-lift/5'}`}>
                     {t('标准审批')}<span className="block text-[10px] text-mute mt-0.5">{t('执行命令前每次确认（默认）')}</span>
                   </button>
@@ -520,7 +520,7 @@ export default function Composer({
                 </button>
                 {menu === 'context' && (
                   <div onMouseEnter={() => setMenu('context')} onMouseLeave={() => setMenu((m) => (m === 'context' ? null : m))}
-                    className="glass-pop absolute bottom-full mb-2 right-0 w-[352px] rounded-2xl p-3 z-50">
+                    className="glass-pop pop-in absolute bottom-full mb-2 right-0 w-[352px] rounded-2xl p-3 z-50">
                     {(() => {
                       // 实测 = 服务端 usage.prompt_tokens（本轮最后一次请求，含工具输出）；估算 = 下一轮会发出去的内容
                       const measured = ctxStats?.measured || null;
@@ -616,7 +616,7 @@ export default function Composer({
                     </button>
 
                     <div className="px-3 pt-2 pb-1 text-[10px] text-mute/50">Models</div>
-                    <div className="max-h-56 overflow-y-auto px-1.5 pb-1">
+                    <div className="max-h-56 overflow-y-auto overscroll-contain px-1.5 pb-1">
                       {viewModelEntries.map((m) => (
                         <button key={m.id} onClick={() => chooseModel(viewProv.id, m.id)}
                           className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-mono transition-colors ${m.id === viewModel ? 'bg-lift/[0.06] text-ink' : 'text-ink/75 hover:bg-lift/5'}`}>
@@ -690,12 +690,12 @@ export default function Composer({
                 {!!(input.trim() || pastedBlocks.length || attachments.length) && (
                   <button onClick={() => send()} data-testid="queue-send"
                     title={t('排队发送（当前回合结束后自动发送）')}
-                    className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center border border-gold/45 text-goldSoft hover:bg-gold/15 transition-colors duration-200">
+                    className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center border border-gold/45 text-goldSoft hover:bg-gold/15 transition-[background-color,border-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50">
                     <IconSend />
                   </button>
                 )}
                 <button onClick={stop} disabled={stopping} title={stopping ? t('正在中断，请稍候') : t('停止本回合')}
-                  className={`ml-1.5 shrink-0 h-7 rounded-[9px] flex items-center justify-center gap-1 transition-colors duration-200 ${stopping ? 'px-2 bg-gold/60 text-[rgb(var(--fc-on-gold))] cursor-not-allowed' : 'w-7 bg-gold hover:bg-goldSoft text-[rgb(var(--fc-on-gold))]'}`}>
+                  className={`ml-1.5 shrink-0 h-7 rounded-[9px] flex items-center justify-center gap-1 transition-[background-color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/60 ${stopping ? 'px-2 bg-gold/60 text-[rgb(var(--fc-on-gold))] cursor-not-allowed' : 'w-7 bg-gold hover:bg-goldSoft active:scale-95 text-[rgb(var(--fc-on-gold))]'}`}>
                   {stopping ? (
                     <>
                       <svg className="animate-spin" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="6 4" /></svg>
@@ -708,7 +708,7 @@ export default function Composer({
               </>
             ) : (
               <button onClick={() => send()} data-testid="composer-send" disabled={!y || !ready} title={t('发送')}
-                className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center bg-gold text-[rgb(var(--fc-on-gold))] hover:bg-goldSoft disabled:opacity-60 transition-colors duration-200">
+                className="ml-1.5 shrink-0 h-7 w-7 rounded-[9px] flex items-center justify-center bg-gold text-[rgb(var(--fc-on-gold))] hover:bg-goldSoft active:scale-95 disabled:opacity-60 disabled:active:scale-100 transition-[background-color,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/60">
                 <IconSend />
               </button>
             )}
@@ -717,7 +717,7 @@ export default function Composer({
           {/* @ 会话引用候选（0.34.1：@ 指向本项目的历史会话，AI 会附上该会话的完整对话记录） */}
           {mentionOpen && (
             <div className="glass-pop absolute bottom-full mb-2 left-0 right-0 rounded-2xl overflow-hidden z-50 pop-in" data-testid="mention-menu">
-              <div className="max-h-72 overflow-y-auto p-1.5">
+              <div className="max-h-72 overflow-y-auto overscroll-contain p-1.5">
                 {mentionItems.map((it, idx) => {
                   const age = (() => {
                     const ms = Date.now() - (it.updatedAt || 0);
@@ -750,7 +750,7 @@ export default function Composer({
           {/* / 技能菜单（命令 + 方法论 + 自带/项目/外部技能，按组分节，仿 Claude Code） */}
           {slashOpen && (
             <div className="glass-pop absolute bottom-full mb-2 left-0 right-0 rounded-2xl overflow-hidden z-50 pop-in">
-              <div className="max-h-80 overflow-y-auto p-1.5">
+              <div className="max-h-80 overflow-y-auto overscroll-contain p-1.5">
                 {slashItems.length === 0 ? (
                   <div className="px-3 py-4 text-[11px] text-mute">{t('没有匹配的命令或技能')}</div>
                 ) : slashItems.map((item, idx) => {

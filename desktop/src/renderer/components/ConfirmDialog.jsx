@@ -83,7 +83,7 @@ export default function ConfirmDialog({
             type="button"
             data-testid={`${testId}-cancel`}
             onClick={() => cancelRef.current?.()}
-            className="btn-ghost px-3.5 py-1.5 text-xs">
+            className="btn-ghost px-3.5 py-1.5 text-xs active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50">
             {cancelLabel}
           </button>
           <button
@@ -92,8 +92,8 @@ export default function ConfirmDialog({
             data-testid={`${testId}-ok`}
             onClick={() => confirmRef.current?.()}
             className={danger
-              ? 'rounded-lg bg-red-500/90 hover:bg-red-500 px-3.5 py-1.5 text-xs text-white transition-colors'
-              : 'btn-primary px-3.5 py-1.5 text-xs'}>
+              ? 'rounded-lg bg-red-500/90 hover:bg-red-500 px-3.5 py-1.5 text-xs text-white transition-[background-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60'
+              : 'btn-primary px-3.5 py-1.5 text-xs active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/60'}>
             {confirmLabel}
           </button>
         </div>
