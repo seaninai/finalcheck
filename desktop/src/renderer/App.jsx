@@ -59,104 +59,13 @@ import { zoomActionForKey } from './lib/zoom-keys.mjs';
 export { needsFirstRunSetup, formatDemoAuditSummary } from './lib/app-helpers.mjs';
 export { default as FirstRunCard } from './components/FirstRunCard.jsx';
 
-// 右栏存储的键：草稿（activeId 为 null）用 ''
-const railKeyOf = (sid) => String(sid ?? '');
-// 某个会话的右栏折叠状态；没有单独记录的会话沿用它（__default 是旧版全局开关的迁移值）
-const collapsedInMap = (map, sid) => {
-  const key = railKeyOf(sid);
-  const m = map && typeof map === 'object' ? map : {};
-  return Object.prototype.hasOwnProperty.call(m, key) ? m[key] === true : m.__default === true;
-};
-
-// ---- 排队（AI 回合进行中还能继续发消息）的纯函数 ----
-// 注释段 + BEGIN/END 标记供 tests/queue-steer.test.mjs 提取单测：这里不要写副作用、不要依赖 React/JSX。
-/* QUEUE-HELPERS-BEGIN */
-const enqueue = (list, item) => [...(Array.isArray(list) ? list : []), item];
-const takeNext = (list) => {
-  const l = Array.isArray(list) ? list : [];
-  return l.length ? { item: l[0], rest: l.slice(1) } : { item: null, rest: l };
-};
-const removeById = (list, id) => {
-  const l = Array.isArray(list) ? list : [];
-  return l.some((x) => x && x.id === id) ? l.filter((x) => x && x.id !== id) : l;
-};
-const moveToInput = (list, id) => {
-  const l = Array.isArray(list) ? list : [];
-  const item = l.find((x) => x && x.id === id) || null;
-  return { item, rest: item ? l.filter((x) => x && x.id !== id) : l };
-};
-/* QUEUE-HELPERS-END */
-
-// ---- Steer（照 ZCode：消息立刻上屏 + 中断当前回合 + 用这条消息重开一回合）的纯函数 ----
-// 同样用 BEGIN/END 标记隔离，供 tests/queue-steer.test.mjs 提取单测：无副作用、无 React、无 JSX。
-/* STEER-HELPERS-BEGIN */
-// 排队项 → 真正发出去的正文（与 sendOnce 的组装顺序一致：正文 → 粘贴块 → 附件清单）
-const steerMessageText = (item) => {
-  const typed = String((item && item.text) || '').trim();
-  const pasted = ((item && item.pasted) || []).filter((x) => String(x || '').trim());
-  const previews = (item && item.previews) || [];
-  const attach = previews.length ? '[附件]\n' + previews.map((a) => `- ${a.path}`).join('\n') : '';
-  return [typed, ...pasted, attach].filter((x) => String(x || '').trim()).join('\n\n');
-};
-// 乐观上屏：插在「正在流式的助手气泡」之前（保持「最后一条是 assistant」的归约约定），
-// local:true 表示只是本地占位——sendOnce 组织 wire history 时会过滤掉它，
-// 真实消息随后由 sendOnce 自己入列，避免同一条消息出现两条。
-const insertUserBubble = (messages, text) => {
-  const list = Array.isArray(messages) ? messages : [];
-  const bubble = { role: 'user', content: String(text || ''), local: true };
-  const i = list.length - 1;
-  if (i >= 0 && list[i] && list[i].role === 'assistant' && list[i].streaming) {
-    return [...list.slice(0, i), bubble, list[i]];
-  }
-  return [...list, bubble];
-};
-// Steer 的一次原子状态迁移：取排队项 → 出队 + 上屏。item=null 表示这条已经不在了（幂等）。
-const planSteer = (queue, messages, id) => {
-  const list = Array.isArray(queue) ? queue : [];
-  const item = list.find((x) => x && x.id === id) || null;
-  if (!item) return { item: null, queue: list, messages: Array.isArray(messages) ? messages : [], text: '' };
-  const text = steerMessageText(item);
-  return { item, queue: list.filter((x) => x && x.id !== id), messages: insertUserBubble(messages, text), text };
-};
-/* STEER-HELPERS-END */
-
-// ---- 队列泵闸门 / 停止看门狗（纯函数，供 tests/queue-steer.test.mjs 提取单测） ----
-// 事故：用户点了停止（或回合以报错收尾）后，队列泵只看「不忙」就自动发下一条，
-// 于是「停止」之后又自己跑起来一轮；另外 stoppingIds 若因窄竞态没被 turn-end 清掉，
-// 会话会永久停在「停止中…」，之后每次发送只入队、永不发出。
-/* PUMP-HELPERS-BEGIN */
-// 回合收尾类型：'ok' 正常结束 / 'stopped' 用户停止 / 'error' 失败收尾
-const turnOutcomeOf = (r) => {
-  if (!r || typeof r !== 'object') return 'ok';
-  if (r.cancelled || r.error === '已取消') return 'stopped';
-  if (r.error) return 'error';
-  return 'ok';
-};
-// 是否允许自动发队首（用户没在看时也不抢跑）：stopped / error 收尾必须由用户手动点发送
-const holdsQueue = (outcome) => outcome === 'stopped' || outcome === 'error';
-const canAutoPump = ({ sid, busy, stopping, pumping, inflight, steering, outcome, headHeld } = {}) => {
-  if (!sid || busy || stopping || pumping || inflight || steering) return false;
-  if (headHeld) return false; // 重启后恢复的「待发送」：必须用户点发送，不能自己跑
-  return !holdsQueue(outcome);
-};
-// 「停止中…」看门狗：超过 timeoutMs 还没等到 turn-end 的会话 id
-const STOPPING_WATCHDOG_MS = 15000;
-const expiredStopping = (stoppingAt, now, timeoutMs = STOPPING_WATCHDOG_MS) => {
-  const map = stoppingAt && typeof stoppingAt === 'object' ? stoppingAt : {};
-  const at = Number(now) || 0;
-  return Object.keys(map).filter((id) => at - Number(map[id] || 0) >= timeoutMs);
-};
-/* PUMP-HELPERS-END */
-
-// 主进程 error-guard 的失败返回体（{ error, code:'IPC_FAILED' }）→ 抛成异常：
-// 调用点已有的 catch 就能给出可见提示，而不是把错误对象当数据继续渲染（= 界面空白/卡住）。
-// 其他业务对象里的 .error（如 /compact 的 { error }）保持原样，由各调用点自己判断。
-const unwrapIpc = (r) => {
-  if (r && typeof r === 'object' && !Array.isArray(r) && r.code === 'IPC_FAILED' && typeof r.error === 'string') {
-    throw new Error(r.error);
-  }
-  return r;
-};
+import ChatStatusBanners from './components/ChatStatusBanners.jsx';
+import { railKeyOf, collapsedInMap, unwrapIpc, deriveDraftRunners } from './lib/app-runtime-helpers.mjs';
+import {
+  enqueue, takeNext, removeById, moveToInput,
+  steerMessageText, insertUserBubble, planSteer,
+  turnOutcomeOf, holdsQueue, canAutoPump, STOPPING_WATCHDOG_MS, expiredStopping,
+} from './lib/queue-steer.mjs';
 
 export default function App() {
   if (typeof window !== 'undefined') window.__appRenders = (window.__appRenders || 0) + 1; // 探针计数（滚动 / 打字卡顿定位用）
@@ -2721,19 +2630,18 @@ export default function App() {
 
   const hasMsgs = messages.length > 0;
   // 草稿页横幅：New Session 清屏后，还在跑的会话要「看得见、点得回」——记录没丢，别让用户以为清屏=丢失
-  const draftRunners = (!activeId && page === 'chat')
-    ? Object.keys(runningIds).map((sid) => {
-        let hit = null;
-        let host = null;
-        for (const p of projects) {
-          const list = projectSessionsRef.current[p.id] || (p.id === activeProjectId ? sessions : []);
-          const found = list.find((s) => s.id === sid);
-          if (found) { hit = found; host = p; break; }
-        }
-        if (hit) return { id: sid, label: prettyTitle(hit.title) || t('未命名'), session: hit, project: host };
-        return { id: sid, label: t('未命名会话'), session: null, project: null };
-      })
-    : [];
+  const draftRunners = deriveDraftRunners({
+    activeId,
+    page,
+    runningIds,
+    projects,
+    projectSessionsMap: projectSessionsRef.current,
+    activeProjectId,
+    sessions,
+    formatTitle: prettyTitle,
+    untitledLabel: t('未命名'),
+    untitledSessionLabel: t('未命名会话'),
+  });
   // 实时提问卡与历史 trace 的互斥渲染（同 callId 只出一张卡）：
   // - 已收尾的 ask 以历史卡为准，藏掉实时卡；
   // - 仍在进行的 ask 以实时卡为准，从展示用消息里摘掉它的历史 trace 条目。
@@ -2871,31 +2779,16 @@ export default function App() {
               onOpenRail={mainRailShown || activeId == null ? null : openRailLauncher}
             />
 
-            {/* 草稿页运行横幅：New Session 只是清屏开草稿，后台回合没停、记录没丢——一键跳回 */}
-            {browserFirstUseNote && (
-              <div className="mx-4 mt-2 rounded-lg bg-sky-500/[0.08] border border-sky-500/30 px-3.5 py-2 flex items-start gap-2 text-[12px] shrink-0">
-                <span className="min-w-0 flex-1 text-ink/75 leading-relaxed">
-                  {t('网页操作默认用内置浏览器，并长期保留登录（Cookie 存在本机，重启 FC 后仍有效）。共享电脑可在设置里改成一次性，或清空浏览器数据。')}
-                </span>
-                <button onClick={() => setPage('settings')} className="shrink-0 text-sky-300 hover:text-sky-200 underline">{t('去设置')}</button>
-                <button onClick={() => setBrowserFirstUseNote(false)} className="shrink-0 text-mute/60 hover:text-ink" aria-label={t('关闭提示')}>×</button>
-              </div>
-            )}
-            {!activeId && draftRunners.length > 0 && (
-              <div className="mx-4 mt-2 rounded-lg bg-goldSoft/[0.07] border border-goldSoft/25 px-3.5 py-2.5 flex items-center gap-2 text-[12px] shrink-0">
-                <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-goldSoft animate-pulse" />
-                <span className="text-ink/60 shrink-0">{t('仍在后台运行（记录没丢）：')}</span>
-                <div className="flex flex-wrap gap-1.5 min-w-0">
-                  {draftRunners.map((r) => (
-                    <button key={r.id} data-ui="draft-runner"
-                      onClick={() => { r.session && r.project ? openProjectSession(r.project, r.session) : openSession(r.id); }}
-                      className="px-2 py-0.5 rounded-md bg-lift/[0.06] hover:bg-lift/[0.12] text-goldSoft truncate max-w-[240px] transition-colors">
-                      {r.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* 对话区顶部状态横幅：浏览器首次提示 + 草稿页后台运行会话 */}
+            <ChatStatusBanners
+              browserFirstUseNote={browserFirstUseNote}
+              onGoSettings={() => setPage('settings')}
+              onDismissBrowserNote={() => setBrowserFirstUseNote(false)}
+              activeId={activeId}
+              draftRunners={draftRunners}
+              onOpenProjectSession={openProjectSession}
+              onOpenSession={openSession}
+            />
 
             {hasMsgs ? (
               <MessageList
