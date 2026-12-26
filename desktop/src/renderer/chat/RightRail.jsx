@@ -174,7 +174,7 @@ export function RightRail({
       // 宽度走 transition（200ms，与 Sidebar 同一节奏）；折叠时收到 38px
       style={{
         width: railWidth,
-        transition: 'width 200ms cubic-bezier(.4,0,.2,1)',
+        transition: 'width 200ms var(--fc-ease)',
         // 动画期间不加任何滤镜类工作：右栏本来就没有 backdrop-blur，不存在 Sidebar 那类卷积成本
         willChange: animating ? 'width' : 'auto'
       }}
@@ -221,20 +221,21 @@ export function RightRail({
           collapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
 
       {/* tab 条 */}
-      <div className="shrink-0 flex items-stretch gap-0.5 px-1.5 h-9 border-b border-edge/70 overflow-x-auto">
+      <div className="fc-tab-scroll shrink-0 flex items-stretch gap-0.5 px-1.5 h-9 border-b border-edge/70 overflow-x-auto">
         {(rail?.tabs || []).map((tab) => (
           <div key={tab.key}
             data-rail-tab
             data-rail-kind={tab.kind}
+            data-rail-active={tab.key === rail.activeKey ? '1' : '0'}
             onClick={() => onActivate?.(tab.key)}
             title={tab.key}
-            className={`group inline-flex items-center gap-1 max-w-[190px] shrink-0 cursor-pointer rounded-t px-2 text-[11px] ${
-              tab.key === rail.activeKey ? 'bg-lift/[0.10] text-goldSoft' : 'text-mute/70 hover:bg-lift/[0.05]'}`}>
+            className={`fc-rail-tab group inline-flex items-center gap-1.5 max-w-[190px] shrink-0 cursor-pointer px-2.5 text-[11px] ${
+              tab.key === rail.activeKey ? 'bg-lift/[0.09] text-goldSoft font-medium' : 'text-mute/75 hover:bg-lift/[0.05] hover:text-ink/90'}`}>
             <span className="shrink-0 text-[10px] opacity-80">{KIND_ICON[tab.kind] || '▫'}</span>
             <span className="truncate">{t(railTabLabel(tab))}</span>
             <button onClick={(e) => { e.stopPropagation(); onCloseTab?.(tab.key); }}
               title={t('关闭这个标签')}
-              className="opacity-0 group-hover:opacity-100 text-mute/60 hover:text-red-400">✕</button>
+              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 rounded p-0.5 text-mute/60 hover:bg-lift/[0.08] hover:text-red-400 transition-opacity">✕</button>
           </div>
         ))}
         {onNewTab ? (
@@ -266,7 +267,7 @@ export function RightRail({
       </div>
 
       {/* 内容区 */}
-      <div className="flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={active?.kind || ''}>
+      <div className="fc-scroll-pane flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={active?.kind || ''}>
         {hasBrowser && (
           <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible}
             onPageTitle={onBrowserTitle} onComment={onComment}

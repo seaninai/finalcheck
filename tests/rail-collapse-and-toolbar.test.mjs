@@ -78,7 +78,7 @@ test('折叠: 折叠后是窄竖条，且内容（标签）仍在——不是清
   // 0.32.4：折叠改成"同一棵 DOM 变窄 + 交叉淡入淡出"（不再换 DOM 树，否则宽度过渡不生效）
   assert.match(railSrc, /const collapsedW = 38;/, '折叠态宽度 38（刚够放 32px 图标按钮）');
   assert.match(railSrc, /const railWidth = collapsed \? collapsedW : expandedW;/, '宽度按折叠态切换');
-  assert.match(railSrc, /transition: 'width 200ms cubic-bezier\(\.4,0,\.2,1\)'/,
+  assert.match(railSrc, /transition: 'width 200ms (?:cubic-bezier\(\.4,0,\.2,1\)|var\(--fc-ease\))'/,
     '宽度必须走 transition（以前是两棵 DOM 硬切，实测 12 帧采样只有 1 个宽度值）');
   // 折叠态仍有标签图标（点了先展开再切过去）
   assert.match(railSrc, /onToggleCollapsed\?\.\(false\); onActivate\?\.\(tab\.key\);/, '折叠态点标签 = 展开 + 切过去');

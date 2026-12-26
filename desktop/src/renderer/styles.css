@@ -91,6 +91,18 @@
   --ui-font-mono: 'Cascadia Mono', 'Cascadia Code', 'JetBrains Mono', 'SF Mono', Consolas, 'Courier New', monospace;
 
   --fc-ease: cubic-bezier(.22, 1, .36, 1);
+
+  /* ---- 统一几何、动效时长与层级阴影（UI Batch 1） ---- */
+  --fc-radius-sm: 6px;
+  --fc-radius-md: 8px;
+  --fc-radius-lg: 12px;
+  --fc-radius-xl: 16px;
+  --fc-dur-fast: 140ms;
+  --fc-dur-base: 220ms;
+  --fc-dur-slow: 300ms;
+  --fc-elev-1: 0 1px 2px rgb(0 0 0 / 0.24), inset 0 1px 0 rgb(var(--fc-lift) / 0.06);
+  --fc-elev-2: 0 6px 18px rgb(0 0 0 / 0.26), inset 0 1px 0 rgb(var(--fc-lift) / 0.08);
+  --fc-elev-3: 0 20px 52px rgb(0 0 0 / 0.44), inset 0 1px 0 rgb(var(--fc-lift) / 0.09);
 }
 
 /* ---- 浅色：宣纸暖白 ---- */
@@ -149,6 +161,18 @@
   --ui-font-body: 'Noto Serif SC', 'STSong', 'SimSun', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', serif;
   --ui-font-heading: 'KaiTi', 'STKaiti', 楷体, 'Noto Serif SC', serif;
   --ui-heading-spacing: 0.05em;
+
+  --fc-ease: cubic-bezier(.22, 1, .36, 1);
+  --fc-radius-sm: 6px;
+  --fc-radius-md: 8px;
+  --fc-radius-lg: 12px;
+  --fc-radius-xl: 16px;
+  --fc-dur-fast: 140ms;
+  --fc-dur-base: 220ms;
+  --fc-dur-slow: 300ms;
+  --fc-elev-1: 0 1px 3px rgb(90 78 52 / 0.08), inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --fc-elev-2: 0 6px 18px rgb(90 78 52 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.95);
+  --fc-elev-3: 0 18px 46px rgb(90 78 52 / 0.18), inset 0 1px 0 #fff;
 }
 
 html, body, #root {
@@ -414,7 +438,11 @@ textarea:focus-visible, input:focus-visible { outline: none; }
   .btn-primary {
     @apply btn bg-gold hover:bg-goldSoft;
     color: rgb(var(--fc-on-gold));
+    border-radius: var(--fc-radius-md);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 -1px 0 rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.3);
+  }
+  .btn-primary:hover:not(:disabled) {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.36), inset 0 -1px 0 rgb(0 0 0 / 0.18), 0 4px 12px rgb(var(--fc-gold) / 0.22);
   }
   /* 0.33.7：不能点的主按钮以前是「金色 × 40% 透明」= 一团暗棕，看着像坏了；改成中性灰底、灰字，一眼就知道是「还不能点」。
      字号也和旁边的次要按钮一致（以前 text-base 比旁边大一号）。 */
@@ -425,12 +453,16 @@ textarea:focus-visible, input:focus-visible { outline: none; }
     box-shadow: inset 0 0 0 1px rgb(var(--fc-lift) / 0.06);
   }
   .btn-ghost {
-    @apply btn text-ink rounded-xl;
+    @apply btn text-ink;
+    border-radius: var(--fc-radius-lg);
     background-color: rgb(var(--fc-lift) / 0.05);
     background-image: linear-gradient(180deg, rgb(var(--fc-lift) / 0.055), rgb(var(--fc-lift) / 0));
     box-shadow: inset 0 1px 0 rgb(var(--fc-lift) / 0.10), inset 0 0 0 1px rgb(var(--fc-lift) / 0.06);
   }
-  .btn-ghost:hover { background-color: rgb(var(--fc-lift) / 0.08); }
+  .btn-ghost:hover:not(:disabled) {
+    background-color: rgb(var(--fc-lift) / 0.085);
+    box-shadow: inset 0 1px 0 rgb(var(--fc-lift) / 0.13), inset 0 0 0 1px rgb(var(--fc-lift) / 0.10);
+  }
   [data-theme="light"] .btn-ghost {
     background-color: #fff;
     box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px rgb(0 0 0 / 0.09), 0 1px 2px rgb(90 78 52 / 0.06);
@@ -887,4 +919,63 @@ body.fc-cu-mini [data-testid="message-scroll"] * { overflow-wrap: anywhere; }
 .fc-split-pane { display: none; }
 @container (min-width: 760px) {
   .fc-split-pane:not(.hidden) { display: flex; }
+}
+
+/* ============ UI Batch 1：右栏标签条、滚动隔离与克制加载反馈 ============ */
+.fc-scroll-pane {
+  overscroll-behavior: contain;
+}
+
+/* 右栏标签栏横向细滚动条：不挤压标签高度、悬停才微亮 */
+.fc-tab-scroll {
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+}
+.fc-tab-scroll::-webkit-scrollbar { height: 4px; }
+.fc-tab-scroll::-webkit-scrollbar-thumb { background: rgb(var(--fc-lift) / 0.10); border-radius: 999px; }
+.fc-tab-scroll::-webkit-scrollbar-thumb:hover { background: rgb(var(--fc-gold-soft) / 0.32); }
+.fc-tab-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* 右栏标签：底部 2px 琥珀指示线仅用 transform/opacity，零布局抖动 */
+.fc-rail-tab {
+  position: relative;
+  border-radius: var(--fc-radius-sm) var(--fc-radius-sm) 0 0;
+  transition: background-color var(--fc-dur-fast) var(--fc-ease), color var(--fc-dur-fast) var(--fc-ease);
+}
+.fc-rail-tab::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: rgb(var(--fc-gold));
+  opacity: 0;
+  transform: scaleX(0.35);
+  transform-origin: center;
+  transition: opacity var(--fc-dur-fast) var(--fc-ease), transform var(--fc-dur-base) var(--fc-ease);
+  pointer-events: none;
+}
+.fc-rail-tab[data-rail-active="1"]::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+/* 轻量骨架屏（加载态用，低对比克制扫光） */
+@keyframes fc-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+.fc-skeleton {
+  background: linear-gradient(90deg, rgb(var(--fc-lift) / 0.04) 25%, rgb(var(--fc-lift) / 0.09) 50%, rgb(var(--fc-lift) / 0.04) 75%);
+  background-size: 220% 100%;
+  animation: fc-shimmer 1.6s var(--fc-ease) infinite;
+  border-radius: var(--fc-radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-rail-tab,
+  .fc-rail-tab::after { transition: none; }
+  .fc-skeleton { animation: none; }
 }
