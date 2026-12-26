@@ -161,7 +161,7 @@ export default function Sidebar({
         <SuperAgentToggle y={y} superAgent={superAgent} summary={superAgentSummary}
           onOpenSuperAgent={onOpenSuperAgent} />
         <button onClick={onNewSession} disabled={!y || !activeProjectId}
-          className="glass-row w-full flex items-center justify-center gap-2 rounded-xl px-2.5 h-9 text-[13px] font-medium text-ink/90 hover:text-ink disabled:opacity-35">
+          className="glass-row w-full flex items-center justify-center gap-2 rounded-xl px-2.5 h-9 text-[13px] font-medium text-ink/90 hover:text-ink active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 disabled:opacity-35">
           <IconPlusCircle /> New Session
         </button>
       </div>
@@ -170,7 +170,7 @@ export default function Sidebar({
       <div className="px-3.5 pt-3.5 pb-1 flex items-center justify-between">
         <span className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-mute/60 select-none">Workspaces</span>
         <button onClick={onAddProject} title={t('新建项目文件夹（会话与记忆存到该目录 .finalcheck/）')}
-          className="h-6 w-6 -mr-1 rounded-lg text-mute/55 hover:text-goldSoft hover:bg-lift/[0.07] transition-colors flex items-center justify-center">
+          className="h-6 w-6 -mr-1 rounded-lg text-mute/55 hover:text-goldSoft hover:bg-lift/[0.07] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 flex items-center justify-center">
           <IconFolderPlus />
         </button>
       </div>
@@ -178,7 +178,7 @@ export default function Sidebar({
       {/* 工作区列表：每个 Workspace 独立展开/收起（可同时展开多个，ZCode 语义）；默认 5 条，多的 Show more */}
       {sortError && <div role="alert" className="px-3.5 pb-1 text-[11px] text-goldSoft">{sortError}</div>}
       <div className="sr-only" role="status">{sortAnnouncement}</div>
-      <div ref={scrollRef} data-sidebar-scroll className="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
+      <div ref={scrollRef} data-sidebar-scroll className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
         {!y && <div className="text-xs text-mute/70 px-2 py-3">{t('浏览器直开：项目/会话不可用')}</div>}
         {y && booted && projects.length === 0 && <div className="text-xs text-mute/70 px-2 py-3">No workspaces yet</div>}
         <div data-sidebar-sort-group="projects">
@@ -209,7 +209,7 @@ export default function Sidebar({
                 tabIndex={0} onKeyDown={activateRow} onClick={() => onOpenSession(p, s)}
                 onContextMenu={(e) => { e.preventDefault(); onOpenRowMenu(e.clientX, e.clientY, s, p); }}
                 title={`${prettyTitle(s.title)} · ${new Date(s.updatedAt).toLocaleString('zh-CN')}${s.turns ? ` · ${t('{n} 轮', { n: s.turns })}` : ''}`}
-                className={`group relative flex items-center gap-1.5 rounded-lg pl-2 pr-1.5 py-1.5 cursor-pointer transition-colors duration-150 ${s.archived ? 'opacity-45' : ''} ${
+                className={`group relative flex items-center gap-1.5 rounded-lg pl-2 pr-1.5 py-1.5 cursor-pointer transition-[background-color,color,transform] duration-150 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${s.archived ? 'opacity-45' : ''} ${
                   sActive ? 'fc-row-active bg-lift/[0.08] text-ink' : 'text-ink/75 hover:bg-lift/[0.05] hover:text-ink'}`}>
                 {s.pinned ? <span className="text-goldDeep/70 text-[9px] shrink-0">▴</span> : null}
                 {/* 状态槽：跑的时候转圈，跑完才是绿点 */}
@@ -219,10 +219,10 @@ export default function Sidebar({
                     : s.unread ? <span title={t('已完成')} className="w-1.5 h-1.5 rounded-full bg-jade" /> : null}
                 </span>
                 <TypedTitle text={prettyTitle(s.title)} className="flex-1 min-w-0 truncate text-[12px]" />
-                <span className="shrink-0 text-[10px] text-mute/50 tabular-nums group-hover:opacity-0 transition-opacity">{relTime(s.updatedAt)}</span>
+                <span className="shrink-0 text-[10px] text-mute/50 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity duration-150">{relTime(s.updatedAt)}</span>
                 {/* hover 操作槽：⫴ 分屏 + 归档。
                     ⫴ 是按钮（控件）——侧栏的拖动排序手势本来就不接管控件，所以它的原生拖拽不会和排序打架 */}
-                <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
                   {onSplitSession && !phone && !s.archived && !sActive ? (
                     <button type="button" draggable data-testid="sidebar-split" data-session-id={s.id}
                       title={t('在右侧分屏打开')} aria-label={t('在右侧分屏打开')}
@@ -231,11 +231,11 @@ export default function Sidebar({
                         e.dataTransfer.setData(SPLIT_MIME, s.id);
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
-                      className="cursor-grab p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">⫴</button>
+                      className="cursor-grab p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">⫴</button>
                   ) : null}
                   <button title={s.archived ? t('恢复会话') : t('归档会话（历史与记忆保留，在 Archived 里可找回）')}
                     onClick={(e) => { e.stopPropagation(); onArchiveSession(s, p.id); }}
-                    className="p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">
+                    className="p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
                     {s.archived ? <IconUnarchive /> : <IconArchive />}
                   </button>
                 </span>
@@ -246,26 +246,26 @@ export default function Sidebar({
             <div key={p.id} data-sidebar-sort-id={p.id} data-sidebar-project-id={p.id} className="mb-0.5">
               <div data-sidebar-sort-handle role="group" aria-label={p.name} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 tabIndex={0} onKeyDown={activateRow} onClick={() => onToggleProject(p)} title={p.path}
-                className={`group relative flex items-center gap-1 rounded-lg pl-1 pr-1.5 py-1.5 cursor-pointer transition-colors ${
+                className={`group relative flex items-center gap-1 rounded-lg pl-1 pr-1.5 py-1.5 cursor-pointer transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${
                   isActive ? 'text-ink' : 'text-ink/70 hover:bg-lift/[0.05] hover:text-ink'}`}>
                 <span role="button" tabIndex={-1}
                   onClick={(e) => { e.stopPropagation(); onToggleProject(p); }}
                   className="shrink-0 p-0.5 rounded text-mute/45 hover:text-ink transition-colors">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
-                    className={`transition-transform duration-300 ${open ? '' : '-rotate-90'}`}><path d="M6 9l6 6 6-6" /></svg>
+                    className={`transition-transform duration-200 ${open ? '' : '-rotate-90'}`}><path d="M6 9l6 6 6-6" /></svg>
                 </span>
                 <IconFolder active={isActive} />
                 <span className={`flex-1 min-w-0 truncate text-[13px] ${isActive ? 'font-medium' : ''}`}>{p.name}</span>
-                <span className="shrink-0 text-[10px] text-mute/45 tabular-nums group-hover:opacity-0 transition-opacity">{headerCount > 0 ? headerCount : ''}</span>
+                <span className="shrink-0 text-[10px] text-mute/45 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity duration-150">{headerCount > 0 ? headerCount : ''}</span>
                 {/* hover 操作槽：＋（新建对话）/ 删除项目；flex 容器方便以后再加 … 与列表图标，不写死宽度 */}
-                <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
                   <button title={t('在这个项目里新建对话')}
                     onClick={(e) => { e.stopPropagation(); onNewSessionInProject(p); }}
-                    className="p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">
+                    className="p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
                     <IconPlus />
                   </button>
                   <button title={t('从列表移除项目（不删磁盘目录）')} onClick={(e) => { e.stopPropagation(); onRemoveProject(p); }}
-                    className="p-1 rounded-md text-mute/40 hover:text-red-400 hover:bg-red-500/10 transition-colors">
+                    className="p-1 rounded-md text-mute/40 hover:text-red-400 hover:bg-red-500/10 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
                     <IconTrash />
                   </button>
                 </span>
@@ -294,7 +294,7 @@ export default function Sidebar({
                           <button onClick={() => setShowArchived((v) => ({ ...v, [p.id]: !v[p.id] }))}
                             className="mt-0.5 w-full text-left px-2 py-1 rounded-lg text-[11px] text-mute/45 hover:text-ink hover:bg-lift/[0.045] transition-colors flex items-center gap-1.5">
                             <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
-                              className={`transition-transform duration-300 ${archOpen ? '' : '-rotate-90'}`}><path d="M6 9l6 6 6-6" /></svg>
+                              className={`transition-transform duration-200 ${archOpen ? '' : '-rotate-90'}`}><path d="M6 9l6 6 6-6" /></svg>
                             Archived <span className="text-mute/30 tabular-nums">{arch.length}</span>
                           </button>
                           {archOpen && (
@@ -321,7 +321,7 @@ export default function Sidebar({
         {/* 0.36.1 用户截图：侧栏固定 212px，「Settings」+ 手机按钮 + 「Downloading 45%」放不下，更新按钮被侧栏边缘切掉。
             有更新按钮时 Settings 只留齿轮图标（悬停 / 读屏仍是 Settings），更新按钮完整显示且不换行。 */}
         <button onClick={onSettings} title="Settings" aria-label="Settings"
-          className={`${updateShown ? 'shrink-0' : 'flex-1 min-w-0'} flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors ${
+          className={`${updateShown ? 'shrink-0' : 'flex-1 min-w-0'} flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-[color,background-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${
             page === 'settings' ? 'bg-lift/[0.06] text-ink' : 'text-mute hover:text-ink hover:bg-lift/[0.045]'}`}>
           <IconGear active={page === 'settings'} />{updateShown ? null : <span className="truncate">Settings</span>}
         </button>
