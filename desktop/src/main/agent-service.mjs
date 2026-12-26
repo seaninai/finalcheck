@@ -22,6 +22,8 @@ import { SUBAGENT_TOOL_NAMES, deriveNodeErrorCode } from './swarm.mjs';
 import { salvageSubagentContent } from './subagent-salvage.mjs';
 import { extractUsage } from './usage.mjs';
 import { t } from '../renderer/i18n/core.mjs';
+import { countOverlapping, detectReasoningLoop, extractFailureSig, toolCallSig, REASONING_DUP_MIN, STUCK_SIG_MAX } from './agent-loop-detect.mjs';
+export { detectReasoningLoop, extractFailureSig, toolCallSig };
 // 工具参数 JSON 的校验/修复已搬到 ./agent-arg-json.mjs（纯搬迁，导出名不变）；这里按老路径 re-export
 import { PATH_JSON_HINT, ARGS_TRUNCATED_CODE, ARGS_INVALID_JSON_CODE, argsErrorExcerpt, inspectToolCallArgs, toolArgsFailurePayload, buildArgsRepairNotice } from './agent-arg-json.mjs';
 export { PATH_JSON_HINT, ARGS_TRUNCATED_CODE, ARGS_INVALID_JSON_CODE, redactArgSecrets, jsonErrorPosition, repairToolArgsJson, looksLikeWindowsPathJson, argsErrorExcerpt, inspectToolCallArgs, toolArgsFailurePayload, buildArgsRepairNotice } from './agent-arg-json.mjs';
@@ -577,9 +579,7 @@ const EMPTY_NUDGE_DIGEST_ITEMS = 12;
 // 现在改成：reasoning 用「周期重复检测」抓真复读；长度帽抬到 200k 只做兜底，且兜底时给的是
 // 「想太久了」的催收（不消耗不限额度），不是判死。
 const REASONING_LOOP_CAP = 80000;    // 思考流硬帽（兜底）：0.29.7 实测单回合 reasoning 最高 25.7 万字符全是空转；80k 触帽不判死，走「想太久」催收要求立即出动作
-const REASONING_DUP_MIN = 3000;      // 低于此长度不做重复检测（太短的思考本来就没法判断周期）
 const REASONING_DUP_CHECK = 800;     // 每新增这么多字扫一次（避免每块都跑 indexOf）
-const REASONING_DUP_MAX_QUERIES = 60; // 单次检测最多查这么多个候选周期（防止长文本上 O(n²)）
 const ARGS_LOOP_CAP = 100000; // 单轮工具参数总量帽：正常 write 大文件也远够不着，读到这基本是参数复读
 const MAX_REPETITION_NUDGES = 2; // 真复读熔断后先催收（不直接判死）；连催 2 次仍复发才报错收轮
 const MAX_LONG_THINK_NUDGES = 3; // 「想太久」单独计额度，不与上面共用——否则正常长思考会吃掉复读的催收机会
@@ -660,200 +660,18 @@ function mergeStreamingToolCall(toolCalls, meta, tc) {
   return call;
 }
 
-// 重叠计数：String.split 只数「不重叠」的出现——复读周期 < 尾窗长度（如 150 < 200）时，
-// 5 次重复会被数成 3 次，检测因此漏报（round8 单测实测踩中）。indexOf 步进 1 数重叠出现。
-function countOverlapping(hay, needle, cap = 8) {
-  let n = 0;
-  let i = hay.indexOf(needle);
-  while (i >= 0 && n < cap) { n++; i = hay.indexOf(needle, i + 1); }
-  return n;
-}
-
-/**
- * 思考流「周期复读」检测（2026-11-20 新增，替代原来的纯长度判死；同日修正误判）。
- *
- * 为什么不能只看长度：r11 实测 12 万字思考里 40/60/80/120 字四档滑窗最高频片段只出现 1-2 次，
- * 也就是「想得久」不是「复读」。但 reasoning 又必须有一道闸——真复读时它是无上限增长的。
- *
- * 2026-11-20 第二版（修正实测误判）：
- *   第一版最短周期 40 字 + 「出现 4 次就算复读」，结果模型在思考里起草 5 个结构相同的 JSON / CSS 块时
- *   会被判成复读——代码块天然同构，只有字段值不同。这类误判比原来的长度帽更隐蔽：它会在正常写页面时
- *   触发，提示「你复读了」，连着两次就判死。
- *   第二版：
- *   ① 最短周期从 40 字提到 200 字（真复读的周期通常是整句/整段，不是几十字；代码块通常 <200 字）；
- *   ② 要求「首尾相接」——重复片段必须紧挨着连续出现（A A A A），不是散落在上下文里各出现一次；
- *   ③ 跳过明显的代码块/结构化片段（含 { } [ ] 占比高的、以缩进开头的行）。
- *
- * @param {string} text 累积的思考文本
- * @param {number} [window=6000] 只扫最近这么多字（复读是「当下正在发生」，不需要全 history）
- * @param {number} [minRepeat=4] 同一片段至少连续重复几次才算复读
- * @returns {boolean}
- */
-export function detectReasoningLoop(text, { window = 6000, minRepeat = 4 } = {}) {
-  const s = String(text || '');
-  if (s.length < REASONING_DUP_MIN) return false;
-  const seg = s.slice(-Math.min(window, s.length));
-  if (seg.length < 900) return false;
-
-  // 候选周期不能只扫固定网格：真复读的周期是「模型自己那句话的长度」，
-  // 它可能落在任何数值上（实测 36 字的句子反复刷，40/50/63 的网格全都错位扫不到）。
-  // 所以先把候选周期从固定网格里取一批，再补一批「以行尾/句尾为边界」的周期。
-  const candidates = new Set();
-
-  // ① 固定网格（几何递增），兜住散文式复读
-  const MIN_PERIOD = 40;
-  const maxPeriod = Math.max(MIN_PERIOD, Math.floor(seg.length / (minRepeat + 1)));
-  for (let p = MIN_PERIOD; p <= maxPeriod && candidates.size < REASONING_DUP_MAX_QUERIES; p = Math.max(p + 1, Math.floor(p * 1.26))) {
-    candidates.add(p);
-  }
-
-  // ② 真实句子边界：从 seg 末尾往前找换行/句末标点，用它切出的每个前缀都试一遍
-  //    这能精确命中「同一句话反复刷」，不管那句多长
-  const boundaries = [];
-  for (let k = seg.length - 1; k > 0 && boundaries.length < 24; k--) {
-    const ch = seg[k];
-    if (ch === '\n' || ch === '。' || ch === '！' || ch === '？' || ch === '.' || ch === '；' || ch === ';') {
-      const len = seg.length - (k + 1);
-      if (len >= 20 && len <= maxPeriod) boundaries.push(len);
-    }
-  }
-  for (const b of boundaries) candidates.add(b);
-  // 边界长度的小倍数（两句重复、三句重复）
-  for (const b of boundaries.slice(0, 6)) {
-    for (const m of [2, 3]) {
-      const p = b * m;
-      if (p <= maxPeriod) candidates.add(p);
-    }
-  }
-
-  for (const p of candidates) {
-    if (p < 20 || p >= seg.length) continue;
-    const probe = seg.slice(-p);
-    if (!probe.trim()) continue;
-    // 跳过代码块：结构化片段几乎必然同构（字段名一样、只有值不同），不能当复读
-    if (looksLikeCode(probe)) continue;
-    // 必须首尾相接：seg 结尾是 probe，往前再看它是否紧贴着又出现 minRepeat-1 次。
-    // 这一条才是区分「复读」和「结构相似但内容不同」的关键——正常写作里相同片段不会紧挨着排队。
-    if (countTrailingRepeats(seg, probe, minRepeat) >= minRepeat) return true;
-  }
-  return false;
-}
-
-/** 这段文本像代码/结构化数据吗（{ } [ ] 密度高、或多数行以缩进开头） */
-function looksLikeCode(chunk) {
-  const s = String(chunk || '');
-  if (!s) return true;
-  const braces = (s.match(/[{}[\]]/g) || []).length;
-  if (braces * 20 >= s.length) return true; // 每 20 字就有一个括号 → 结构化
-  const lines = s.split('\n').filter((l) => l.trim());
-  if (!lines.length) return true;
-  const indented = lines.filter((l) => /^\s{2,}/.test(l) || /[:;,{]\s*$/.test(l)).length;
-  return indented * 2 > lines.length; // 过半行是缩进/以标点结尾 → 代码
-}
-
-/**
- * 从 seg 末尾往前数「紧挨着」出现了几次 probe（A A A A 而非 A x A x A）。
- * 只数连续的，散落各处的重复不算复读。
- */
-function countTrailingRepeats(seg, probe, cap = 8) {
-  let n = 0;
-  let end = seg.length;
-  while (n < cap) {
-    const start = end - probe.length;
-    if (start < 0) break;
-    if (seg.slice(start, end) !== probe) break;
-    n++;
-    end = start;
-  }
-  return n;
-}
-
-/* ---------- 死磕检测：从工具结果里提取「这一轮卡在什么错误上」 ---------- */
+// 思考复读检测（countOverlapping / detectReasoningLoop / looksLikeCode / countTrailingRepeats）已抽离至 ./agent-loop-detect.mjs
 // 目标不是判「重复调用」（那是 toolLoopRounds 干的），而是判「换着法子试，但撞的是同一个错误」。
 // 典型：改了 5 次代码，每次编译报的都是同一个 SyntaxError / 测试还是同样的 2 failed / 
 // 服务还是起不来（同一个 EADDRINUSE）。这种要提示模型跳出圈，而不是继续磨。
 const STUCK_ROUNDS = 5; // 连续 5 轮同一个错误 → 提示跳出
 const STUCK_MAX_NUDGES = 2; // 同一指纹最多提示 2 次（第 3 次起不再打扰）
-const STUCK_SIG_MAX = 120;
 // 轻闸两条（0.29.7 反过度思考）：只提醒不判停，与上面的死磕检测互补——那个抓「改写法撞同一错误」，
 // 这两条抓「磨蹭」与「高频动作工具原地连败」。
 const SINGLE_TOOL_STREAK_NUDGE = 4; // 连续 ≥4 轮每次只调 1 个工具且无 computer_* 成功 → 提醒直接行动
 const ACTION_FAIL_NUDGE_AT = 3;     // run_command/computer_action 同一错误签名累计失败第 3 次 → 提醒换路径
 
-/** 从一轮工具结果里提取失败指纹；没有失败返回 null */
-export function extractFailureSig(toolResults) {
-  const list = Array.isArray(toolResults) ? toolResults : [];
-  const parts = [];
-  for (const r of list) {
-    const payload = r?.trace?.result ?? r;
-    if (!payload || typeof payload !== 'object') continue;
-    // ① 显式失败（工具自己报的 error）
-    if (typeof payload.error === 'string' && payload.error.trim()) {
-      parts.push('err:' + normalizeErrLine(payload.error));
-      continue;
-    }
-    // ② 命令退出码非 0：从 stderr / stdout 里挑第一行像错误的
-    const code = Number(payload.code);
-    if (Number.isFinite(code) && code !== 0) {
-      const text = String(payload.stderr || '').trim() || String(payload.stdout || '').trim();
-      parts.push('exit' + code + ':' + normalizeErrLine(pickErrorLine(text)));
-      continue;
-    }
-    // ③ 测试失败数 / 编译错误数（输出里能数出来的，用它当指纹更稳）
-    const out = String(payload.stdout || '');
-    const testFail = /(\d+)\s*(?:failed|failing)/i.exec(out) || /(\d+)\s*passed[^\n]*?(\d+)\s*failed/i.exec(out);
-    if (testFail && Number(testFail[1]) > 0) parts.push('testsfail:' + testFail[1] + ':' + normalizeErrLine(pickErrorLine(out)));
-  }
-  if (!parts.length) return null;
-  // 一轮里有多个失败时只取第一个（第一个通常是根因，后面多是它引发的连锁）
-  return parts[0].slice(0, STUCK_SIG_MAX);
-}
-
-/** 从多行输出里挑一行最像「错误本身」的（而不是调用栈/路径） */
-function pickErrorLine(text) {
-  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  // 优先含错误关键词的行
-  const KEY = /(error|exception|failed|failure|cannot|unable|not found|denied|invalid|unexpected|syntaxerror|traceback|EADDRINUSE|undefined)/i;
-  const hit = lines.find((l) => KEY.test(l)) || lines[0] || '';
-  return hit;
-}
-
-/** 归一化：去掉行号/列号/时间戳/路径里的随机部分，让「同一类错误」落到同一个指纹 */
-function normalizeErrLine(text) {
-  return String(text || '')
-    .replace(/[A-Za-z]:[\\/][^\s:'"]+/g, '<path>')       // Windows 绝对路径
-    .replace(/\/(?:[\w.-]+\/)+[\w.-]+/g, '<path>')        // POSIX 路径
-    .replace(/:\d+(?::\d+)?/g, ':<n>')                    // :12:34 行号列号
-    .replace(/\b\d{4}-\d{2}-\d{2}[T ][\d:.]+Z?\b/g, '<ts>') // 时间戳
-    .replace(/\b0x[0-9a-f]+\b/gi, '<hex>')                // 内存地址
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 100);
-}
-
-
-// 时间照旧不限（用户拍板），拦的是「零进展的动作重复」：相同输入必然得到相同输出，
-// 连续多轮完全相同的调用就是卡死循环。轮询类合法场景（改了中间步骤）会打断连续计数，不受影响。
-function canonArgs(a) {
-  const s = String(a || '');
-  try {
-    const sort = (v) => (Array.isArray(v) ? v.map(sort) : (v && typeof v === 'object'
-      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])]))
-      : v));
-    return JSON.stringify(sort(JSON.parse(s)));
-  } catch {
-    return s; // 非 JSON 参数按原文比对
-  }
-}
-
-// 一轮调用的签名：工具名 + 规范化参数；并行多调用排序后拼接（顺序抖动不算不同）
-export function toolCallSig(calls) {
-  if (!Array.isArray(calls) || !calls.length) return null;
-  return calls
-    .map((c) => `${String(c?.function?.name || '')}:${canonArgs(c?.function?.arguments)}`)
-    .sort()
-    .join(' | ');
-}
+// 失败指纹与工具死循环签名（extractFailureSig / toolCallSig）已抽离至 ./agent-loop-detect.mjs
 
 const TOOL_LOOP_WARN_ROUNDS = 3; // 连续 3 轮相同 → 注入「换思路」提醒（工具照常执行，结果可能合法）
 const TOOL_LOOP_STOP_ROUNDS = 5; // 连续 5 轮相同 → 不执行，人话报错收轮

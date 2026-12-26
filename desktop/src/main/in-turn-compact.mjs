@@ -7,6 +7,7 @@
 //   ② 其余历史交给模型写结构化交接摘要（要求/已完成/关键发现/当前进度/下一步）；
 //   ③ 模型摘要失败或超时 → 回落到本地 fullCompact，绝不阻断回合；
 //   ④ 保留最近若干条消息原样（配对安全：不从 tool 消息开头）。
+import { withTimeout as withTimeoutBase } from './async-utils.mjs';
 import { fullCompact } from './context.mjs';
 
 export const KEEP_RECENT_MODEL_COMPACT = 8;
@@ -76,13 +77,7 @@ export function compactPromptFor(transcript) {
   ].join('\n');
 }
 
-function withTimeout(promise, ms) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`摘要超时（${Math.round(ms / 1000)}s）`)), ms); }),
-  ]);
-}
+const withTimeout = (promise, ms) => withTimeoutBase(promise, ms, `摘要超时（${Math.round(ms / 1000)}s）`);
 
 /**
  * 模型写摘要的全面压缩。原地修改 list（list[0] 是 system）。

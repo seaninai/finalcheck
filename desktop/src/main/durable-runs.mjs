@@ -1,3 +1,4 @@
+import { createSerializer } from './async-utils.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -125,13 +126,7 @@ export async function createDurableRuns({ getDataRoot, now = Date.now }) {
   const snapshot = await readSnapshot(file);
   let runs = snapshot.runs;
   let cancelledTimers = new Set(snapshot.cancelledTimers);
-  let queue = Promise.resolve();
-
-  function serialize(operation) {
-    const next = queue.then(operation);
-    queue = next.catch(() => {});
-    return next;
-  }
+  const serialize = createSerializer();
 
   async function save(nextRuns, nextCancelledTimers = cancelledTimers) {
     const encoded = JSON.stringify({ version: VERSION, runs: nextRuns, cancelledTimers: [...nextCancelledTimers] });

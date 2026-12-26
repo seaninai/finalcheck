@@ -3,6 +3,7 @@
 //        plans:[], tasks:[], inbox:[], projects:{} }
 // 写入沿用 durable-runs.mjs 的做法：tmp + rename 原子替换、串行队列（同一时刻只有一个写）。
 // 这里不 import electron（可被 node:test 直测）。
+import { createSerializer } from '../async-utils.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -136,16 +137,10 @@ export async function createOrchestratorStore({ getDataRoot, now = Date.now } = 
   const file = path.join(dataRoot, 'orchestrator.json');
   const avatarFile = path.join(dataRoot, AVATAR_FILE);
   let state = await readSnapshot(file);
-  let queue = Promise.resolve();
+  const serialize = createSerializer();
   // 内存缓存头像 data URL（dashboard 每 5s 轮询，绝不反复读盘 + base64 编码）
   let avatarCache = { loaded: false, path: '', value: '' };
   const invalidateAvatarCache = () => { avatarCache = { loaded: false, path: '', value: '' }; };
-
-  function serialize(operation) {
-    const next = queue.then(operation);
-    queue = next.catch(() => {});
-    return next;
-  }
 
   async function save(next) {
     const encoded = JSON.stringify(next);
