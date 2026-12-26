@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.43.0] - 2026-12-26
+
+### Added
+
+- Split view: pull another session next to the current chat — hover a session row in the left sidebar and click "⫴" (or drag "⫴" into the chat area, or right-click and choose "Open side by side") to open a full second conversation pane on the right with its own history, composer, and model picker; replies stay in their own pane, "⇄" swaps the two sides, and "×" closes it.
+- The Super-Agent "Recently completed" list can now be collapsed and cleared: it starts collapsed instead of piling up, each card has a "×" to hide it, and "Clear completed" removes them all; hidden items are remembered on this machine across restarts and reappear if the task runs again.
+- Every session now carries its own right panel: the main chat and the split pane each have a column, visible at the same time, with artifacts, web pages, files and background tasks kept inside their own session's column instead of leaking into someone else's. The two columns share the available width (they collapse to thin strips when space is short, or only the column you are working in stays expanded). The live web page is shown in one column at a time — the other offers "Move the web page to this pane" to switch it over.
+
+### Fixed
+
+- Fixed session titles staying on your first message instead of the AI-generated name: the title request now streams and gets enough budget so reasoning models can produce it, and the new title is typed out character by character in the sidebar.
+- Fixed Super-Agent squeezing the chat into a narrow column on the mobile web page: the chat is now full screen, "Task progress" in the header opens the board over the whole page, and "←" returns to the chat.
+
+### Improved
+
+- Removed the box around Super-Agent's "Hide steps / N steps" toggle, leaving only the text and chevron.
+
 ## [0.42.3] - 2026-12-25
 
 ### Fixed

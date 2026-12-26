@@ -142,9 +142,9 @@ test('present_artifact 登记后通知右栏（artifact-present）', () => {
   // 按回合（runId）而不是只按会话重置：同一会话第二次定时唤醒也要能自动打开
   assert.match(app, /const runKey = `\$\{sid\}:\$\{p\.runId \|\| ''\}`/);
   assert.match(app, /artifactAutoRef\.current\.runKey !== runKey/);
-  // 只有真的开出去才记账（artifactRead 没接好时不要标成「已自动开过」）
-  assert.match(app, /if \(openArtifactRef\.current\?\.\(ev\.path\) === false\) return;/);
-  assert.match(app, /setRailCollapsed\(false\)/, '右栏折起来时要展开');
+  // 只有真的开出去才记账（artifactRead 没接好时不要标成「已自动开过」）；0.43.0 起产物落进事件会话自己的右栏
+  assert.match(app, /if \(openArtifactRef\.current\?\.\(ev\.path, sid\) === false\) return;/);
+  assert.match(app, /setRailCollapsedFor\(sid, false\)/, '那一栏折起来时要展开');
 });
 
 test('自动回合的只读命令判定用完整命令，不用截断的 summary', () => {

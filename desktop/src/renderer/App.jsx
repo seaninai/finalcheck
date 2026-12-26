@@ -18,6 +18,9 @@ import { RightRail } from './chat/RightRail.jsx';
 // 0.32.0 右栏多标签归约（产物 / 内嵌浏览器 / 子代理并存）
 import { emptyRail, openRailTab, activateRailTab, closeRailTab, shouldShowRail, activeRailTab, patchRailTab, railForSession, snapshotRail, ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher } from './lib/rail-tabs.mjs';
 import { shouldShowStepPanel } from './lib/panel-visibility.mjs';
+// 0.43.0：两条右栏的宽度分配（纯函数）+ 窗口宽度（行宽 = 窗口 − 侧栏）
+import { planTwoRailLayout } from './lib/panel-layout.mjs';
+import { useWindowWidth } from './lib/use-window-width.mjs';
 import { buildSendHistory } from './lib/interrupted-digest.mjs';
 import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
 // 0.41.3：发送闸门（只有图片也能发） + 上下文用量按会话缓存（切会话立刻有值）的纯函数
@@ -48,11 +51,22 @@ import { SIDEBAR_UPDATE_INITIAL, reduceSidebarUpdateEvent } from './lib/sidebar-
 import { OPEN_STEP_EVENT } from './lib/spawn-agent.mjs';
 import { OPEN_ARTIFACT_EVENT } from './lib/tool-images.mjs';
 import ImageLightbox from './components/ImageLightbox.jsx';
+import SplitChatPane from './components/SplitChatPane.jsx';
+import { canSplitWith, findSessionRecord, isSplitDrag, splitIdFromDrop } from './lib/split-view.mjs';
 import { ZOOM_EVENT } from './components/ZoomSettings.jsx';
 import { zoomActionForKey } from './lib/zoom-keys.mjs';
 // 兼容原来的模块出口（外部若按旧路径取这两个函数/组件仍可用）
 export { needsFirstRunSetup, formatDemoAuditSummary } from './lib/app-helpers.mjs';
 export { default as FirstRunCard } from './components/FirstRunCard.jsx';
+
+// 右栏存储的键：草稿（activeId 为 null）用 ''
+const railKeyOf = (sid) => String(sid ?? '');
+// 某个会话的右栏折叠状态；没有单独记录的会话沿用它（__default 是旧版全局开关的迁移值）
+const collapsedInMap = (map, sid) => {
+  const key = railKeyOf(sid);
+  const m = map && typeof map === 'object' ? map : {};
+  return Object.prototype.hasOwnProperty.call(m, key) ? m[key] === true : m.__default === true;
+};
 
 // ---- 排队（AI 回合进行中还能继续发消息）的纯函数 ----
 // 注释段 + BEGIN/END 标记供 tests/queue-steer.test.mjs 提取单测：这里不要写副作用、不要依赖 React/JSX。
@@ -195,6 +209,13 @@ export default function App() {
   const projectSessionsRef = useRef({});       // 与 projectSessions 同步：异步回调里读最新缓存
   const loadingProjectsRef = useRef(new Set()); // 正在请求中的项目（防重复 IPC）
   const [activeId, setActiveId] = useState(null);     // 当前会话 ID（agentChat 第三参）
+  // 0.43.0 分屏：把另一条会话拉到当前对话右侧。只存会话 id；面板自己读档、自己订阅那条会话的流，
+  // 主对话这一整套状态一行不动。splitDrag = 正把侧栏会话行拖到对话区上方（显示「松开分屏」提示层）。
+  const [splitId, setSplitId] = useState(null);
+  const splitIdRef = useRef(null);
+  splitIdRef.current = splitId;
+  const [splitDrag, setSplitDrag] = useState(false);
+  const splitDragDepth = useRef(0);
   const [messages, setMessages] = useState([]);       // 当前会话消息（含流式助手占位）
   const [input, setInput] = useState('');
   const [editing, setEditing] = useState(null); // {index, keepTurns}：编辑历史消息，发送后从该条重开
@@ -316,23 +337,60 @@ export default function App() {
   if (!jumpFlagRef.current) jumpFlagRef.current = createFlag(false);
   const setShowJump = jumpFlagRef.current.set;
   const [stepView, setStepView] = useState(null); // 右侧子代理上下文面板：{sessionId, stepId, name, role}
-  // 0.32.0：右栏多标签（产物 / 内嵌浏览器 / 子代理并存）。归约逻辑在 lib/rail-tabs.mjs。
-  const [rail, setRail] = useState(() => emptyRail());
-  // 0.32.4 P0（用户两次强调「我切了会话右边栏还是保留，以后不要再犯」）：
-  // **右栏按会话隔离**。切走时把当前会话的右栏存起来并清空，切回时恢复。
-  const railBySessionRef = useRef(new Map()); // sessionId → 该会话的右栏快照
-  const railSessionRef = useRef(null);        // 当前 rail 属于哪个会话（切走时据此存档）
-  const [railCollapsed, setRailCollapsed] = useState(() => {
-    try { return localStorage.getItem('fc.railCollapsed') === '1'; } catch { return false; }
+  // ---- 0.43.0 右栏：每个会话都有自己的右栏，主对话与分屏各一列、并排同时可见（用户拍板） ----
+  // 存的是 sessionId → rail（tabs / activeKey），草稿用 '' 键。以前是一条「会跟随会话的 rail」，
+  // 切会话要手工存档 / 恢复（还踩过「事件早于 activeId 提交、新 tab 被当成旧会话存档」的坑）；
+  // 改成按会话存之后，切会话不再搬数据，两个视图各读自己那一份，谁也不会覆盖谁。
+  const railStoreRef = useRef(new Map());
+  const [, setRailEpoch] = useState(0); // 存储变了 → 两个右栏视图重渲染（存储本身在 ref 里）
+  const railFor = (sid) => railForSession(railStoreRef.current.get(railKeyOf(sid)) || null);
+  const railUpdate = useCallback((sid, fn) => {
+    const key = railKeyOf(sid);
+    const cur = railStoreRef.current.get(key) || emptyRail();
+    const next = snapshotRail(fn(cur));
+    // 值没变就不写（patchRailTab 幂等时会返回同一份内容，省一次重渲染）
+    if (JSON.stringify(next) === JSON.stringify(cur)) return;
+    railStoreRef.current.set(key, next);
+    setRailEpoch((e) => (e + 1) % 1e9);
+  }, []);
+  // 每栏自己的折叠状态（记本机）；老版本只有一个全局开关，没单独记录的会话沿用它
+  const [railCollapsedBy, setRailCollapsedBy] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('fc.railCollapsedBy') || '{}');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+    } catch { /* 坏数据当没有 */ }
+    let legacy = false;
+    try { legacy = localStorage.getItem('fc.railCollapsed') === '1'; } catch { /* 隐私模式 */ }
+    return { __default: legacy };
   });
   useEffect(() => {
-    try { localStorage.setItem('fc.railCollapsed', railCollapsed ? '1' : '0'); } catch { /* 隐私模式 */ }
-  }, [railCollapsed]);
-  const railRef = useRef(rail);
-  railRef.current = rail;
-  // 0.39.0 P0：事件回调里要判断「右栏现在折没折」——走 ref，避免闭包读到旧值
-  const railCollapsedRef = useRef(railCollapsed);
-  railCollapsedRef.current = railCollapsed;
+    try { localStorage.setItem('fc.railCollapsedBy', JSON.stringify(railCollapsedBy)); } catch { /* 隐私模式 */ }
+  }, [railCollapsedBy]);
+  const railCollapsedRef = useRef(railCollapsedBy);
+  railCollapsedRef.current = railCollapsedBy;
+  const railCollapsedFor = (sid) => collapsedInMap(railCollapsedBy, sid);
+  const setRailCollapsedFor = (sid, v) => setRailCollapsedBy((prev) => ({ ...prev, [railKeyOf(sid)]: !!v }));
+  // 两条右栏的「期望宽度」是同一个用户偏好（拖任何一条都是在调它）；实际渲染多宽由 App 统一分配
+  const [railDesired, setRailDesired] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('fc.railWidth'));
+      return Number.isFinite(v) && v >= 300 ? Math.min(1280, Math.round(v)) : 620;
+    } catch { return 620; }
+  });
+  const setRailDesiredPersist = useCallback((w) => {
+    const n = Math.max(300, Math.min(1280, Math.round(Number(w) || 620)));
+    setRailDesired(n);
+    try { localStorage.setItem('fc.railWidth', String(n)); } catch { /* 隐私模式 */ }
+  }, []);
+  // 两条右栏都要空间、又不够同时展开时，优先给「你正在操作的那一栏」
+  const [focusedPane, setFocusedPane] = useState('main');
+  // 原生网页画面同一时刻只能挂在一栏：记录它现在归谁（UI 据此在另一栏显示「切过来」占位）
+  const [panelOwner, setPanelOwner] = useState(null);
+  const claimPanel = useCallback((sid) => {
+    if (sid == null) return;
+    setPanelOwner(String(sid));
+    void Promise.resolve(y?.browserPanelSession?.(sid)).then(() => { void y?.railVisible?.(true, sid); }).catch(() => {});
+  }, [y]);
   // 0.42.0 Super-Agent（总控）设置：{ enabled, name, avatarPath, avatarDataUrl, sessionId }
   // 主进程是权威值：挂载时拉一次 + 订阅 onChanged（主进程 set 之后也会推，两边不会不同步）
   const [superAgent, setSuperAgent] = useState(null);
@@ -359,28 +417,19 @@ export default function App() {
     });
     return () => { alive = false; try { off?.(); } catch { /* 取消订阅失败不影响卸载 */ } };
   }, [y]);
-  // 0.39.0 P0：把 rail 认领到当前会话。
-  // rail-open 事件只对当前会话生效，但 activeId 还没提交时 railSessionRef 仍是上一个会话——
-  // 那会儿新建的 tab 会被下面那个 useLayoutEffect 当成旧会话的存档收走、再换成本会话的空右栏
-  // （新建会话第一句就「打开抖音」时正好撞上：AI 说打开了，右栏还是没有）。
-  const claimRailForSession = (sid) => {
-    const want = sid ?? null;
-    if (railSessionRef.current === want) return;
-    if (railSessionRef.current != null) railBySessionRef.current.set(String(railSessionRef.current), snapshotRail(railRef.current));
-    railSessionRef.current = want;
-    setRail(railForSession(want == null ? null : railBySessionRef.current.get(String(want))));
-  };
+  // 0.39.0 P0：把 rail 认领到当前会话。（0.43.0 起右栏按会话存，不再需要「认领/存档」；
+  // 原生画面归属统一由下面「从实际显示浏览器的槽位推导」的那个 effect 负责。）
   // 0.37.6：present_artifact 自动打开右栏的「本回合已打开过」记忆（同回合不反复抢）
   const artifactAutoRef = useRef({ runKey: '', path: '' });
-  // 0.32.4 P0：右栏跟着会话走——切走先存档、再换成目标会话的右栏（没存过就是空）。
-  // 用户两次强调过这条：以前只清子代理 tab，A 会话的网页/图片会留在 B 会话的右栏上。
+  // 离开 / 换到别的会话时把上一栏的原生画面收掉（两栏各一条；认领统一走下面的推导）
   useLayoutEffect(() => {
-    const prev = railSessionRef.current;
-    if (prev === (activeId ?? null)) return;   // 同一会话（含首次进入）不动
-    if (prev != null) railBySessionRef.current.set(String(prev), snapshotRail(railRef.current));
-    railSessionRef.current = activeId ?? null;
-    setRail(railForSession(activeId == null ? null : railBySessionRef.current.get(String(activeId))));
-  }, [activeId]);
+    if (page !== 'chat' || activeId == null) return undefined;
+    return () => { void y?.railVisible?.(false, activeId); };
+  }, [activeId, page, y]);
+  useLayoutEffect(() => {
+    if (page !== 'chat' || splitId == null) return undefined;
+    return () => { void y?.railVisible?.(false, splitId); };
+  }, [splitId, page, y]);
   // 子代理面板只属于它绑定的那次对话：进设置/用量或切工作区（换会话）就置空，
   // 返回聊天时不会又自动弹回来（渲染侧另有 shouldShowStepPanel 兜底）。
   useEffect(() => {
@@ -716,6 +765,10 @@ export default function App() {
   // projectId：这条会话所属项目（跨项目点会话时先 select 再 open，刷新缓存也落到该项目）
   const openSession = async (id, projectId = null, { stayOnCurrent = false } = {}) => {
     if (!y || (stayOnCurrent && (activeIdRef.current !== id || pageRef.current !== 'chat'))) return;
+    // 0.43.0 P2（reviewer）：把正在分屏的那条会话点成主对话时，在这里同步收起分屏。
+    // 只靠「提交之后」的 effect 收尾会有一帧同一会话挂两列右栏（两个 BrowserPane 对同一会话
+    // 抢原生画面；分屏栏卸载时的 railVisible(false) 还会把主栏刚显示的画面一起关掉）。
+    if (id != null && String(splitIdRef.current) === String(id)) setSplitId(null);
     // 这条会话已经激活且本进程还在跑这一回合：不再从磁盘重建（否则磁盘 pending 副本
     // 会和内存实时副本叠成两份，pending assistant 还会被误标「已停止」）。
     if (!shouldReloadSessionFromDisk({
@@ -924,16 +977,8 @@ export default function App() {
     setInput('');
     setPastedBlocks([]);
     setStepView(null); // 新建草稿时必须收起子代理面板：否则会把上一条会话的子代理对话留在右边栏
-    // 0.32.4 P0：新草稿也必须清空右栏——旧会话的网页/图片不能留在一个还没有会话的草稿上。
-    //
-    // ⚠️ 顺序很重要（这里踩过一次）：必须**先把当前会话的右栏存档，再清空**。
-    // 如果把存档交给依赖 activeId 的 effect，那么 setRail(emptyRail()) 先执行、
-    // railRef.current 变成空，effect 跑到时存下来的就是空快照——切回原会话恢复不出东西（S14 实测）。
-    if (railSessionRef.current != null) {
-      railBySessionRef.current.set(String(railSessionRef.current), snapshotRail(railRef.current));
-      railSessionRef.current = null;
-    }
-    setRail(emptyRail());
+    // 0.43.0：右栏按会话存（railStoreRef），草稿用 '' 键。新草稿不需要清谁——上一个会话的右栏
+    // 还留在自己那份里，切回去原样恢复；草稿本身没有会话，右栏视图不显示（不会露出旧会话的网页/图片）。
     setSessCfg(cfgDefaults());
     setPage('chat');
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -978,6 +1023,7 @@ export default function App() {
     const pid = projectId || projectIdOfSession(s.id) || activeProjectIdRef.current;
     const next = !s.archived;
     try { await y.sessions.flags(s.id, { archived: next }); } catch { return; }
+    if (next && splitIdRef.current === s.id) setSplitId(null); // 0.43.0：归档的正是分屏里那条 → 分屏一起收起
     const list = await refreshProjectSessions(pid);
     refreshProjects();
     // 归档正在看的那条（只在它所属项目就是当前项目时）：自动打开下一条未归档的
@@ -1001,11 +1047,15 @@ export default function App() {
     setConfirmBox(null);
     if (!ok) return;
     try { unwrapIpc(await y.sessions.remove(s.id)); } catch { return; }
-    railBySessionRef.current.delete(String(s.id));
+    // 0.43.0：会话删了 → 它那份右栏 / 折叠状态 / 网页画面归属一起清掉
+    railStoreRef.current.delete(railKeyOf(s.id));
+    setRailEpoch((e) => (e + 1) % 1e9);
+    // 归属会话被删了 → 释放原生画面（用函数式更新：确认框 await 之后渲染闭包里的 panelOwner 可能已经过期）
+    setPanelOwner((cur) => (String(cur) === String(s.id) ? null : cur));
+    if (splitIdRef.current === s.id) setSplitId(null); // 0.43.0：删掉的正是分屏里那条 → 分屏一起收起
     setCtxStatsBySession((map) => dropCtxStats(map, s.id)); // 0.41.3：会话删了，它缓存的用量也清掉
     const wasActive = activeIdRef.current === s.id;
     if (wasActive) {
-      railSessionRef.current = null;
       resetDraftState();
     }
     await y.browserPanelClose?.(s.id, true);
@@ -1202,6 +1252,32 @@ export default function App() {
       const sid = p && typeof p === 'object' ? p.sessionId : null;
       const ev = p && typeof p === 'object' ? p.ev : p;
       if (!ev) return;
+      // 0.43.0：右栏事件先处理——主对话一栏、分屏一栏，各自接收自己会话的「AI 开网页 / 登记产物」。
+      // 必须先于下面的 classify / acceptRunPacket：分屏那一栏的回合是 SplitChatPane 自己发起的，
+      // App 不跟踪它的 run，会被当成「后台会话」整条丢掉（真机自检：AI 产出文件了，分屏栏却没多出产物 tab）。
+      // 这两类事件只影响右栏，处理完就返回，不参与主对话的流式归约。
+      if (ev.kind === 'artifact-present') {
+        if (!sid || !paneOf(sid) || !ev.path) return;
+        // 按「回合」重置：同一会话的第二次定时唤醒也该自动打开，不能因为上一回合开过一次就再也不开。
+        // runId 由主进程每回合生成；没有 runId 的老数据退化按会话记。
+        const runKey = `${sid}:${p.runId || ''}`;
+        if (artifactAutoRef.current.runKey !== runKey) artifactAutoRef.current = { runKey, path: '' };
+        if (artifactAutoRef.current.path) {
+          const tab = activeRailTab(railForSession(railStoreRef.current.get(railKeyOf(sid)) || null));
+          if (tab && tab.kind !== 'launcher') return; // 用户正看着东西：不顶掉
+        }
+        setRailCollapsedFor(sid, false);
+        // 先真的开出去再记账：artifactRead 没接好时不要把它标成「已自动开过」
+        if (openArtifactRef.current?.(ev.path, sid) === false) return;
+        artifactAutoRef.current = { runKey, path: String(ev.path) };
+        return;
+      }
+      // 0.32.0：AI 打开了网页 → 右栏自动跳出并切到浏览器 tab（用户明确要求"自动跳到右栏"）。
+      // 以前页面画在从不显示的隐藏窗口上，用户只看到白框，还被告知去扫一个看不见的二维码。
+      if (ev.kind === 'browser-rail-open') {
+        showBrowserInRail(sid, { tabId: ev.tabId || '', url: ev.url || '' });
+        return;
+      }
       // 0.35 手机访问：这条回合可能是另一端（手机 / 电脑）发起的——正看着就接上，没在看就让侧栏转圈
       const who = classifyPacket({
         sid, runId: p.runId, kind: ev.kind, run: sid ? runsRef.current.get(sid) : null,
@@ -1219,38 +1295,6 @@ export default function App() {
       if (who === 'ignore') return;
       if (ev.kind === 'run-settled') return;
       if (sid && p.runId && !acceptRunPacket(runsRef.current.get(sid), p)) return;
-      // 0.37.6：AI 登记产物（present_artifact）→ 右栏真的显示出来。
-      // 真机：定时唤醒里「视频渲染完成」，AI 说得好好的、也调了 present_artifact，但右栏一直是空的
-      // （只在消息底部留了个 chip），用户以为它没把成片发过来。
-      // 规则：后台会话不抢当前右栏；同一回合已自动打开过一个产物后，只在用户当前没在看别的产物时才再切。
-      if (ev.kind === 'artifact-present') {
-        if (!sid || activeIdRef.current !== sid || !ev.path) return;
-        // 按「回合」重置：同一会话的第二次定时唤醒也该自动打开，不能因为上一回合开过一次就再也不开。
-        // runId 由主进程每回合生成；没有 runId 的老数据退化按会话记。
-        const runKey = `${sid}:${p.runId || ''}`;
-        if (artifactAutoRef.current.runKey !== runKey) artifactAutoRef.current = { runKey, path: '' };
-        if (artifactAutoRef.current.path) {
-          const tab = activeRailTab(railRef.current);
-          if (tab && tab.kind !== 'launcher') return; // 用户正看着东西：不顶掉
-        }
-        setRailCollapsed(false);
-        // 先真的开出去再记账：artifactRead 没接好时不要把它标成「已自动开过」
-        if (openArtifactRef.current?.(ev.path) === false) return;
-        artifactAutoRef.current = { runKey, path: String(ev.path) };
-        return;
-      }
-      // 0.32.0：AI 打开了网页 → 右栏自动跳出并切到浏览器 tab（用户明确要求"自动跳到右栏"）。
-      // 以前页面画在从不显示的隐藏窗口上，用户只看到白框，还被告知去扫一个看不见的二维码。
-      if (ev.kind === 'browser-rail-open') {
-        if (!sid || activeIdRef.current !== sid) return; // 后台会话不抢当前右栏
-        // 0.39.0 P0（真机）：AI 调 browser_navigate 返回 {ok, embedded, shownInRail}，用户屏幕上却没有右栏。
-        // 根因就是这里只加 tab、不展开：右栏折叠着（38px 窄条）→ tab 在 rail 里，用户看不见。
-        claimRailForSession(activeIdRef.current);
-        if (browserRailOpen(railRef.current, { collapsed: railCollapsedRef.current }).expand) setRailCollapsed(false);
-        // 0.32.6：用 ensureBrowserRailTab——已有浏览器 tab 时不再抢走用户正在看的产物/图片
-        setRail((cur) => ensureBrowserRailTab(cur, { tabId: ev.tabId || '', url: ev.url || '' }));
-        return;
-      }
       // 上下文压缩：只更新「当前会话」的活动行状态，不并进过程时间线（它不是一个工具步骤）
       if (ev.kind === 'compact-start' || ev.kind === 'compact-end') {
         if (!sid || activeIdRef.current !== sid) return; // 后台会话的压缩不打扰当前对话
@@ -1416,17 +1460,32 @@ export default function App() {
     return '';
   })();
 
+  // 这条会话现在显示在哪一栏（主对话 / 分屏）；两边都不是 = 后台会话，不抢右栏
+  const paneOf = (sid) => {
+    if (sid == null) return null;
+    if (String(sid) === String(activeIdRef.current)) return 'main';
+    if (String(sid) === String(splitIdRef.current)) return 'split';
+    return null;
+  };
+  // AI 或用户打开了网页：tab 落在「这条会话自己的右栏」，并把原生画面与空间优先给它
+  const showBrowserInRail = (sid, payload = {}) => {
+    if (sid == null || !paneOf(sid)) return;
+    const collapsedNow = collapsedInMap(railCollapsedRef.current, sid);
+    const railNow = railForSession(railStoreRef.current.get(railKeyOf(sid)) || null);
+    // 0.39.0 P0：折叠的右栏必须展开，否则 AI 说「打开了」用户只看到 38px 窄条
+    if (browserRailOpen(railNow, { collapsed: collapsedNow }).expand) setRailCollapsedFor(sid, false);
+    // 0.32.6：用 ensureBrowserRailTab——已有浏览器 tab 时不抢走用户正在看的产物/图片
+    railUpdate(sid, (cur) => ensureBrowserRailTab(cur, payload));
+    claimPanel(sid);
+    setFocusedPane(String(sid) === String(splitIdRef.current) ? 'split' : 'main');
+  };
+
   // 0.32.0：AI 或用户打开网页时，右栏自动跳到浏览器 tab。
   // 回合内的导航走 agent-event。独立的浏览器入口也绑定到发起时的会话。
   useEffect(() => {
     if (!y?.onBrowserRailOpen) return undefined;
     return y.onBrowserRailOpen((p) => {
-      if ((p?.sessionId ?? null) !== activeIdRef.current) return;
-      // 0.39.0 P0：同上——折叠的右栏必须展开，否则 AI 说「打开了」用户只看到 38px 窄条
-      claimRailForSession(activeIdRef.current);
-      if (browserRailOpen(railRef.current, { collapsed: railCollapsedRef.current }).expand) setRailCollapsed(false);
-      // 0.32.6：同上，用户自己在地址栏输网址时若已停在产物上，也不要把他的 tab 切走
-      setRail((cur) => ensureBrowserRailTab(cur, { tabId: p?.tabId || '', url: p?.url || '' }));
+      showBrowserInRail(p?.sessionId ?? null, { tabId: p?.tabId || '', url: p?.url || '' });
     });
   }, [y]);
 
@@ -1439,15 +1498,73 @@ export default function App() {
   }, [y]);
 
 
-  const railBelongsToSession = railSessionRef.current === activeId;
-  const currentRailTab = railBelongsToSession ? activeRailTab(rail) : null;
-  const railBrowserShowing = currentRailTab?.kind === 'browser'
-    && page === 'chat' && !railCollapsed;
+  // ---- 0.43.0：两条右栏的槽位与宽度分配 ----
+  // 每条会话一份右栏（railStoreRef）；哪条会话显示在界面上，就把它的那份渲染成一列。
+  // 宽度一起分：两块对话各自最小宽 + 两条右栏窄条（放不下 → 隐藏或只留聚焦那一条，见 planTwoRailLayout）。
+  const winW = useWindowWidth();
+  const rowW = Math.max(0, winW - sidebarPx);
+  const splitPaneW = splitId ? Math.max(340, Math.min(620, Math.round(rowW * 0.42))) : 0;
+  const mainRail = railFor(activeId);
+  const splitRailObj = splitId ? railFor(splitId) : null;
+  const mainRailShown = page === 'chat' && activeId != null && shouldShowRail(mainRail);
+  const splitRailShown = page === 'chat' && splitId != null && shouldShowRail(splitRailObj);
+  const railSlotsBase = [];
+  if (mainRailShown) railSlotsBase.push({ key: 'main', sessionId: activeId, rail: mainRail, collapsed: railCollapsedFor(activeId) });
+  if (splitRailShown) railSlotsBase.push({ key: 'split', sessionId: splitId, rail: splitRailObj, collapsed: railCollapsedFor(splitId) });
+  const railLayout = railSlotsBase.length
+    ? planTwoRailLayout({
+      rowWidth: rowW,
+      splitWidth: splitId ? splitPaneW : 0,
+      rails: railSlotsBase.map((s) => ({
+        sessionId: s.key, collapsed: s.collapsed, desired: railDesired,
+        focused: (s.key === 'main') === (focusedPane === 'main')
+      }))
+    })
+    : [];
+  const railSlotOf = (key) => {
+    const i = railSlotsBase.findIndex((s) => s.key === key);
+    if (i < 0) return null;
+    const alloc = railLayout[i];
+    return { ...railSlotsBase[i], width: alloc.width, collapsed: alloc.collapsed, hidden: alloc.hidden };
+  };
+  const mainRailSlot = railSlotOf('main');
+  const splitRailSlot = railSlotOf('split');
+  // 分屏那一栏正打开着的产物：让分屏里消息的产物 chip 高亮到对的 tab
+  const splitRailActiveArtifact = splitRailSlot
+    ? (() => { const tab = activeRailTab(splitRailSlot.rail); return tab?.kind === 'artifact' ? (tab.payload?.path || null) : null; })()
+    : null;
+  const currentRailTab = mainRailSlot ? activeRailTab(mainRailSlot.rail) : null;
+  // 每一栏只有在「显示着浏览器 tab、且展开」时才允许原生网页画面挂在它上面
+  const mainRailTab = mainRailSlot && !mainRailSlot.hidden && !mainRailSlot.collapsed ? activeRailTab(mainRailSlot.rail) : null;
+  const splitRailTab = splitRailSlot && !splitRailSlot.hidden && !splitRailSlot.collapsed ? activeRailTab(splitRailSlot.rail) : null;
+  const mainBrowserShowing = page === 'chat' && mainRailTab?.kind === 'browser';
+  const splitBrowserShowing = page === 'chat' && splitRailTab?.kind === 'browser';
   useEffect(() => {
-    if (railBrowserShowing) return;
+    if (mainBrowserShowing || activeId == null) return;
     void y?.railVisible?.(false, activeId);
-  }, [railBrowserShowing, activeId, y]);
-  useLayoutEffect(() => { void y?.browserPanelSession?.(activeId); }, [activeId, y]);
+  }, [mainBrowserShowing, activeId, y]);
+  useEffect(() => {
+    if (splitBrowserShowing || splitId == null) return;
+    void y?.railVisible?.(false, splitId);
+  }, [splitBrowserShowing, splitId, y]);
+  // 0.43.0 P1（reviewer）：原生网页画面的归属**从「实际在显示浏览器 tab、且已展开」的槽位推导**，
+  // 而不是只在切会话时认领一次。少了它：关掉分屏、分配器把归属栏收成窄条、之后窗口拉宽自动展开，
+  // 都会留下「画面在另一栏」的占位而没人重新认领——用户看着一个活着的浏览器 tab，页面却不见了。
+  // 规则：现有归属还有效就保持；否则交给聚焦的那一栏；一栏都不显示浏览器 → 释放。
+  useEffect(() => {
+    if (page !== 'chat') return;
+    const showing = [];
+    if (mainBrowserShowing) showing.push({ key: 'main', sid: activeId });
+    if (splitBrowserShowing) showing.push({ key: 'split', sid: splitId });
+    if (!showing.length) {
+      if (panelOwner != null) setPanelOwner(null);
+      return;
+    }
+    const owner = showing.find((s) => String(s.sid) === String(panelOwner))
+      || showing.find((s) => (s.key === 'main') === (focusedPane === 'main'))
+      || showing[0];
+    if (String(panelOwner) !== String(owner.sid)) claimPanel(owner.sid);
+  }, [page, mainBrowserShowing, splitBrowserShowing, activeId, splitId, focusedPane, panelOwner, claimPanel]);
 
   // 浏览器首次使用提示（0.38.4）：默认内置浏览器 + 长期保留登录（会写盘）。
   // 这里只做一次告知（不是提问、不打断回合），共享电脑想不写盘可去设置改成一次性。
@@ -1542,30 +1659,39 @@ export default function App() {
     try { await y.approvalDecide(callId, decision); } catch { /* 决定回传失败由主进程超时兜底拒绝 */ }
   };
 
-  const openArtifact = (path) => {
-    if (!y?.artifactRead || !path) return false;
-    setRail((cur) => openRailTab(cur, {
+  // 产物 tab 开在「这条会话自己的右栏」（默认当前会话；分屏里的产物 chips 传自己的 sessionId）
+  const openArtifact = (path, sid = activeIdRef.current) => {
+    if (!y?.artifactRead || !path || sid == null) return false;
+    railUpdate(sid, (cur) => openRailTab(cur, {
       kind: 'artifact', artifactPath: path, title: baseName(path), payload: { path }
     }).rail);
     return true;
   };
 
   // 0.41.3：PDF 页码写回它自己那个产物 tab 的 payload（显式页码才覆盖，值不变 patchRailTab 返回同一 rail、零重渲染）
-  const handleArtifactPage = useCallback((key, n) => {
-    setRail((cur) => patchRailTab(cur, key, { payload: { pdfPage: n } }).rail);
-  }, []);
+  const handleArtifactPage = useCallback((sid, key, n) => {
+    railUpdate(sid, (cur) => patchRailTab(cur, key, { payload: { pdfPage: n } }).rail);
+  }, [railUpdate]);
 
-  const updateBrowserTitle = useCallback((pageTitle, sessionId) => {
-    if (sessionId !== activeIdRef.current) return;
-    setRail((cur) => patchRailTab(cur, 'browser', { payload: { pageTitle } }).rail);
-  }, []);
+  // 每栏的浏览器页标题只写回它自己那份
+  const updateBrowserTitle = useCallback((pageTitle, sid) => {
+    if (sid == null) return;
+    railUpdate(sid, (cur) => patchRailTab(cur, 'browser', { payload: { pageTitle } }).rail);
+  }, [railUpdate]);
 
-  const closeRailPanel = (key) => {
-    if ((key === 'browser' || key == null) && railRef.current.tabs.some((tab) => tab.kind === 'browser')) {
-      void y?.browserPanelClose?.(activeId);
+  // 关一个 tab / 清空整栏：只动这条会话自己的那份；关浏览器时顺带收起原生画面
+  const closeRailPanel = (sid, key) => {
+    if (sid == null) return;
+    const rail = railForSession(railStoreRef.current.get(railKeyOf(sid)) || null);
+    if ((key === 'browser' || key == null) && rail.tabs.some((tab) => tab.kind === 'browser')) {
+      void y?.browserPanelClose?.(sid);
+      if (String(panelOwner) === String(sid)) setPanelOwner(null);
     }
-    if (key == null || key.startsWith('subagent:')) setStepView(null);
-    setRail((cur) => (key == null ? emptyRail() : closeRailTab(cur, key).rail));
+    if (key == null || key.startsWith('subagent:')) {
+      // 子代理面板只有主对话那一栏在用；分屏栏关自己的标签不该把主对话的子代理面板收掉
+      if (String(sid) === String(activeIdRef.current)) setStepView(null);
+    }
+    railUpdate(sid, (cur) => (key == null ? emptyRail() : closeRailTab(cur, key).rail));
   };
 
   // ---- / 技能（dsh 式：文字后面空格 + / 就能唤起，命令/技能可嵌在正文里） ----
@@ -2437,11 +2563,13 @@ export default function App() {
     }
   };
   const openStep = (s) => {
-    setStepView({ sessionId: activeId, stepId: s.id, name: s.name, role: s.role, kind: s.kind || null, opType: s.opType || s.op || null, key: Date.now() });
+    const sid = s?.sessionId || activeId;
+    if (sid == null) return;
+    setStepView({ sessionId: sid, stepId: s.id, name: s.name, role: s.role, kind: s.kind || null, opType: s.opType || s.op || null, key: Date.now() });
     // 0.32.0：子代理也作为一个右栏 tab（同一个步骤重复点只切过去）
-    setRail((cur) => openRailTab(cur, {
+    railUpdate(sid, (cur) => openRailTab(cur, {
       kind: 'subagent', stepId: s.id, title: s.role || s.name || '',
-      payload: { sessionId: activeId, stepId: s.id, name: s.name, role: s.role, kind: s.kind || null }
+      payload: { sessionId: sid, stepId: s.id, name: s.name, role: s.role, kind: s.kind || null }
     }).rail);
   };
   // 轻量子代理（spawn_agent）的「打开子代理过程」：时间线里用窗口事件请求打开右侧面板
@@ -2453,6 +2581,108 @@ export default function App() {
   // 所以走 ref 拿最新值（与 openStepRef 同一套做法）。
   const openSessionRef = useRef(openSession);
   openSessionRef.current = openSession;
+
+  // ---- 0.43.0 分屏：把另一条会话拉到当前对话右侧（侧栏会话行的 ⫴：点一下 / 拖到对话区） ----
+  // 分屏里那条被直接点成了当前会话（侧栏点的）→ 两边是同一条，分屏收起
+  useEffect(() => {
+    if (splitId && splitId === activeId) setSplitId(null);
+  }, [splitId, activeId]);
+  // 拖动总会结束：dragend 从源元素（侧栏那颗 ⫴）冒泡到 window，Esc 取消 / 拖到别处松手都走这里。
+  // 有它兜底，「松开分屏」提示层不会因为漏收一次 dragleave 而卡住。
+  useEffect(() => {
+    if (!splitDrag) return undefined;
+    const reset = () => { splitDragDepth.current = 0; setSplitDrag(false); };
+    window.addEventListener('dragend', reset);
+    return () => window.removeEventListener('dragend', reset);
+  }, [splitDrag]);
+  const splitTitle = useMemo(() => {
+    const hit = splitId ? findSessionRecord([sessions, ...Object.values(projectSessions)], splitId) : null;
+    return hit ? prettyTitle(hit.title) : '';
+  }, [splitId, sessions, projectSessions]);
+  const splitAskCards = useMemo(
+    () => (splitId ? askCards.filter((c) => c?.sessionId === splitId) : []),
+    [askCards, splitId]
+  );
+  const openSettingsPage = useCallback(() => setPage('settings'), []);
+  // 面板用 memo 挡住 App 的重渲染（主对话打一个字就会重渲染），所以传进去的回调必须引用稳定 → 走 ref 拿最新闭包
+  const splitApiRef = useRef(null);
+  splitApiRef.current = {
+    close: () => setSplitId(null),
+    // 「⇄ 切换为主会话」= 两边对调：分屏那条变大，原来主对话去右边（主对话是草稿时只切不分屏）。
+    // 顺序不能反：先把原主会话放进分屏的话，那一刻主对话还是它，上面「分屏 = 当前会话就收起」
+    // 会立刻把分屏关掉（真机自检抓到过：点 ⇄ 分屏直接消失）。
+    switchPane: async () => {
+      const sid = splitIdRef.current;
+      if (!sid) return;
+      const prevMain = activeIdRef.current ? String(activeIdRef.current) : '';
+      setSplitId(null);
+      const pid = projectIdOfSession(sid);
+      const host = pid ? projects.find((p) => p.id === pid) : null;
+      if (host && host.id !== activeProjectIdRef.current) await openProjectSession(host, { id: sid }); // 先切项目（模型/权限跟会话走）
+      else await openSessionRef.current?.(sid, pid);
+      if (prevMain && prevMain !== sid && activeIdRef.current === sid) setSplitId(prevMain);
+    },
+    // 分屏那一栏跑完一轮（自己发的，或别处起的回合结束）：侧栏那一行的轮数 / 时间要跟着刷新
+    settled: (sid) => {
+      const pid = projectIdOfSession(sid);
+      if (pid) void refreshProjectSessions(pid);
+    },
+    // 头部的「打开这条会话自己的右侧栏」/ 点分屏把空间焦点给它（走 ref 保持引用稳定 → SplitChatPane 的 memo 不被击穿）
+    openRail: () => { const sid = splitIdRef.current; if (sid != null) openRailLauncherFor(sid); },
+    focus: () => setFocusedPane('split')
+  };
+  const splitApi = useMemo(() => ({
+    onClose: () => splitApiRef.current.close(),
+    onSwitch: () => void splitApiRef.current.switchPane(),
+    onSettled: (sid) => splitApiRef.current.settled(sid),
+    // 这两个也保持引用稳定：SplitChatPane 是 React.memo 的，内联箭头会让主输入框每敲一个字都重渲染整块分屏
+    onOpenRail: () => splitApiRef.current.openRail(),
+    onFocus: () => splitApiRef.current.focus()
+  }), []);
+  // 侧栏会话行 / 右键菜单的入口：手机网页、或点的就是当前会话 → 不分屏（手机上按普通会话打开）
+  const splitSession = async (s, p = null) => {
+    const sid = String(s?.id || '');
+    if (!sid || sid === splitIdRef.current) return;
+    const mobile = typeof window !== 'undefined' && !!window.__FC_MOBILE__;
+    if (!canSplitWith({ activeId: activeIdRef.current, sessionId: sid, mobile })) {
+      if (mobile && sid !== String(activeIdRef.current || '')) {
+        if (p) await openProjectSession(p, s);
+        else await openSessionRef.current?.(sid);
+      }
+      return;
+    }
+    if (pageRef.current !== 'chat') setPage('chat');
+    setSplitId(sid);
+    setFocusedPane('split'); // 刚拉过来的一栏：右栏空间 / 网页画面优先给它
+  };
+  // 对话区的放置目标。只认「拖会话行」这一种拖动：拖文件 / 图片进来照旧走输入框自己的 onDrop。
+  // dragenter / dragleave 在子元素之间移动时成对触发，用计数器判断「真正离开了这一行」。
+  const splitDrop = {
+    onDragEnter: (e) => {
+      if (!isSplitDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      splitDragDepth.current += 1;
+      setSplitDrag(true);
+    },
+    onDragOver: (e) => {
+      if (!isSplitDrag(e.dataTransfer)) return;
+      e.preventDefault(); // 不阻止默认就松不开（浏览器按「不允许放置」处理）
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    },
+    onDragLeave: (e) => {
+      if (!isSplitDrag(e.dataTransfer)) return;
+      splitDragDepth.current = Math.max(0, splitDragDepth.current - 1);
+      if (splitDragDepth.current === 0) setSplitDrag(false);
+    },
+    onDrop: (e) => {
+      if (!isSplitDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      splitDragDepth.current = 0;
+      setSplitDrag(false);
+      const sid = splitIdFromDrop(e.dataTransfer);
+      if (sid) void splitSession({ id: sid });
+    }
+  };
   // 注意：sendRef 在文件更早处（队列泵那段）**已经声明**（`const sendRef = useRef(null)` + 赋值）。
   // 这里绝不能再声明一次 —— 重复 const 会让渲染层直接编译失败（esbuild: symbol already declared）。
   useEffect(() => {
@@ -2463,14 +2693,28 @@ export default function App() {
   // 0.33.9：工具记录里点图片文件名 / 大图里点「在右栏打开」→ 右栏产物预览（右栏折叠着就展开）
   const openArtifactRef = useRef(null);
   openArtifactRef.current = openArtifact;
-  // 0.33.9：顶栏「打开右栏」——右栏没东西时直接给新标签页（右栏属于当前会话，切会话时照常存档 / 恢复）
-  const openRailLauncher = () => {
-    railSessionRef.current = activeId ?? null;
-    setRailCollapsed(false);
-    setRail((cur) => openLauncherTab(cur));
+  // 0.33.9：顶栏「打开右栏」——右栏没东西时直接给新标签页（开在对应会话自己的那份右栏里）
+  const openRailLauncherFor = (sid) => {
+    if (sid == null) return;
+    setRailCollapsedFor(sid, false);
+    railUpdate(sid, (cur) => openLauncherTab(cur));
+    setFocusedPane(String(sid) === String(splitIdRef.current) ? 'split' : 'main');
   };
+  const openRailLauncher = () => openRailLauncherFor(activeId);
+  // 分屏那一栏开产物：落进分屏会话自己的右栏（引用保持稳定，SplitChatPane 是 memo 的）
+  const splitOpenArtifact = useMemo(() => ((path) => {
+    const sid = splitIdRef.current;
+    if (sid != null) openArtifactRef.current?.(path, sid);
+  }), []);
   useEffect(() => {
-    const onOpen = (ev) => { const p = ev?.detail?.path; if (p) { setRailCollapsed(false); openArtifactRef.current?.(p); } };
+    const onOpen = (ev) => {
+      const p = ev?.detail?.path;
+      if (!p) return;
+      const sid = activeIdRef.current;
+      if (sid == null) return;
+      setRailCollapsedFor(sid, false);
+      openArtifactRef.current?.(p, sid);
+    };
     window.addEventListener(OPEN_ARTIFACT_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpen);
   }, []);
@@ -2501,10 +2745,59 @@ export default function App() {
   // 0.32.0：右栏里显示的那个子代理 tab 用哪份 target。
   // 优先用当前 active 的子代理 tab 自己的 payload（用户可能在多个子代理 tab 间切换）；
   // 拿不到再退回 stepView（保持与旧行为一致）。
-  const activeRail = activeRailTab(rail);
+  const activeRail = activeRailTab(mainRail);
   const subagentTargetForRail = (activeRail && activeRail.kind === 'subagent')
     ? { ...(activeRail.payload || {}), key: stepView?.key }
     : stepView;
+  // 分屏那一栏的子代理 tab：状态来自它自己那份 rail 的活动 tab；stepView 只有属于这条分屏会话时才用
+  const splitActiveRail = splitRailSlot ? activeRailTab(splitRailSlot.rail) : null;
+  const subagentTargetForSplitRail = (splitActiveRail && splitActiveRail.kind === 'subagent')
+    ? { ...(splitActiveRail.payload || {}), key: stepView?.key }
+    : (stepView && splitId != null && String(stepView.sessionId) === String(splitId) ? stepView : null);
+  // 一列右栏的全部接线（主对话 / 分屏各一份；每条会话自己的 tab、折叠、宽度、网页画面归属）
+  const railView = (slot) => (
+    <RightRail
+      key={`rail-${slot.key}-${slot.sessionId}`}
+      rail={slot.rail}
+      collapsed={slot.collapsed}
+      width={slot.width}
+      desired={railDesired}
+      onDesiredWidth={setRailDesiredPersist}
+      onToggleCollapsed={(v) => {
+        setRailCollapsedFor(slot.sessionId, v);
+        setFocusedPane(slot.key);
+        // 展开后正显示着浏览器 → 把原生画面交给这一栏（否则用户看到的是「在另一栏」占位）
+        if (!v) {
+          const tab = activeRailTab(railForSession(railStoreRef.current.get(railKeyOf(slot.sessionId)) || null));
+          if (tab?.kind === 'browser') claimPanel(slot.sessionId);
+        }
+      }}
+      onFocusPane={() => setFocusedPane(slot.key)}
+      sidebarWidth={sidebarPx}
+      y={y}
+      sessionId={slot.sessionId}
+      subagentTarget={slot.key === 'main' ? subagentTargetForRail : subagentTargetForSplitRail}
+      onActivate={(key) => {
+        setFocusedPane(slot.key);
+        if (key === 'browser') claimPanel(slot.sessionId);
+        railUpdate(slot.sessionId, (cur) => activateRailTab(cur, key).rail);
+      }}
+      onBrowserTitle={updateBrowserTitle}
+      onComment={slot.key === 'main' ? addComment : null}
+      onCloseTab={(key) => closeRailPanel(slot.sessionId, key)}
+      onClose={() => closeRailPanel(slot.sessionId, null)}
+      onNewTab={() => railUpdate(slot.sessionId, (cur) => openLauncherTab(cur))}
+      onChooseLaunch={(kind) => {
+        railUpdate(slot.sessionId, (cur) => chooseFromLauncher(cur, { kind }));
+        if (kind === 'browser') claimPanel(slot.sessionId); // 从「新标签」里选浏览器 = 立刻把画面给它
+      }}
+      onOpenFile={(file) => openArtifactRef.current?.(file, slot.sessionId)}
+      onOpenStep={slot.key === 'main' ? openStep : (s) => openStep({ ...s, sessionId: slot.sessionId })}
+      onArtifactPage={(key, n) => handleArtifactPage(slot.sessionId, key, n)}
+      isPanelOwner={String(panelOwner) === String(slot.sessionId)}
+      onClaimPanel={() => claimPanel(slot.sessionId)}
+    />
+  );
   // 用量页自动刷新开关：任一会话正在跑（含后台/工作流）就 5 秒轮询，全部停下即停
   const anyRunning = Object.values(runningIds).some(Boolean);
   // 0.34.6：providers 传给了 memo 后的 MessageList——内联 filter 每键新引用会打穿 memo，按 cfg memo
@@ -2545,6 +2838,7 @@ export default function App() {
         setShowAllSessions={setShowAllSessions} setShowArchived={setShowArchived}
         onNewSession={newSession} onAddProject={addProject} onToggleProject={toggleProject}
         onOpenSession={openProjectSession} onNewSessionInProject={newSessionInProject}
+        onSplitSession={page === 'chat' ? splitSession : null}
         onRemoveProject={removeProject} onArchiveSession={archiveSession}
         onOpenRowMenu={(x, y2, s, p) => { setMoveOpen(false); setRowMenu({ x, y: y2, session: s, project: p }); }}
         onSettings={() => setPage('settings')}
@@ -2557,7 +2851,11 @@ export default function App() {
           relative 是必需的：窗口不够宽时右栏降级为浮层（absolute right-0），
           浮层相对这块定位，不再把正文压没。 */}
       <div className="relative flex-1 min-w-0 flex min-h-0">
-      <main className="chat-veil flex-1 min-w-0 min-h-0 flex flex-col">
+      {/* 0.43.0 分屏：主对话和分屏面板并排在同一行。.fc-chat-row 同时是容器查询的容器——
+          行宽不够（主对话最小宽 + 分屏最小宽）时分屏面板整体隐藏，组件不卸载、状态不丢。 */}
+      <div className="fc-chat-row flex-1 min-w-0 flex min-h-0" {...splitDrop}>
+      <main className="chat-veil flex-1 min-w-0 min-h-0 flex flex-col"
+        onPointerDownCapture={() => setFocusedPane('main')}>
         {!y && (
           <div className="m-4 mb-0 rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-300 text-sm px-4 py-3 transition-all duration-200">
             {t('请在 Electron 中运行：当前未检测到 window.finalcheck（浏览器直开），仅展示 UI 壳，功能不可用。')}
@@ -2570,7 +2868,7 @@ export default function App() {
               sessions={sessions} activeId={activeId} activeProjectId={activeProjectId} projects={projects}
               busy={busy} showSetup={showSetup} y={y} cfg={cfg}
               onArchiveSession={archiveSession} onSaved={finishSetup} onSkip={skipSetup}
-              onOpenRail={railBelongsToSession && shouldShowRail(rail) ? null : openRailLauncher}
+              onOpenRail={mainRailShown || activeId == null ? null : openRailLauncher}
             />
 
             {/* 草稿页运行横幅：New Session 只是清屏开草稿，后台回合没停、记录没丢——一键跳回 */}
@@ -2669,36 +2967,40 @@ export default function App() {
           />
         )}
       </main>
-      {/* 0.32.0：右栏多标签（产物 / 内嵌浏览器 / 子代理并存）。
-          以前这里是互斥的两个面板，浏览器压根不在右栏里——那正是"啥都看不到"的根源。
-          左栏宽度未知（sidebarPx=0）或不在聊天视图时不显示。 */}
-      {railBelongsToSession && shouldShowRail(rail) && page === 'chat' && (
-        <RightRail
-          rail={rail}
-          collapsed={railCollapsed}
-          onToggleCollapsed={setRailCollapsed}
-          sidebarWidth={sidebarPx}
-          y={y}
-          sessionId={activeId}
-          subagentTarget={subagentTargetForRail}
-          onActivate={(key) => setRail((cur) => activateRailTab(cur, key).rail)}
-          onBrowserTitle={updateBrowserTitle}
-          onComment={addComment}
-          onCloseTab={closeRailPanel}
-          onClose={() => closeRailPanel()}
-          onNewTab={() => setRail((cur) => openLauncherTab(cur))}
-          onChooseLaunch={(kind) => setRail((cur) => chooseFromLauncher(cur, { kind }))}
-          onOpenFile={openArtifact}
-          onOpenStep={openStep}
-          onArtifactPage={handleArtifactPage}
+      {/* 0.43.0 两条右栏：主对话一列（紧跟主对话）、分屏一列（紧跟分屏），每条会话读自己那份；
+          放不下时由 planTwoRailLayout 决定谁收成窄条 / 隐藏 */}
+      {mainRailSlot && !mainRailSlot.hidden ? railView(mainRailSlot) : null}
+      {/* 分屏面板：离开对话页只是隐藏（不卸载）——排队消息、正在跑的回合都要留着。
+          key = 会话 id：换一条会话分屏就整个重建，上一条没返回的异步结果随旧实例作废，不会串进新会话 */}
+      {splitId ? (
+        <SplitChatPane
+          key={splitId}
+          y={y} sessionId={splitId} title={splitTitle} hidden={page !== 'chat'}
+          providers={providers} cfg={cfg} setCfg={setCfg} permMode={permMode} setPermMode={setPermMode}
+          askCards={splitAskCards} onAskUserAnswer={msgApi.onAskUserAnswer}
+          onOpenArtifact={splitOpenArtifact} onGoSettings={openSettingsPage}
+          onSwitch={splitApi.onSwitch} onClose={splitApi.onClose} onSettled={splitApi.onSettled}
+          onOpenRail={splitApi.onOpenRail}
+          onFocus={splitApi.onFocus}
+          artifactPath={splitRailActiveArtifact}
+          widthPx={splitPaneW}
         />
-      )}
+      ) : null}
+      {splitRailSlot && !splitRailSlot.hidden ? railView(splitRailSlot) : null}
+      </div>
+      {/* 正把侧栏会话行拖到对话区上方：提示层。pointer-events-none，拖动事件照常落到下面的元素 */}
+      {splitDrag ? (
+        <div data-testid="split-dropzone" aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-gold/55 bg-base/55">
+          <span className="rounded-full bg-gold/[0.16] px-4 py-1.5 text-[12.5px] text-goldSoft">{t('松开，在右侧分屏打开')}</span>
+        </div>
+      ) : null}
       </div>
       </div>
       {/* 会话右键菜单 / 重命名 / 确认框（顺序与拆分前一致） */}
       <RewindFilesDialog state={rewindBox} onConfirm={confirmRewindFiles} onClose={() => setRewindBox(null)} />
       {/* 0.33.9：图片大图（输入框附件 / 你发出去的图片点开） */}
-      <ImageLightbox onOpenInRail={(p) => { setRailCollapsed(false); openArtifact(p); }} />
+      <ImageLightbox onOpenInRail={(p) => { const sid = activeIdRef.current; if (sid == null) return; setRailCollapsedFor(sid, false); openArtifact(p, sid); }} />
       <Dialogs
         y={y} rowMenu={rowMenu} moveOpen={moveOpen} renameBox={renameBox} confirmBox={confirmBox}
         projects={projects} activeModel={activeModel} ctxStats={ctxStats} rowMenuRef={rowMenuRef}
@@ -2708,7 +3010,7 @@ export default function App() {
         onMoveSession={moveSession} onPatchFlags={patchFlags}
         onStartRename={(session, projectId) => { setRenameBox({ session, value: session.title, projectId }); setRowMenu(null); }}
         onRemoveSession={removeSession} onCopyText={copyText}
-        onOpenArtifact={openArtifact} onGoSettings={() => setPage('settings')}
+        onOpenArtifact={openArtifact} onGoSettings={() => setPage('settings')} onSplitSession={page === 'chat' ? splitSession : null}
         onNotice={(content) => setMessages((prev) => [...prev, { role: 'notice', content }])}
         onRenameChange={(value) => setRenameBox({ ...renameBox, value })}
         onSaveRename={saveRename} onCloseRename={() => setRenameBox(null)}

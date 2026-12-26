@@ -8,7 +8,8 @@ export default function Dialogs({
   y, rowMenu, moveOpen, renameBox, confirmBox, projects, activeModel, ctxStats, rowMenuRef,
   onCloseRowMenu, onDismissRowMenu, onToggleMove, onMoveSession, onPatchFlags, onStartRename,
   onRemoveSession, onCopyText, onOpenArtifact, onGoSettings, onNotice,
-  onRenameChange, onSaveRename, onCloseRename
+  onRenameChange, onSaveRename, onCloseRename,
+  onSplitSession = null // 0.43.0：右键「并排打开」→ 分屏
 }) {
   return (
     <>
@@ -32,6 +33,12 @@ export default function Dialogs({
             )}
             <button onClick={() => onPatchFlags(rowMenu.session, { pinned: !rowMenu.session.pinned }, rowMenu.project.id)} className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{rowMenu.session.pinned ? 'Unpin task' : 'Pin task'}</button>
             <button onClick={() => onStartRename(rowMenu.session, rowMenu.project.id)} className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">Rename task</button>
+            {onSplitSession && !rowMenu.session.archived ? (
+              <button data-testid="rowmenu-split" onClick={() => { const s = rowMenu.session; onCloseRowMenu(); onSplitSession(s, rowMenu.project); }}
+                className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5 flex items-center">
+                {t('并排打开（分屏）')} <span className="ml-auto text-mute/50">⫴</span>
+              </button>
+            ) : null}
             <button onClick={() => onPatchFlags(rowMenu.session, { archived: !rowMenu.session.archived }, rowMenu.project.id)} className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">{rowMenu.session.archived ? 'Unarchive task' : 'Archive task'}</button>
             <button onClick={() => { const s = rowMenu.session; onCloseRowMenu(); onRemoveSession(s, rowMenu.project.id); }} className="w-full text-left px-3 py-1.5 text-mute hover:text-red-300 hover:bg-red-500/10">{t('Delete task（不可恢复）')}</button>
             <button onClick={() => onPatchFlags(rowMenu.session, { unread: true }, rowMenu.project.id)} className="w-full text-left px-3 py-1.5 text-mute hover:text-ink hover:bg-lift/5">Mark as unread</button>

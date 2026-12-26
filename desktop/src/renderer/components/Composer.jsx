@@ -83,8 +83,11 @@ export default function Composer({
   inputRef, modelMenuRef,
   setDragging, setMenu, setProviderMenu, setEffortPos, setSessCfg, setCfg, setPermMode,
   cancelEdit, chooseSlash, onToggleEditRestore,
-  decideApproval, steerQueueItem, moveQueueItemToInput, removeQueueItem, sendQueueItemNow, queueHeld = false,
-  send, stop, onGoSettings, planMode = false, onTogglePlan = null
+  decideApproval, steerQueueItem = null, moveQueueItemToInput, removeQueueItem, sendQueueItemNow, queueHeld = false,
+  send, stop, onGoSettings, planMode = false, onTogglePlan = null,
+  // 0.43.0：没接 Steer 回调就不画 Steer 按钮（分屏面板 / Super-Agent 页没有「中断重开」这回事，不留点了没反应的按钮）；
+  // allowSlash=false 关掉「/ 命令 + 技能」菜单（那套展开逻辑只在主对话里，分屏里选了也只是当普通文字发出去）。
+  allowSlash = true
 }) {
   // ---- 输入框下方的模型 / 思考强度 / 技能菜单（按当前会话的配置显示） ----
   const allProviders = cfg?.providers || [];
@@ -117,7 +120,7 @@ export default function Composer({
   useEffect(() => { if (menu !== 'model') setViewProvId(null); }, [menu]);
   // 语言每次渲染都现读（Composer 随 App 重渲染）；不做模块级缓存，切换语言后菜单立即跟着变
   const lang = getLanguage();
-  const slashMatch = input.match(/(^|\s)\/([a-z0-9-]*)$/i);
+  const slashMatch = allowSlash ? input.match(/(^|\s)\/([a-z0-9-]*)$/i) : null;
   const slashQ = (slashMatch?.[2] || '').toLowerCase();
   // 菜单构造抽到 app-helpers.buildSlashItems（纯函数可单测）：
   // 组顺序 命令 → 方法论(01-40 按编号) → 自带技能 → 项目技能 → 外部技能，
@@ -357,9 +360,11 @@ export default function Composer({
                 <button type="button" data-testid="queue-send" onClick={() => sendQueueItemNow(item.id)} disabled={busy || stopping || steering}
                   title={(busy || stopping) ? t('当前回合仍在运行，无法立即发送排队消息（可等它结束或点停止）') : t('立即发送这条（停止/报错收尾后队列不再自动发送）')}
                   className="shrink-0 rounded-md border border-jade/40 px-2 py-0.5 text-[10px] text-jade hover:bg-jade/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">{t('发送')}</button>
-                <button type="button" data-testid="queue-steer" onClick={() => steerQueueItem(item)} disabled={steering}
-                  title={steering ? t('正在中断当前回合…') : (busy && !stopping ? t('中断当前回合，并用这条消息重开一个新回合') : t('当前回合未在运行，无法 Steer'))}
-                  className="shrink-0 rounded-md border border-gold/40 px-2 py-0.5 text-[10px] text-goldSoft hover:bg-gold/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">Steer</button>
+                {steerQueueItem ? (
+                  <button type="button" data-testid="queue-steer" onClick={() => steerQueueItem(item)} disabled={steering}
+                    title={steering ? t('正在中断当前回合…') : (busy && !stopping ? t('中断当前回合，并用这条消息重开一个新回合') : t('当前回合未在运行，无法 Steer'))}
+                    className="shrink-0 rounded-md border border-gold/40 px-2 py-0.5 text-[10px] text-goldSoft hover:bg-gold/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">Steer</button>
+                ) : null}
                 <button type="button" data-testid="queue-edit" onClick={() => moveQueueItemToInput(item.id)}
                   title={t('取回编辑（从队列移除，内容放回输入框）')}
                   className="shrink-0 rounded-md p-1 text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors">

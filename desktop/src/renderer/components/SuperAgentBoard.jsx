@@ -1,9 +1,25 @@
 // Super-Agent 右侧「任务进度」看板：待审批 / 运行中 / 最近完成 / 已归档
 // 纯展示组件：数据由 buildTaskProgressModel 算好，这里只负责渲染和事件回调。
+// 0.43.0：最近完成默认折叠 + 可逐条隐藏（用户反馈「做完的任务堆在右栏」）。
+//        隐藏只影响看板显示，不动 plan 本身；记在本机 localStorage，重启后仍生效。
 import React, { useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
-import { SA_TEXT } from '../lib/orchestrator-view.mjs';
+import { SA_TEXT, completedDismissKey, pruneDismissedKeys } from '../lib/orchestrator-view.mjs';
+
+const DISMISS_KEY = 'fc.superAgent.dismissedPlans';
+
+function readDismissed() {
+  try {
+    const raw = globalThis.localStorage?.getItem(DISMISS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+  } catch { return new Set(); }
+}
+
+function writeDismissed(set) {
+  try { globalThis.localStorage?.setItem(DISMISS_KEY, JSON.stringify([...set])); } catch { /* 隐私模式/测试环境：本次会话内仍生效 */ }
+}
 
 function ProgressBar({ progress }) {
   const total = Math.max(0, Number(progress?.total) || 0);
@@ -96,14 +112,14 @@ function TaskCard({ card, actions = null, showSteps = true }) {
   );
 }
 
-function CompletedCard({ card, onOpenTaskSession }) {
+function CompletedCard({ card, onOpenTaskSession, onDismiss = null }) {
   const [open, setOpen] = useState(false);
   const canExpand = (Array.isArray(card.steps) && card.steps.length > 0) || Boolean(card.sessionId);
   return (
     <div data-testid="sa-progress-card" data-group={card.groupKey} data-kind={card.kind || 'plan'} data-plan-id={card.planId || card.id}
-      className="rounded-xl border border-lift/[0.07] bg-lift/[0.035] px-3 py-2.5 transition-colors hover:border-lift/[0.12]">
+      className="relative rounded-xl border border-lift/[0.07] bg-lift/[0.035] px-3 py-2.5 transition-colors hover:border-lift/[0.12]">
       <button type="button" onClick={() => canExpand && setOpen((v) => !v)} aria-expanded={open}
-        className={`w-full text-left ${canExpand ? 'cursor-pointer' : 'cursor-default'}`}>
+        className={`w-full text-left pr-5 ${canExpand ? 'cursor-pointer' : 'cursor-default'}`}>
         <div className="flex items-center gap-2 min-w-0">
           <h4 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/85" title={card.title}>{card.title}</h4>
           {canExpand ? (
@@ -114,6 +130,13 @@ function CompletedCard({ card, onOpenTaskSession }) {
           {card.durationText ? t(SA_TEXT.completedLine, { project: card.projectName || '', d: card.durationText }) : (card.projectName || '')}
         </div>
       </button>
+      {onDismiss ? (
+        <button type="button" data-testid="sa-dismiss" title={t(SA_TEXT.hideCard)} aria-label={t(SA_TEXT.hideCard)}
+          onClick={(e) => { e.stopPropagation(); onDismiss(card); }}
+          className="absolute right-1.5 top-1.5 p-1 rounded-md text-mute/35 hover:text-red-300 hover:bg-red-500/10 transition-colors">
+          ×
+        </button>
+      ) : null}
       {open ? (
         <div className="mt-2 pt-2 border-t border-lift/[0.06]">
           <StepsList steps={card.steps} />
@@ -132,27 +155,60 @@ function CompletedCard({ card, onOpenTaskSession }) {
   );
 }
 
-function GroupTitle({ children, count }) {
+function GroupTitle({ children, count, onClick = null, expanded = false, action = null }) {
   return (
     <div className="mb-1.5 mt-3 first:mt-0 flex items-center gap-1.5 px-0.5">
-      <span className="text-[11px] font-medium text-mute/55">{children}</span>
-      {Number(count) > 0 ? <span className="text-[10.5px] text-mute/35 tabular-nums">{count}</span> : null}
+      {onClick ? (
+        <button type="button" onClick={onClick} aria-expanded={expanded} data-testid="sa-group-toggle"
+          className="flex items-center gap-1.5 text-[11px] font-medium text-mute/55 hover:text-ink/80 transition-colors">
+          <span aria-hidden="true" className="text-[9px]">{expanded ? '▾' : '▸'}</span>
+          <span>{children}</span>
+          {Number(count) > 0 ? <span className="text-[10.5px] text-mute/35 tabular-nums">{count}</span> : null}
+        </button>
+      ) : (
+        <>
+          <span className="text-[11px] font-medium text-mute/55">{children}</span>
+          {Number(count) > 0 ? <span className="text-[10.5px] text-mute/35 tabular-nums">{count}</span> : null}
+        </>
+      )}
+      {action ? <div className="ml-auto">{action}</div> : null}
     </div>
   );
 }
 
-export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession }) {
+export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession, fullWidth = false, hideTitle = false }) {
   useLanguage();
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [completedOpen, setCompletedOpen] = useState(false); // 最近完成默认折叠，不堆在右栏
+  const [dismissed, setDismissed] = useState(readDismissed);
   const reviewList = Array.isArray(model?.review) ? model.review : [];
+  // 「删掉」只隐藏这一条完成记录（记本机）；plan 重新跑过（updatedAt 变了）会再次出现
+  const allCompleted = Array.isArray(model?.completed) ? model.completed : [];
+  const completed = allCompleted.filter((c) => !dismissed.has(completedDismissKey(c)));
   const emptyAll = !model
-    || (model.approval.length === 0 && reviewList.length === 0 && model.running.length === 0 && model.completed.length === 0 && model.archived.length === 0);
+    || (model.approval.length === 0 && reviewList.length === 0 && model.running.length === 0 && completed.length === 0 && model.archived.length === 0);
+
+  const dismiss = (card) => {
+    const key = completedDismissKey(card);
+    if (!key) return;
+    const next = pruneDismissedKeys(new Set([...dismissed, key]), allCompleted);
+    setDismissed(next);
+    writeDismissed(next);
+  };
+  const dismissAll = () => {
+    const next = pruneDismissedKeys(new Set([...dismissed, ...completed.map(completedDismissKey)]), allCompleted);
+    setDismissed(next);
+    writeDismissed(next);
+    setCompletedOpen(false);
+  };
 
   return (
-    <aside className="w-[340px] shrink-0 flex flex-col min-h-0">
-      <div className="shrink-0 flex items-center gap-2 px-4 pt-4 pb-2">
-        <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</h3>
-      </div>
+    <aside className={`${fullWidth ? 'w-full' : 'w-[340px] shrink-0'} flex flex-col min-h-0`}>
+      {hideTitle ? null : (
+        <div className="shrink-0 flex items-center gap-2 px-4 pt-4 pb-2">
+          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</h3>
+        </div>
+      )}
 
       <div data-testid="sa-progress" className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
         {error ? (
@@ -238,14 +294,24 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
               </>
             ) : null}
 
-            {model.completed.length > 0 ? (
+            {completed.length > 0 ? (
               <>
-                <GroupTitle count={model.completed.length}>{t(SA_TEXT.groupCompleted)}</GroupTitle>
-                <div className="space-y-2">
-                  {model.completed.map((card) => (
-                    <CompletedCard key={card.id} card={card} onOpenTaskSession={onOpenTaskSession} />
-                  ))}
-                </div>
+                <GroupTitle count={completed.length} onClick={() => setCompletedOpen((v) => !v)} expanded={completedOpen}
+                  action={completedOpen ? (
+                    <button type="button" data-testid="sa-clear-completed" onClick={dismissAll}
+                      className="text-[10.5px] text-mute/45 hover:text-ink/80 transition-colors">
+                      {t(SA_TEXT.clearCompleted)}
+                    </button>
+                  ) : null}>
+                  {t(SA_TEXT.groupCompleted)}
+                </GroupTitle>
+                {completedOpen ? (
+                  <div className="space-y-2" data-testid="sa-completed-list">
+                    {completed.map((card) => (
+                      <CompletedCard key={card.id} card={card} onOpenTaskSession={onOpenTaskSession} onDismiss={dismiss} />
+                    ))}
+                  </div>
+                ) : null}
               </>
             ) : null}
 

@@ -99,7 +99,8 @@ function MessageList({
   messages, activeId, providers, artifactPath, openWorkflowRaw, setOpenWorkflowRaw,
   scrollRef, stickRef, jumpingRef, jumpFlag,
   y, onSendRecover, onOpenArtifact, onEditMessage, onOpenStep, onRewindFiles,
-  askCards = [], onAskUserAnswer = null, compaction = null
+  askCards = [], onAskUserAnswer = null, compaction = null,
+  allowEdit = true // 0.43.0 分屏面板不提供「编辑并从这条重开」（那边没有回退语义），不留点了没反应的按钮
 }) {
   // 当前会话最新一份验收单：面板只显示这一份；消息流里同一份不再内联渲染（避免一屏两份）。
   const language = useLanguage();
@@ -382,16 +383,18 @@ function MessageList({
                   ) : null}
                   <button title={t('复制')} onClick={() => y?.copyText?.(restoreText)}
                     className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconCopy /></button>
-                  <button title={t('编辑并从这条重开')}
-                    onClick={() => {
-                      jumpToMessage(i); // 先回到那条消息（滚动+高亮），再回填输入框
-                      if (m.pasted?.length) {
-                        onEditMessage(i, typedSk?.tokenText || m.typed || '', keepTurns, u.files, m.pasted);
-                      } else {
-                        onEditMessage(i, restoreText, keepTurns, u.files, null);
-                      }
-                    }}
-                    className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconEdit /></button>
+                  {allowEdit ? (
+                    <button title={t('编辑并从这条重开')}
+                      onClick={() => {
+                        jumpToMessage(i); // 先回到那条消息（滚动+高亮），再回填输入框
+                        if (m.pasted?.length) {
+                          onEditMessage(i, typedSk?.tokenText || m.typed || '', keepTurns, u.files, m.pasted);
+                        } else {
+                          onEditMessage(i, restoreText, keepTurns, u.files, null);
+                        }
+                      }}
+                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconEdit /></button>
+                  ) : null}
                   {onRewindFiles ? (
                     <button title={t('恢复文件到这条消息之前')} onClick={() => onRewindFiles(keepTurns)}
                       className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconRewind /></button>
@@ -402,7 +405,7 @@ function MessageList({
           })() : (
             /* AI 回答去气泡：无底色卡片，仅左侧金竖线（错误消息换红线）区分 */
             <div key={mk} className={`w-full border-l-2 pl-4 transition-all duration-200 cv-auto ${i >= shown.length - 2 ? 'fc-msg-in' : ''} ${m.error ? 'border-red-500/50' : m.interrupted ? 'border-gold/30' : 'border-lift/[0.07]'}`}>
-              <ProcessTimeline msg={m} />
+              <ProcessTimeline msg={m} sessionId={activeId} />
               {/* 验收单：最新一份钉在右上角面板；这里只在旧回合留一行只读摘要（同一份不渲染两次） */}
               {latestTodo?.index === i ? null : <TodoHistoryRow msg={m} />}
               {m.streaming && m.workflow ? <WorkflowLiveCard data={m.workflow} sessionId={activeId} providers={providers}

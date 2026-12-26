@@ -88,7 +88,8 @@ test('接线：PdfPager 接 initialPage/onPageChange；ArtifactPanel/RightRail/A
   const app = read('desktop/src/renderer/App.jsx');
   assert.match(app, /const handleArtifactPage = useCallback/, '写回必须是稳定回调，避免 PdfPager 的 effect 每渲染重跑');
   assert.match(app, /patchRailTab\(cur, key, \{ payload: \{ pdfPage: n \} \}\)/);
-  assert.match(app, /onArtifactPage=\{handleArtifactPage\}/);
+  assert.match(app, /onArtifactPage=\{\(key, n\) => handleArtifactPage\(slot\.sessionId, key, n\)\}/,
+    '每列右栏的 PDF 页码写回只动这条会话自己的 tab');
 });
 
 /* ---------- ③ 上下文用量按会话缓存 ---------- */

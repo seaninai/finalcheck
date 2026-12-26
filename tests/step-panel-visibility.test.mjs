@@ -37,8 +37,8 @@ test('App.jsx: 子代理面板只在当前会话的聊天右栏内渲染', async
     readFile(path.join(ROOT, 'desktop/src/renderer/App.jsx'), 'utf8'),
     readFile(path.join(ROOT, 'desktop/src/renderer/chat/RightRail.jsx'), 'utf8')
   ]);
-  assert.match(src, /const railBelongsToSession = railSessionRef\.current === activeId;/);
-  assert.match(src, /\{railBelongsToSession && shouldShowRail\(rail\) && page === 'chat' && \(\s*<RightRail\b/);
+  assert.match(src, /\{mainRailSlot && !mainRailSlot\.hidden \? railView\(mainRailSlot\) : null\}/, '主对话那栏');
+  assert.match(src, /\{splitRailSlot && !splitRailSlot\.hidden \? railView\(splitRailSlot\) : null\}/, '分屏那栏');
   assert.match(rail, /\{active\?\.kind === 'subagent' && \(\s*<SubagentPanel\b/);
   assert.doesNotMatch(src, /<SubagentPanel\b/, 'App 不得在右栏条件之外另行渲染子代理面板');
   assert.match(src, /shouldShowStepPanel\(\{ view: page, stepView: cur, activeSessionId: activeId \}\)/);
@@ -81,8 +81,9 @@ test('App.jsx: 产物预览只在当前会话的活动产物标签内渲染', as
     readFile(path.join(ROOT, 'desktop/src/renderer/App.jsx'), 'utf8'),
     readFile(path.join(ROOT, 'desktop/src/renderer/chat/RightRail.jsx'), 'utf8')
   ]);
-  assert.match(src, /const openArtifact = \(path\) => \{[\s\S]*?openRailTab\(cur, \{\s*kind: 'artifact', artifactPath: path[^\n]*payload: \{ path \}/);
-  assert.match(src, /\{railBelongsToSession && shouldShowRail\(rail\) && page === 'chat' && \(\s*<RightRail\b/);
+  assert.match(src, /const openArtifact = \(path, sid = activeIdRef\.current\) => \{[\s\S]*?openRailTab\(cur, \{\s*kind: 'artifact', artifactPath: path[^\n]*payload: \{ path \}/);
+  assert.match(src, /\{mainRailSlot && !mainRailSlot\.hidden \? railView\(mainRailSlot\) : null\}/);
+  assert.match(src, /\{splitRailSlot && !splitRailSlot\.hidden \? railView\(splitRailSlot\) : null\}/);
   assert.match(rail, /\{active\?\.kind === 'artifact' && \(\s*<RailArtifactPreview\b[\s\S]*?path=\{active\.payload\.path\}/);
   assert.doesNotMatch(src, /<ArtifactPanel\b/, 'App 不得在右栏条件之外另行渲染产物面板');
 });

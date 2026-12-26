@@ -87,6 +87,8 @@ export const SA_TEXT = Object.freeze({
   groupReview: '待核对',
   groupRunning: '运行中',
   groupCompleted: '最近完成',
+  clearCompleted: '清空已完成',
+  hideCard: '隐藏这条',
   groupArchived: '已归档会话',
   groupSessions: '会话',
   approve: '批准继续',
@@ -420,6 +422,38 @@ export function withoutSuperAgentSessions(list, superAgentSessionId) {
   const sid = String(superAgentSessionId ?? '').trim();
   if (!sid) return rows.slice();
   return rows.filter((s) => String(s?.id ?? '') !== sid);
+}
+
+/**
+ * 「最近完成」里一条记录的隐藏键（0.43.0）：以「这张卡的内容」为身份——各步骤的 id + 状态 + 更新时间。
+ * 不能用 plan.updatedAt：任何一次给计划打补丁都会刷新它（每批唤醒把 wakeCount +1、结案时写 status），
+ * 隐藏掉的卡会自己冒回来。任务重新跑过（新任务 / 状态或时间变了）键才会变，卡片才再出现。
+ * 没有步骤时退回计划的完成时间；没有身份（id 为空）返回 ''，调用方不当键用。
+ * @param {{planId?: string|null, id?: string|null, finishedAt?: number|string|null, steps?: Array<{id?: string, status?: string, updatedAt?: number|string}>}} card
+ * @returns {string}
+ */
+export function completedDismissKey(card) {
+  const id = String(card?.planId || card?.id || '').trim();
+  if (!id) return '';
+  const steps = Array.isArray(card?.steps) ? card.steps : [];
+  const body = steps.length
+    ? steps.map((s) => `${String(s?.id ?? '')}:${String(s?.status ?? '')}:${Number(s?.updatedAt) || 0}`).join(',')
+    : `f${Number(card?.finishedAt) || 0}`;
+  return `${id}@${body}`;
+}
+
+/**
+ * 把隐藏键集合收窄到「当前还在最近完成里的记录」：被删掉 / 归档的 plan 不再占着 localStorage。
+ * 当前列表为空（模型还没加载）时原样返回，不误清。
+ * @param {Iterable<string>} keys
+ * @param {Array<object>} completed
+ * @returns {Set<string>}
+ */
+export function pruneDismissedKeys(keys, completed) {
+  const list = Array.isArray(completed) ? completed : [];
+  if (!list.length) return new Set(keys || []);
+  const live = new Set(list.map(completedDismissKey));
+  return new Set([...(keys || [])].filter((k) => live.has(k)));
 }
 
 /** 耗时文案（纯函数）：卡片上的「6 分钟」/「6m」这类 */

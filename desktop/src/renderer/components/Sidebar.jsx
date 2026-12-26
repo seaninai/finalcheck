@@ -10,8 +10,38 @@ import { MobileButton } from './MobilePanel.jsx';
 import SuperAgentToggle from './SuperAgentToggle.jsx';
 import { useSidebarSort } from './useSidebarSort.js';
 import { withoutSuperAgentSessions } from '../lib/orchestrator-view.mjs';
+import { SPLIT_MIME } from '../lib/split-view.mjs';
 
 const SESSION_PREVIEW = 5; // 每个工作区默认露出几条会话，其余走 Show more
+
+// 0.43.0 会话标题打字机（仿 fcloud TypedTitle）：AI 起的标题到达时逐字打出，
+// 让「第一句话 → AI 总结的名字」这个替换看得见。首次渲染不播（列表加载不闪），
+// prefers-reduced-motion 时直接显示。
+function TypedTitle({ text, className = '' }) {
+  const [shown, setShown] = useState(text);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const chars = [...String(text || '')];
+    if (reduce || chars.length === 0) { setShown(text); return undefined; }
+    let i = 0;
+    setShown('');
+    const step = Math.max(18, Math.min(45, 600 / chars.length));
+    const timer = setInterval(() => {
+      i += 1;
+      setShown(chars.slice(0, i).join(''));
+      if (i >= chars.length) clearInterval(timer);
+    }, step);
+    return () => clearInterval(timer);
+  }, [text]);
+  const typing = shown !== text;
+  return (
+    <span className={`${className} ${typing ? 'fc-title-typing' : ''}`} title={typing ? text : undefined}>
+      {shown}
+    </span>
+  );
+}
 
 function activateRow(event) {
   if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey
@@ -45,12 +75,16 @@ export default function Sidebar({
   setShowAllSessions, setShowArchived,
   onNewSession, onAddProject, onToggleProject, onOpenSession, onNewSessionInProject,
   onRemoveProject, onArchiveSession, onOpenRowMenu, onSettings, onMobileSettings,
+  // 0.43.0 分屏：会话行 hover 的 ⫴ → 把这条会话拉到当前对话右侧（点一下，或把 ⫴ 拖到对话区）
+  onSplitSession = null,
   // 0.42.1 Super-Agent：状态（主进程推）+ 副标题/徽标（App 算好）+ 点行 → 进独立整页（不再是右栏看板）
   superAgent = null, onOpenSuperAgent = null, superAgentSummary = null, superAgentProjectId = '',
   collapsed = false
 }) {
   // 总控会话彻底不出现在侧栏任何列表里（它只在左栏顶部那一行 + 独立整页里）
   const superAgentSessionId = String(superAgent?.sessionId || '');
+  // 手机网页不分屏（屏幕放不下两栏）：会话行不出 ⫴
+  const phone = typeof window !== 'undefined' && !!window.__FC_MOBILE__;
   // 折叠动画的性能约束（本仓踩过的坑）：
   // 侧栏有 backdrop-filter: blur()，宽度每变一帧就要重新卷积后面的像素；
   // 全屏玻璃跑无限动画那次实测稳定吃 11% CPU。
@@ -184,13 +218,27 @@ export default function Sidebar({
                     ? <Spinner size={13} className="text-ink/65" title={t('运行中')} />
                     : s.unread ? <span title={t('已完成')} className="w-1.5 h-1.5 rounded-full bg-jade" /> : null}
                 </span>
-                <span className="flex-1 min-w-0 truncate text-[12px]">{prettyTitle(s.title)}</span>
+                <TypedTitle text={prettyTitle(s.title)} className="flex-1 min-w-0 truncate text-[12px]" />
                 <span className="shrink-0 text-[10px] text-mute/50 tabular-nums group-hover:opacity-0 transition-opacity">{relTime(s.updatedAt)}</span>
-                <button title={s.archived ? t('恢复会话') : t('归档会话（历史与记忆保留，在 Archived 里可找回）')}
-                  onClick={(e) => { e.stopPropagation(); onArchiveSession(s, p.id); }}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded-md text-mute/40 opacity-0 group-hover:opacity-100 hover:text-goldSoft hover:bg-lift/[0.08] transition-opacity">
-                  {s.archived ? <IconUnarchive /> : <IconArchive />}
-                </button>
+                {/* hover 操作槽：⫴ 分屏 + 归档。
+                    ⫴ 是按钮（控件）——侧栏的拖动排序手势本来就不接管控件，所以它的原生拖拽不会和排序打架 */}
+                <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                  {onSplitSession && !phone && !s.archived && !sActive ? (
+                    <button type="button" draggable data-testid="sidebar-split" data-session-id={s.id}
+                      title={t('在右侧分屏打开')} aria-label={t('在右侧分屏打开')}
+                      onClick={(e) => { e.stopPropagation(); onSplitSession(s, p); }}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(SPLIT_MIME, s.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      className="cursor-grab p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">⫴</button>
+                  ) : null}
+                  <button title={s.archived ? t('恢复会话') : t('归档会话（历史与记忆保留，在 Archived 里可找回）')}
+                    onClick={(e) => { e.stopPropagation(); onArchiveSession(s, p.id); }}
+                    className="p-1 rounded-md text-mute/40 hover:text-goldSoft hover:bg-lift/[0.08] transition-colors">
+                    {s.archived ? <IconUnarchive /> : <IconArchive />}
+                  </button>
+                </span>
               </div>
             );
           };

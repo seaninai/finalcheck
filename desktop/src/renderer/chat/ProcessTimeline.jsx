@@ -11,16 +11,22 @@ import { timelineEntries } from '../lib/process-events.mjs';
 import { planTimelineWindow } from '../lib/timeline-window.mjs';
 import { useLanguage } from '../i18n/index.jsx';
 import { spawnAgentStepId, requestOpenStep } from '../lib/spawn-agent.mjs';
+
+// 0.43.0：时间线里的「在右栏打开」/「打开子代理过程」要知道步骤属于哪条会话——
+// 分屏那一栏的消息必须开进分屏自己的右栏。这里用 context 一次传下去，不用逐层加参数
+// （EntryList 还被 Super-Agent 气泡复用，那里没有 Provider → null，行为和以前一致）。
+const TimelineSession = React.createContext(null);
 import { toolImagePaths, fileNameOf, requestOpenArtifact } from '../lib/tool-images.mjs';
 
 /** 0.33.9 工具行里的图片文件名：点一下在右栏打开（悬停显示完整路径），不触发整行展开 */
 function ToolImageLinks({ paths }) {
+  const sessionId = React.useContext(TimelineSession);
   return (
     <span className="flex min-w-0 items-center gap-2.5">
       {paths.map((p) => (
         <span key={p} role="link" tabIndex={0} data-testid="tool-image-link" title={p}
-          onClick={(ev) => { ev.stopPropagation(); requestOpenArtifact(p); }}
-          onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); requestOpenArtifact(p); } }}
+          onClick={(ev) => { ev.stopPropagation(); requestOpenArtifact(p, sessionId); }}
+          onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); requestOpenArtifact(p, sessionId); } }}
           className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-ink/80 underline decoration-mute/30 underline-offset-[3px] transition-colors hover:text-goldSoft hover:decoration-goldSoft/60 focus-visible:outline-none focus-visible:text-goldSoft">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-jade/80">
             <rect x="3" y="4" width="18" height="16" rx="2.5" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9" />
@@ -227,6 +233,7 @@ function toolMeta(e) {
 
 /* 轻量子代理：任务 + 报告 + 打开右侧子代理面板看完整过程 */
 function SpawnAgentDetail({ e }) {
+  const sessionId = React.useContext(TimelineSession);
   let a = {};
   try { a = typeof e.args === 'string' ? JSON.parse(e.args) : (e.args || {}); } catch { /* 参数还在流式写入 */ }
   const r = e.result || {};
@@ -236,7 +243,7 @@ function SpawnAgentDetail({ e }) {
     <div className="space-y-2 text-[11px]">
       <div className="flex items-center gap-2 text-mute/60">
         <span className="badge text-[9px] bg-gold/10 text-goldSoft">{typeLabel}</span>
-        <button type="button" className="text-goldSoft hover:underline" onClick={() => requestOpenStep({ id: stepId, name: a.description || 'Agent', role: typeLabel })}>{t('打开子代理过程')}</button>
+        <button type="button" className="text-goldSoft hover:underline" onClick={() => requestOpenStep({ id: stepId, name: a.description || 'Agent', role: typeLabel, sessionId })}>{t('打开子代理过程')}</button>
       </div>
       {a.prompt ? <div className="text-ink/60 whitespace-pre-wrap break-words max-h-24 overflow-y-auto">{a.prompt}</div> : null}
       {r.error ? <div className="text-red-400/80">{humanizeToolError(r.error)}</div> : null}
@@ -454,7 +461,7 @@ function writeTimelineOpen(msg, open) {
   try { if (key) localStorage.setItem(TL_OPEN_PREFIX + key, open ? '1' : '0'); } catch { /* 忽略 */ }
 }
 
-export const ProcessTimeline = React.memo(function ProcessTimeline({ msg }) {
+export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessionId = null }) {
   const language = useLanguage();
   const [open, setOpen] = useState(() => readTimelineOpen(msg));
   const [page, setPage] = useState(null);
@@ -469,6 +476,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg }) {
 
   const live = !!streaming;
   const entryList = (
+    <TimelineSession.Provider value={sessionId}>
     <div data-testid="timeline-segment">
       {window.pages > 1 ? (
         <nav aria-label={t('过程记录分页')} className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-mute/70">
@@ -481,6 +489,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg }) {
       ) : null}
       <EntryList entries={visibleEntries} offset={window.start} cardInBody={!live && !msg.error} language={language} />
     </div>
+    </TimelineSession.Provider>
   );
 
   if (live) {

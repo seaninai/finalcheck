@@ -20,7 +20,7 @@ function normalizeUrl(input) {
   return raw;
 }
 
-export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = null }) {
+export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = null, isPanelOwner = true, onClaimPanel = null }) {
   const boxRef = useRef(null);
   const addrRef = useRef(null);
   const refreshSequence = useRef(0);
@@ -259,6 +259,10 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
 
   if (!visible) return null;
 
+  // 0.43.0：两条右栏并排时，原生网页画面同一时刻只能挂在其中一栏（主进程只有一个「当前画面会话」）。
+  // 不是当前归属的那一栏显示占位 + 一键切换，而不是一块看着像「网页没了」的空白。
+  const takeOverPanel = () => { void Promise.resolve(onClaimPanel?.()).catch(() => {}); };
+
   return (
     <div className="flex flex-col min-h-0 h-full">
       {/* 浏览器自己的标签条（与右栏的 tab 条是两层：这一层是"网页"） */}
@@ -333,12 +337,14 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
             {current.persistent ? t('长期保留') : t('无痕')}
           </span>
         )}
-        <button onClick={() => { void startPick(); }} disabled={!current || pickBusy || !!pick}
-          data-browser-comment
-          title={t('点评：在页面上点一下要改的元素，只改这一处')}
-          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none text-mute/80 hover:bg-lift/[0.06] hover:text-goldSoft disabled:opacity-40">
-          {pickBusy ? t('选元素…') : t('点评')}
-        </button>
+        {onComment ? (
+          <button onClick={() => { void startPick(); }} disabled={!current || pickBusy || !!pick}
+            data-browser-comment
+            title={t('点评：在页面上点一下要改的元素，只改这一处')}
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none text-mute/80 hover:bg-lift/[0.06] hover:text-goldSoft disabled:opacity-40">
+            {pickBusy ? t('选元素…') : t('点评')}
+          </button>
+        ) : null}
         <button onClick={() => { void openExternal(); }} title={t('在默认浏览器打开（当前网页）')}
           data-browser-external
           className="shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/60 hover:bg-lift/[0.06] hover:text-goldSoft">⧉</button>
@@ -347,6 +353,18 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
       {/* 这一块是浏览器画面的位置：主进程按它的 rect 画 WebContentsView。
           背景用语义色 bg-base（不是 white-alpha：浅色主题下白叠白会看不见边界）。 */}
       <div ref={boxRef} data-browser-box className="flex-1 min-h-0 relative bg-base">
+        {!isPanelOwner ? (
+          <div data-testid="browser-panel-not-owner"
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2.5 bg-base px-5 text-center">
+            <div className="text-[12px] leading-relaxed text-mute/60">
+              {t('网页画面正显示在另一栏（同一时刻只显示一栏的网页）')}
+            </div>
+            <button type="button" data-testid="browser-panel-claim" onClick={takeOverPanel}
+              className="rounded-lg border border-gold/40 px-3 py-1 text-[11.5px] text-goldSoft hover:bg-gold/15 transition-colors">
+              {t('把网页画面切到这一栏')}
+            </button>
+          </div>
+        ) : null}
         {tabs.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center text-[12px] text-mute/40">
             {t('在上面输入网址，或让 AI 打开一个网页')}

@@ -10,8 +10,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
-  SIDEBAR_WIDTH, MIN_MAIN_WIDTH, CLOSE_AT, MAX_PANEL_WIDTH,
-  maxRailWidth, planPanelLayout, clampPanelWidth, shouldClosePanel
+  SIDEBAR_WIDTH, MIN_MAIN_WIDTH, MIN_PANEL_WIDTH, CLOSE_AT, MAX_PANEL_WIDTH,
+  maxRailWidth, planPanelLayout, clampPanelWidth, shouldClosePanel, planTwoRailLayout
 } from '../desktop/src/renderer/lib/panel-layout.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
@@ -93,6 +93,96 @@ test('panel-layout: clamp 与 shouldClosePanel', () => {
   assert.equal(shouldClosePanel(400), false);
 });
 
+// ---------------------------------------------------------------- 0.43.0 每条会话自己的右栏（两条并排）
+
+test('panel-layout(双右栏): 预算 = 行宽 − 主对话最小宽 − 分屏宽；两条窄条都放不下就隐藏', () => {
+  // 行宽 1068（1280 窗口）、没分屏：预算 648
+  const bothCollapsed = planTwoRailLayout({
+    rowWidth: 1068, rails: [{ sessionId: 'm', collapsed: true }, { sessionId: 's', collapsed: true }]
+  });
+  assert.deepEqual(bothCollapsed.map((r) => r.width), [38, 38], '都折叠就是两条窄条');
+  assert.deepEqual(bothCollapsed.map((r) => r.hidden), [false, false]);
+  // 预算 40 < 76：两条都隐藏，状态留着，窗口拉宽再回来
+  const hidden = planTwoRailLayout({ rowWidth: MIN_MAIN_WIDTH + 40, rails: [{ sessionId: 'm' }, { sessionId: 's' }] });
+  assert.deepEqual(hidden.map((r) => r.hidden), [true, true]);
+  assert.deepEqual(hidden.map((r) => r.width), [0, 0]);
+});
+
+test('panel-layout(双右栏): 只开一栏 = 期望宽度，且给另一栏留出窄条', () => {
+  const r = planTwoRailLayout({
+    rowWidth: 1068,
+    rails: [{ sessionId: 'm', desired: 620 }, { sessionId: 's', collapsed: true }]
+  });
+  assert.equal(r[0].width, 648 - 38, '620 太宽 → 收到「预算 − 另一栏窄条」');
+  assert.equal(r[0].collapsed, false);
+  assert.deepEqual([r[1].width, r[1].collapsed], [38, true]);
+});
+
+test('panel-layout(双右栏): 两栏都开 —— 空间够就各给，够宽就都给到期望宽度', () => {
+  // 预算 648：两栏都开时每栏至少 300
+  const tight = planTwoRailLayout({ rowWidth: 1068, rails: [{ sessionId: 'm', desired: 620 }, { sessionId: 's', desired: 620 }] });
+  assert.deepEqual(tight.map((r) => [r.width, r.collapsed]), [[348, false], [300, false]]);
+  assert.equal(tight[0].width + tight[1].width + MIN_MAIN_WIDTH, 1068, '右栏 + 主对话正好铺满行宽');
+  // 预算 1240 左右（大窗口、没分屏）：都到期望宽度，多出来的空间留给对话
+  const roomy = planTwoRailLayout({ rowWidth: 2560 - 212, rails: [{ sessionId: 'm', desired: 620 }, { sessionId: 's', desired: 620 }] });
+  assert.deepEqual(roomy.map((r) => r.width), [620, 620]);
+});
+
+test('panel-layout(双右栏): 两栏都开但空间不够 → 只留聚焦那栏，另一栏收窄条', () => {
+  // 1706 窗口 + 分屏 620：预算 = 1494 − 420 − 620 = 454 < 600
+  const layout = planTwoRailLayout({
+    rowWidth: 1494, splitWidth: 620,
+    rails: [
+      { sessionId: 'm', desired: 620, focused: false },
+      { sessionId: 's', desired: 620, focused: true }
+    ]
+  });
+  assert.deepEqual(layout.map((r) => [r.width, r.collapsed]), [[38, true], [416, false]], '聚焦那栏拿预算 − 窄条');
+  const flipped = planTwoRailLayout({
+    rowWidth: 1494, splitWidth: 620,
+    rails: [
+      { sessionId: 'm', desired: 620, focused: true },
+      { sessionId: 's', desired: 620, focused: false }
+    ]
+  });
+  assert.deepEqual(flipped.map((r) => [r.width, r.collapsed]), [[416, false], [38, true]]);
+});
+
+test('panel-layout(双右栏): 连一栏都放不下（展开宽 < 300）→ 两栏都收窄条', () => {
+  const r = planTwoRailLayout({
+    rowWidth: 1068, splitWidth: 548,
+    rails: [{ sessionId: 'm', desired: 620 }, { sessionId: 's', collapsed: true }]
+  });
+  assert.deepEqual(r.map((x) => [x.width, x.collapsed]), [[38, true], [38, true]]);
+});
+
+test('panel-layout(双右栏): 穷举 —— 右栏永远不会把两块对话压到最小宽以下', () => {
+  for (let rowWidth = 760; rowWidth <= 2600; rowWidth += 20) {
+    for (const splitWidth of [0, 340, 460, 620]) {
+      for (const focus of ['m', 's']) {
+        for (const collapsed of ['none', 'both', 'one']) {
+          const rails = [
+            { sessionId: 'm', desired: 620, focused: focus === 'm', collapsed: collapsed === 'both' },
+            { sessionId: 's', desired: 620, focused: focus === 's', collapsed: collapsed === 'both' || collapsed === 'one' }
+          ];
+          const out = planTwoRailLayout({ rowWidth, splitWidth, rails });
+          const visible = out.filter((r) => !r.hidden);
+          const sum = visible.reduce((n, r) => n + r.width, 0);
+          // 右栏永远不超过「行宽 − 主对话最小宽 − 分屏宽」这块预算（预算为负时全部隐藏）
+          const budget = Math.max(0, rowWidth - MIN_MAIN_WIDTH - splitWidth);
+          assert.ok(sum <= budget + 1,
+            `row=${rowWidth} split=${splitWidth} collapsed=${collapsed}：右栏 ${sum} 超过预算 ${budget}`);
+          for (const r of visible) {
+            assert.ok(r.width >= (r.collapsed ? 38 : MIN_PANEL_WIDTH),
+              `row=${rowWidth}：展开的右栏必须 ≥ ${MIN_PANEL_WIDTH}（实际 ${r.width}）`);
+            if (!r.collapsed) assert.ok(r.width <= MAX_PANEL_WIDTH);
+          }
+        }
+      }
+    }
+  }
+});
+
 // ---------------------------------------------------------------- 接线检查
 
 test('panel: 两个面板都是纯并排（没有浮层、没有遮罩、没有 absolute 抽屉）', () => {
@@ -111,11 +201,16 @@ test('panel: 两个面板都是纯并排（没有浮层、没有遮罩、没有 
 });
 
 // 0.32.0：右栏变成多标签容器（产物 / 内嵌浏览器 / 子代理并存），它必须守住同一条并排纪律。
-test('panel: 右栏（RightRail）也是纯并排，且沿用统一的宽度策略', () => {
+test('panel: 右栏（RightRail）也是纯并排，宽度由 App 统一分配（0.43.0 两条右栏）', () => {
   const src = readFileSync(path.join(repoRoot, 'desktop/src/renderer/chat/RightRail.jsx'), 'utf8');
-  assert.match(src, /planPanelLayout/, 'RightRail 必须接布局策略（MIN_MAIN_WIDTH=420 不变）');
-  assert.match(src, /data-panel-mode="rail"/, 'RightRail 应为并排');
+  const app = readFileSync(path.join(repoRoot, 'desktop/src/renderer/App.jsx'), 'utf8');
+  // 0.43.0：窗口宽度与「正文最小宽」的统一策略搬到 App（planTwoRailLayout：两条右栏 + 两块对话一起分），
+  // RightRail 只按分配到的宽度渲染；上下限仍用统一常量，拖到头关闭仍走统一判定。
+  assert.match(app, /planTwoRailLayout\(/, 'App 必须用两条右栏的统一分配策略');
   assert.match(src, /shouldClosePanel/, 'RightRail 拖到头关闭要走统一判定');
+  assert.match(src, /MIN_PANEL_WIDTH/, '拖动下限用统一常量');
+  assert.match(src, /MAX_PANEL_WIDTH/, '拖动上限用统一常量');
+  assert.match(src, /data-panel-mode="rail"/, 'RightRail 应为并排');
   assert.ok(!/data-panel-scrim/.test(src), '右栏也不能有遮罩');
   assert.ok(!/isSheet/.test(src), '右栏不能有抽屉分支');
 });

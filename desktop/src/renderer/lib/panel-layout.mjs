@@ -76,3 +76,86 @@ export function clampPanelWidth({ windowWidth, width, sidebar = SIDEBAR_WIDTH, m
 export function shouldClosePanel(width) {
   return Math.round(Number(width) || 0) < CLOSE_AT;
 }
+
+/**
+ * 0.43.0「每个会话自己的右栏」：主对话与分屏各有**一列**右栏，并排同时可见（用户拍板）。
+ *
+ * 输入：
+ *   - rowWidth：主区总宽（窗口 − 侧栏），两条右栏和两块对话都住在这里面
+ *   - splitWidth：分屏对话宽度（0 = 没分屏）。主对话 minMain（420）与它都必须放得下
+ *   - rails：每条要显示的右栏 [{ sessionId, collapsed, desired, focused }]，最多两条
+ * 输出：每条渲染成什么 { sessionId, width, collapsed, hidden }
+ *
+ * 规则（宽窄都有界，绝不把对话压到最小宽以下）：
+ *   ① 两栏的显示预算 = rowWidth − minMain − splitWidth
+ *   ② 都折叠：各 38；放不下就隐藏
+ *   ③ 只开一栏：宽度 = min(期望, 预算 − 另一栏的窄条)；连 MIN_PANEL_WIDTH 都给不出 → 收成窄条
+ *   ④ 两栏都开：每栏至少 MIN_PANEL_WIDTH；预算不够 → 只留 focused 那条展开，另一条收窄条；
+ *      连一条都放不下 → 两条都收窄条；预算还不够窄条 → 隐藏
+ *   ⑤ 期望宽度一律先按 [MIN_PANEL_WIDTH, MAX_PANEL_WIDTH] 截断
+ * 纯函数，无 DOM 依赖。
+ * @param {{ rowWidth: number, mainMin?: number, splitWidth?: number, rails?: Array<{sessionId?: string|null, collapsed?: boolean, desired?: number, focused?: boolean}>}} o
+ * @returns {Array<{sessionId: any, width: number, collapsed: boolean, hidden: boolean}>}
+ */
+export function planTwoRailLayout({
+  rowWidth, mainMin = MIN_MAIN_WIDTH, splitWidth = 0, rails = []
+} = {}) {
+  const strip = 38;
+  const minRail = MIN_PANEL_WIDTH;
+  const cap = MAX_PANEL_WIDTH;
+  const list = (Array.isArray(rails) ? rails : [])
+    .slice(0, 2)
+    .map((r) => {
+      const want = Math.max(0, Math.round(Number(r?.desired) || 0));
+      return {
+        sessionId: r?.sessionId ?? null,
+        collapsed: r?.collapsed === true,
+        focused: r?.focused === true,
+        desired: Math.min(cap, Math.max(minRail, want > 0 ? want : 620))
+      };
+    });
+  if (!list.length) return [];
+  const row = Math.max(0, Math.round(Number(rowWidth) || 0));
+  const bud = Math.max(0, row - Math.max(0, Math.round(Number(mainMin) || 0)) - Math.max(0, Math.round(Number(splitWidth) || 0)));
+  const stripCount = list.length;
+  const out = (widths) => list.map((r, i) => ({
+    sessionId: r.sessionId,
+    width: widths[i].width,
+    collapsed: widths[i].collapsed,
+    hidden: widths[i].hidden
+  }));
+  // ⑤ 两条窄条都放不下 → 两条都隐藏（状态留着，窗口拉宽就回来）
+  if (bud < strip * stripCount) return out(list.map(() => ({ width: 0, collapsed: true, hidden: true })));
+  const expandedIdx = list.map((r, i) => (!r.collapsed ? i : -1)).filter((i) => i >= 0);
+  if (!expandedIdx.length) return out(list.map(() => ({ width: strip, collapsed: true, hidden: false })));
+  // ③ 只开一栏
+  if (expandedIdx.length === 1) {
+    const i = expandedIdx[0];
+    const allowed = bud - strip * (stripCount - 1);
+    if (allowed < minRail) return out(list.map((r) => ({ width: strip, collapsed: true, hidden: false })));
+    return out(list.map((r, j) => (j === i
+      ? { width: Math.min(r.desired, allowed), collapsed: false, hidden: false }
+      : { width: strip, collapsed: true, hidden: false })));
+  }
+  // ④ 两栏都开
+  if (bud >= minRail * 2) {
+    const [a, b] = list;
+    // 先满足 A（不超过「给 B 留足最小宽」），剩下的都给 B；B 用不完的余量留给对话
+    const aW = Math.min(a.desired, bud - minRail);
+    const bWant = Math.min(b.desired, bud - aW);
+    const bW = bWant >= minRail ? bWant : Math.min(b.desired, bud - minRail);
+    const aFinal = Math.min(a.desired, bud - bW);
+    return out([
+      { width: aFinal, collapsed: false, hidden: false },
+      { width: bW, collapsed: false, hidden: false }
+    ]);
+  }
+  // 预算不够两栏都开：只留 focused（都没标就留第一条），另一条收窄条
+  const keep = list.findIndex((r) => r.focused) >= 0 ? list.findIndex((r) => r.focused) : 0;
+  const allowed = bud - strip;
+  if (allowed < minRail) return out(list.map(() => ({ width: strip, collapsed: true, hidden: false })));
+  return out(list.map((r, j) => (j === keep
+    ? { width: Math.min(r.desired, allowed), collapsed: false, hidden: false }
+    : { width: strip, collapsed: true, hidden: false })));
+}
+

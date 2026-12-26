@@ -55,6 +55,8 @@ export const EN_SUPER_AGENT = {
   '待核对': 'Needs review',
   '运行中': 'Running',
   '最近完成': 'Recently completed',
+  '清空已完成': 'Clear completed',
+  '隐藏这条': 'Hide this',
   '已归档会话': 'Archived',
   '会话': 'Session',
   '批准继续': 'Approve & continue',

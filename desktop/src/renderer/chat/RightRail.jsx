@@ -9,8 +9,7 @@
 // 宽度策略沿用 panel-layout.mjs（MIN_MAIN_WIDTH = 420，用户拍板保持不变）；
 // 拖左边缘调宽、拖到头关闭、双击复位——与旧面板的手感一致。
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { useWindowWidth } from '../lib/use-window-width.mjs';
-import { planPanelLayout, clampPanelWidth, shouldClosePanel } from '../lib/panel-layout.mjs';
+import { shouldClosePanel, MIN_PANEL_WIDTH, MAX_PANEL_WIDTH } from '../lib/panel-layout.mjs';
 import { railTabLabel } from '../lib/rail-tabs.mjs';
 import { t } from '../i18n/core.mjs';
 import { baseName } from '../lib/app-helpers.mjs';
@@ -80,27 +79,40 @@ export function RightRail({
   // 0.33.9：用户自己开的标签（+ / 新标签页 / 文件 / 后台任务）
   onNewTab = null, onChooseLaunch = null, onOpenFile = null, onOpenStep = null, bgCount = 0,
   // 0.41.3：PDF 页码跟着右栏 tab 的 payload.pdfPage 走（切会话/切标签后从原来的页继续）
-  onArtifactPage = null
+  onArtifactPage = null,
+  // 0.43.0「每个会话自己的右栏」：一栏的宽度由 App 统一分配（两条右栏 + 两块对话要一起放得下），
+  // 这里不再自己按窗口算——拖动只报告「期望宽度」，实际渲染多宽听 App 的。
+  width = null, desired = 620, onDesiredWidth = null,
+  // 原生网页画面同一时刻只能挂在一栏上：不是当前画面所属栏 → 显示「切到这一栏」占位，而不是一块空白
+  isPanelOwner = true, onClaimPanel = null,
+  // 点这一栏（任何位置）→ 告诉 App「现在在操作这一栏」，两条右栏抢空间时优先给它
+  onFocusPane = null
 }) {
-  const [width, setWidth] = useState(() => {
+  const [localWidth, setLocalWidth] = useState(() => {
     const v = Number(localStorage.getItem('fc.railWidth'));
     return Number.isFinite(v) && v >= 300 ? v : 620;
   });
-  const widthRef = useRef(width);
-  useEffect(() => { widthRef.current = width; }, [width]);
-
-  const winW = useWindowWidth();
-  const layout = planPanelLayout({ windowWidth: winW, desiredWidth: width, sidebar: sidebarWidth });
-  const panelW = layout.width;
+  // 受控（App 传了 width）就用 App 的；没传（旧用法/测试）仍按自己的期望值
+  const controlled = typeof width === 'number' && Number.isFinite(width);
+  const widthRef = useRef(controlled ? width : localWidth);
+  useEffect(() => { widthRef.current = controlled ? width : localWidth; }, [controlled, width, localWidth]);
+  const panelW = controlled ? Math.max(38, Math.round(width)) : localWidth;
 
   const startDrag = (e) => {
     e.preventDefault();
+    onFocusPane?.();
     const startX = e.clientX;
     const startW = widthRef.current;
+    // 0.43.0：宽度被分配器封顶时（渲染宽 < 期望宽），继续往右拖不该偷偷把期望值攒大——
+    // 否则窗口一变宽，右栏会突然跳到那个攒出来的值。
+    const capped = controlled && Number(desired) > panelW + 1;
     const move = (ev) => {
       const raw = Math.max(0, startW + (startX - ev.clientX));
       if (shouldClosePanel(raw)) { cleanup(); onClose?.(); return; }
-      setWidth(clampPanelWidth({ windowWidth: winW, width: raw, sidebar: sidebarWidth }));
+      const next = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.round(raw)));
+      if (capped && next > panelW) return; // 已经封顶：右拖不动，也不记账
+      if (onDesiredWidth) onDesiredWidth(next);
+      else setLocalWidth(next);
     };
     const cleanup = () => {
       window.removeEventListener('mousemove', move);
@@ -108,7 +120,7 @@ export function RightRail({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-    const up = () => { cleanup(); localStorage.setItem('fc.railWidth', String(widthRef.current)); };
+    const up = () => { cleanup(); if (!onDesiredWidth) { try { localStorage.setItem('fc.railWidth', String(widthRef.current)); } catch { /* 隐私模式 */ } } };
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     window.addEventListener('mousemove', move);
@@ -156,6 +168,9 @@ export function RightRail({
   return (
     <aside
       ref={asideRef}
+      onPointerDownCapture={() => onFocusPane?.()}
+      data-testid="rail-pane"
+      data-rail-session={String(sessionId ?? '')}
       // 宽度走 transition（200ms，与 Sidebar 同一节奏）；折叠时收到 38px
       style={{
         width: railWidth,
@@ -168,7 +183,7 @@ export function RightRail({
       data-rail-animating={animating ? '1' : '0'}
       className="shrink-0 border-l border-edge bg-panel flex flex-col min-h-0 relative overflow-hidden"
     >
-      <div onMouseDown={collapsed ? undefined : startDrag} onDoubleClick={collapsed ? undefined : () => setWidth(620)}
+      <div onMouseDown={collapsed ? undefined : startDrag} onDoubleClick={collapsed ? undefined : () => (onDesiredWidth ? onDesiredWidth(620) : setLocalWidth(620))}
         title={collapsed ? '' : t('拖动调整宽度（拖到头关闭，双击复位）')}
         className={`group absolute left-0 top-0 h-full w-2 -ml-1 z-10 ${collapsed ? 'hidden' : 'cursor-col-resize'}`}>
         <div className="w-px h-full mx-auto bg-edge/70 group-hover:bg-gold/60 transition-colors" />
@@ -253,7 +268,9 @@ export function RightRail({
       {/* 内容区 */}
       <div className="flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={active?.kind || ''}>
         {hasBrowser && (
-          <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible} onPageTitle={onBrowserTitle} onComment={onComment} />
+          <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible}
+            onPageTitle={onBrowserTitle} onComment={onComment}
+            isPanelOwner={isPanelOwner} onClaimPanel={onClaimPanel} />
         )}
         {active?.kind === 'artifact' && (
           <RailArtifactPreview key={JSON.stringify([sessionId, active.key])}

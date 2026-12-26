@@ -69,41 +69,49 @@ namedTest('A4 browserRailOpen：重复通知（同 payload）→ rail 同一引�
 /* ---------------- B. App.jsx：两条通道都必须展开折叠的右栏 ---------------- */
 
 namedTest('B1 App：两条 browser-rail-open 通道都能把折叠的右栏展开', () => {
+  // 0.43.0：两条通道合到一个入口 showBrowserInRail（tab 落在事件自己那条会话的右栏），
+  // 入口里仍然按「折叠了就展开」处理。
+  assert.match(appSrc,
+    /const showBrowserInRail = \(sid, payload = \{\}\) => \{[\s\S]{0,700}?setRailCollapsedFor\(sid, false\)/,
+    'showBrowserInRail 里必须有「折叠了就展开」');
   // 通道 ①：agent-event
   assert.match(appSrc,
-    /if \(ev\.kind === 'browser-rail-open'\) \{\s*\n\s*if \(!sid \|\| activeIdRef\.current !== sid\) return;[\s\S]{0,900}?setRailCollapsed\(false\);/,
-    'agent-event 的 browser-rail-open 里必须有 setRailCollapsed(false)');
+    /if \(ev\.kind === 'browser-rail-open'\) \{\s*showBrowserInRail\(sid,/,
+    'agent-event 的 browser-rail-open 要走这个入口');
   // 通道 ②：onBrowserRailOpen（用户输网址 / 独立入口）
   assert.match(appSrc,
-    /onBrowserRailOpen\(\(p\) => \{[\s\S]{0,700}?setRailCollapsed\(false\);/,
-    'onBrowserRailOpen 回调里必须有 setRailCollapsed(false)');
+    /onBrowserRailOpen\(\(p\) => \{\s*showBrowserInRail\(p\?\.sessionId/,
+    'onBrowserRailOpen 也要走这个入口');
 });
 
-namedTest('B2 App：两处都用 browserRailOpen 判断要不要展开（不是凭感觉调 setRailCollapsed(false)）', () => {
+namedTest('B2 App：展开判定走 browserRailOpen 纯函数，折叠状态从 ref 读（不是凭感觉展开）', () => {
+  const needle = 'browserRailOpen(railNow, { collapsed: collapsedNow }).expand) setRailCollapsedFor(sid, false)';
   let n = 0;
-  const needle = "browserRailOpen(railRef.current, { collapsed: railCollapsedRef.current })";
   for (let i = appSrc.indexOf(needle); i >= 0; i = appSrc.indexOf(needle, i + 1)) n++;
-  assert.equal(n, 2, `两条通道都要走纯函数判定，实际 ${n} 处`);
-  assert.match(appSrc, /const railCollapsedRef = useRef\(railCollapsed\);/,
+  assert.equal(n, 1, `两条通道共用一个入口，判定只写一次，实际 ${n} 处`);
+  assert.match(appSrc, /const collapsedNow = collapsedInMap\(railCollapsedRef\.current, sid\);/,
     '事件回调读折叠状态必须走 ref（闭包里拿到的是旧值）');
-  assert.match(appSrc, /railCollapsedRef\.current = railCollapsed;/);
+  assert.match(appSrc, /const railCollapsedRef = useRef\(railCollapsedBy\);/);
+  assert.match(appSrc, /railCollapsedRef\.current = railCollapsedBy;/);
 });
 
-namedTest('B3 App：rail-open 前先把 rail 认领到当前会话（否则新建会话第一句就白开）', () => {
-  // useLayoutEffect([activeId]) 提交前 railSessionRef 还是上一个会话：
-  // 那时新加的 tab 会被当成旧会话的存档收走，再换成本会话的空 rail → 用户还是看不到。
-  assert.match(appSrc, /const claimRailForSession = \(sid\) => \{[\s\S]{0,600}?railSessionRef\.current = want;[\s\S]{0,200}?setRail\(railForSession\(/);
-  let n = 0;
-  const needle = 'claimRailForSession(activeIdRef.current);';
-  for (let i = appSrc.indexOf(needle); i >= 0; i = appSrc.indexOf(needle, i + 1)) n++;
-  assert.equal(n, 2, `两条通道都要先认领会话，实际 ${n} 处`);
-  // 认领后 railBelongsToSession 才会为真 —— 渲染条件不变
-  assert.match(appSrc, /const railBelongsToSession = railSessionRef\.current === activeId;/);
+namedTest('B3 App：browser-rail-open 只认「界面上真的显示着的会话」，tab 落进它自己那份右栏', () => {
+  // 0.43.0：右栏按会话存（railStoreRef），不再需要「切会话前先认领」——事件按 sessionId 直接写入对应的那一份，
+  // 不存在「新 tab 被当成旧会话的存档收走」。这里钉住等价的保护：事件会话必须显示在某一栏（主对话 / 分屏）。
+  assert.match(appSrc, /const paneOf = \(sid\) => \{[\s\S]{0,260}?activeIdRef\.current[\s\S]{0,160}?splitIdRef\.current/,
+    '要能判断会话显示在哪一栏');
+  assert.match(appSrc, /const showBrowserInRail = \(sid, payload = \{\}\) => \{\s*\n\s*if \(sid == null \|\| !paneOf\(sid\)\) return;/,
+    '后台会话不抢右栏');
+  assert.match(appSrc, /railUpdate\(sid, \(cur\) => ensureBrowserRailTab\(cur, payload\)\);/,
+    'tab 落进事件会话自己那份（不是当前挂着的那份）');
 });
 
-namedTest('B4 App：展开后 rail 有浏览器 tab 才会真的渲染右栏（渲染条件没被改坏）', () => {
-  assert.match(appSrc, /\{railBelongsToSession && shouldShowRail\(rail\) && page === 'chat' && \(\s*<RightRail\b/);
-  assert.match(appSrc, /const railBrowserShowing = currentRailTab\?\.kind === 'browser'\s*&& page === 'chat' && !railCollapsed;/);
+namedTest('B4 App：有浏览器 tab 才会渲染那一栏；不在显示浏览器页时把原生画面收掉', () => {
+  assert.match(appSrc, /\{mainRailSlot && !mainRailSlot\.hidden \? railView\(mainRailSlot\) : null\}/, '主对话那栏的渲染条件');
+  assert.match(appSrc, /\{splitRailSlot && !splitRailSlot\.hidden \? railView\(splitRailSlot\) : null\}/, '分屏那栏的渲染条件');
+  assert.match(appSrc, /const mainRailShown = page === 'chat' && activeId != null && shouldShowRail\(mainRail\);/);
+  assert.match(appSrc, /const mainBrowserShowing = page === 'chat' && mainRailTab\?\.kind === 'browser';/);
+  assert.match(appSrc, /const splitBrowserShowing = page === 'chat' && splitRailTab\?\.kind === 'browser';/);
 });
 
 /* ---------------- C. browser-use.mjs：shownInRail 必须是真值 ---------------- */

@@ -54,13 +54,19 @@ export default function SuperAgentPage({
   const [wakeBusy, setWakeBusy] = useState(false);
   const [wakeStream, setWakeStream] = useState(null);
   const [note, setNote] = useState('');
+  const [held, setHeld] = useState(false); // 队列被扣住（停止 / 报错后不自动发）
   const [approvingId, setApprovingId] = useState('');
+  // 手机网页：对话全屏，任务看板按需从右侧拉出（0.43.0；以前两栏并排把对话挤成一条）
+  const [boardOpen, setBoardOpen] = useState(false);
+  const phone = typeof window !== 'undefined' && !!window.__FC_MOBILE__;
 
   const saInputRef = useRef(null);
   const saModelMenuRef = useRef(null);
   const aliveRef = useRef(true);
   const pendingRef = useRef(false);
   const wakeBusyRef = useRef(false);
+  // 0.43.0：停止 / 报错收尾后把队列扣住，不再自动发下一条（和主对话同一规矩；以前点停止，排队的下一条立刻又起一轮）
+  const heldRef = useRef(false);
   const messagesRef = useRef([]);
   const queueRef = useRef([]);
   const sendNowRef = useRef(null);
@@ -68,6 +74,7 @@ export default function SuperAgentPage({
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { queueRef.current = queueItems; }, [queueItems]);
+  useEffect(() => { heldRef.current = held; }, [held]);
 
   const load = useCallback(async ({ force = false } = {}) => {
     if (!y?.sessions?.open || !sessionId) { setMessages([]); return; }
@@ -92,7 +99,7 @@ export default function SuperAgentPage({
   }, [y, sessionId]);
 
   const pumpQueue = useCallback(() => {
-    if (!aliveRef.current || pendingRef.current || wakeBusyRef.current) return;
+    if (!aliveRef.current || pendingRef.current || wakeBusyRef.current || heldRef.current) return;
     const list = queueRef.current;
     if (!list.length) return;
     const [head, ...rest] = list;
@@ -236,6 +243,7 @@ export default function SuperAgentPage({
       return;
     }
     setNote('');
+    const outcome = { held: false };
     pendingRef.current = true;
     setPending(true);
     try {
@@ -282,11 +290,13 @@ export default function SuperAgentPage({
         };
         return next;
       });
+      outcome.held = !!(r?.cancelled || r?.error);
       pendingRef.current = false;
       setPending(false);
       await load();
     } catch (e) {
       if (!aliveRef.current) return;
+      outcome.held = true;
       pendingRef.current = false;
       setPending(false);
       setMessages((prev) => {
@@ -304,7 +314,8 @@ export default function SuperAgentPage({
       pendingRef.current = false;
       if (aliveRef.current) {
         setPending(false);
-        setTimeout(() => pumpQueue(), 20);
+        setHeld(outcome.held);
+        if (!outcome.held) setTimeout(() => pumpQueue(), 20);
       }
     }
   }, [y, sessionId, sessCfg, planMode, load, pumpQueue]);
@@ -421,7 +432,7 @@ export default function SuperAgentPage({
   const anyBusy = pending || wakeBusy;
 
   return (
-    <div data-testid="sa-page" className="flex-1 min-h-0 flex flex-col overflow-hidden">
+    <div data-testid="sa-page" className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       <div className="shrink-0 flex items-center gap-2.5 px-5 h-14 border-b border-edge/60">
         {avatar
           ? <img src={avatar} alt="" className="w-8 h-8 shrink-0 rounded-full object-cover" />
@@ -432,6 +443,13 @@ export default function SuperAgentPage({
             {t(SA_TEXT.workspaces, { n: workspaces })}
           </div>
         </div>
+        {phone ? (
+          <button type="button" data-testid="sa-mobile-board-open" onClick={() => setBoardOpen(true)}
+            title={t(SA_TEXT.progressTitle)}
+            className="shrink-0 rounded-lg border border-lift/[0.1] px-2.5 py-1.5 text-[11.5px] text-mute/75 hover:text-ink/90 hover:border-lift/[0.18] transition-colors">
+            ☰ {t(SA_TEXT.progressTitle)}
+          </button>
+        ) : null}
         <label className="shrink-0 flex items-center gap-2 text-[12px] text-mute/70">
           <span>{t(SA_TEXT.autoWatch)}</span>
           <button type="button" role="switch" aria-checked={enabled}
@@ -448,7 +466,7 @@ export default function SuperAgentPage({
           {t(SA_TEXT.dashboardUnavailable)}
         </div>
       ) : (
-        <div className="flex-1 min-h-0 flex">
+        <div className="relative flex-1 min-h-0 flex">
           <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
             <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 space-y-5">
               {displayMessages.length === 0 ? (
@@ -482,20 +500,41 @@ export default function SuperAgentPage({
               setDragging={setDragging} setMenu={setMenu} setProviderMenu={setProviderMenu} setEffortPos={setEffortPos}
               setSessCfg={setSessCfg} setCfg={setCfg || (() => {})} setPermMode={setPermMode || (() => {})}
               cancelEdit={() => {}} chooseSlash={chooseSlash} decideApproval={() => {}}
-              steerQueueItem={() => {}} moveQueueItemToInput={moveQueueItemToInput}
+              moveQueueItemToInput={moveQueueItemToInput}
               removeQueueItem={removeQueueItem} sendQueueItemNow={sendQueueItemNow}
-              queueHeld={false}
+              queueHeld={queueItems.length > 0 && held}
               send={() => void send()} stop={stop}
               onGoSettings={onGoSettings || (() => {})}
             />
           </section>
 
-          <SuperAgentBoard
-            model={model} error={error} approvingId={approvingId}
-            onApprove={approve} onComplete={complete} onOpenTaskSession={onOpenTaskSession}
-          />
+          {!phone ? (
+            <SuperAgentBoard
+              model={model} error={error} approvingId={approvingId}
+              onApprove={approve} onComplete={complete} onOpenTaskSession={onOpenTaskSession}
+            />
+          ) : null}
         </div>
       )}
+
+      {/* 手机：看板按需盖住**整页**（含顶栏）。以前只盖正文区，顶栏还露在上面，
+          手机上就变成两条标题栏上下叠着，白占一截屏幕（真机自检量出来的）。 */}
+      {phone && boardOpen ? (
+        <div data-testid="sa-mobile-board" className="absolute inset-0 z-30 flex flex-col bg-base">
+          <div className="shrink-0 flex items-center gap-2 px-3 h-12 border-b border-edge/60">
+            <button type="button" data-testid="sa-mobile-board-close" onClick={() => setBoardOpen(false)}
+              aria-label={t(SA_TEXT.back)}
+              className="p-1.5 rounded-lg text-mute/70 hover:text-ink hover:bg-lift/[0.06] transition-colors">←</button>
+            <span className="text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</span>
+          </div>
+          <SuperAgentBoard
+            fullWidth hideTitle
+            model={model} error={error} approvingId={approvingId}
+            onApprove={approve} onComplete={complete}
+            onOpenTaskSession={(sid, pid) => { setBoardOpen(false); onOpenTaskSession?.(sid, pid); }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

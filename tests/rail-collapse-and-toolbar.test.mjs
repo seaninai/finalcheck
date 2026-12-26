@@ -94,12 +94,15 @@ test('折叠: 与 ✕（清空所有标签）是两个分开的操作，且用�
     '两个按钮要有分隔线与左边隔开');
 });
 
-test('折叠: 状态持久化（重开 FC 还是折叠着的）', () => {
-  assert.match(appSrc, /localStorage\.getItem\('fc\.railCollapsed'\) === '1'/, '读回');
-  assert.match(appSrc, /localStorage\.setItem\('fc\.railCollapsed', railCollapsed \? '1' : '0'\)/, '写回');
+test('折叠: 状态持久化（每个会话各自记，重开 FC 还是折叠着的）', () => {
+  // 0.43.0：两条右栏各有一份折叠状态，按 sessionId 记在本机（以前是一个全局开关）
+  assert.match(appSrc, /localStorage\.getItem\('fc\.railCollapsedBy'\)/, '读回（按会话）');
+  assert.match(appSrc, /localStorage\.setItem\('fc\.railCollapsedBy', JSON\.stringify\(railCollapsedBy\)\)/, '写回（按会话）');
+  assert.match(appSrc, /localStorage\.getItem\('fc\.railCollapsed'\) === '1'/, '老版本全局开关要迁移（老用户升级后不会突然全展开）');
 });
 
-test('折叠: 传给 RightRail 的两个 prop 都接上了', () => {
-  assert.match(appSrc, /<RightRail\s*\n\s*rail=\{rail\}\s*\n\s*collapsed=\{railCollapsed\}\s*\n\s*onToggleCollapsed=\{setRailCollapsed\}/,
-    'App 必须把折叠状态与切换回调传下去');
+test('折叠: 传给 RightRail 的折叠状态与切换回调都接上了（两条右栏各一份）', () => {
+  assert.match(appSrc, /collapsed=\{slot\.collapsed\}/, 'App 必须把折叠状态传下去');
+  assert.match(appSrc, /onToggleCollapsed=\{\(v\) => \{\s*setRailCollapsedFor\(slot\.sessionId, v\);\s*setFocusedPane\(slot\.key\);/,
+    '折叠切换按会话落库，并把空间焦点给这一栏');
 });

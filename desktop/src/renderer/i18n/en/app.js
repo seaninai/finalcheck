@@ -277,4 +277,15 @@ export const EN_APP = {
   '界面出错了': 'Something broke in the interface',
   '重新加载界面': 'Reload the interface',
   '出错信息已写入日志，重新加载后可以继续使用。': 'The error was written to the log; reload to continue.',
+  // 0.43.0 分屏（把另一条会话拉到当前对话右侧）
+  '分屏': 'Split view',
+  '切换为主会话': 'Swap with main chat',
+  '关闭分屏': 'Close split view',
+  '在右侧分屏打开': 'Open side by side',
+  '并排打开（分屏）': 'Open side by side',
+  '松开，在右侧分屏打开': 'Drop to open side by side',
+  // 0.43.0 每个会话自己的右栏（两条右栏并排）
+  '打开这条会话自己的右侧栏': 'Open this session\'s own right panel',
+  '网页画面正显示在另一栏（同一时刻只显示一栏的网页）': 'The live web page is shown in the other pane (only one pane shows the page at a time)',
+  '把网页画面切到这一栏': 'Move the web page to this pane',
 };

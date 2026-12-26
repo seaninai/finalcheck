@@ -864,3 +864,27 @@ body.fc-cu-mini { overflow-x: hidden; }
 body.fc-cu-mini main.chat-veil, body.fc-cu-mini main.chat-veil * { min-width: 0; }
 body.fc-cu-mini [data-testid="message-scroll"] { padding: 10px 10px 8px; }
 body.fc-cu-mini [data-testid="message-scroll"] * { overflow-wrap: anywhere; }
+
+/* ---- 0.43.0 会话标题打字机（仿 fcloud TypedTitle）：AI 起的标题到达时逐字打出 ----
+   只在文字还在增长时显示光标；打完自动消失（.fc-title-typing 由组件按 typing 加/去）。 */
+.fc-title-typing::after {
+  content: '▍';
+  margin-left: 1px;
+  color: rgb(var(--fc-gold) / 0.9);
+  animation: fc-title-caret 1s steps(1, end) infinite;
+}
+@keyframes fc-title-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .fc-title-typing::after { animation: none; }
+}
+
+/* ---- 0.43.0 分屏：面板显不显示由「主对话 + 分屏」这一行的宽度决定（容器驱动，不看窗口宽度） ----
+   .fc-chat-row 是容器查询的容器：行宽 ≥ 760（主对话最小 420 + 分屏最小 340）才显示分屏面板。
+   主窗最小宽 980 − 侧栏 212 = 768，所以桌面上一开就能看见；只有右栏展开把这一行挤窄时才隐藏。
+   隐藏时面板 display:none，但组件不卸载——排队消息、进行中的回合都保留，拉宽自动回来。
+   :not(.hidden) 是给 App 的「离开对话页先藏起来」留的口子（那边只加 .hidden，优先级更低，不加会被 flex 盖住）。 */
+.fc-chat-row { container-type: inline-size; }
+.fc-split-pane { display: none; }
+@container (min-width: 760px) {
+  .fc-split-pane:not(.hidden) { display: flex; }
+}

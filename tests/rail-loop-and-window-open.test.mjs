@@ -68,10 +68,10 @@ test('A3 App：两条 browser-rail-open 通道都走 ensureBrowserRailTab（不�
   let n = 0;
   for (let i = appSrc.indexOf(needle); i >= 0; i = appSrc.indexOf(needle, i + 1)) n++;
   assert.equal(n, 0, '不得再有「无条件切到浏览器」的写法');
-  let m = 0;
-  const ensureNeedle = 'ensureBrowserRailTab(cur';
-  for (let i = appSrc.indexOf(ensureNeedle); i >= 0; i = appSrc.indexOf(ensureNeedle, i + 1)) m++;
-  assert.ok(m >= 2, `至少两处（agent-event 通道 + 用户输网址通道）要走 ensure，实际 ${m} 处`);
+  // 0.43.0：两条通道合到一个入口 showBrowserInRail，入口里用 ensure（有浏览器 tab 时不抢走用户正在看的产物）
+  assert.match(appSrc, /railUpdate\(sid, \(cur\) => ensureBrowserRailTab\(cur, payload\)\);/);
+  assert.match(appSrc, /if \(ev\.kind === 'browser-rail-open'\) \{\s*showBrowserInRail\(sid,/);
+  assert.match(appSrc, /onBrowserRailOpen\(\(p\) => \{\s*showBrowserInRail\(p\?\.sessionId/);
 });
 
 /* ---------------- ① 死循环：三方约束 ---------------- */

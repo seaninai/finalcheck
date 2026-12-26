@@ -27,9 +27,12 @@ test('隐藏约束: BrowserPane 的不可见和卸载都按会话通知宿主，
 });
 
 test('隐藏约束: App 层兜底覆盖切会话、切视图和折叠', () => {
-  assert.match(appSrc, /const currentRailTab = railBelongsToSession \? activeRailTab\(rail\) : null;/);
-  assert.match(appSrc, /const railBrowserShowing = currentRailTab\?\.kind === 'browser'\s*&& page === 'chat' && !railCollapsed;/);
-  assert.match(appSrc, /if \(railBrowserShowing\) return;\s*void y\?\.railVisible\?\.\(false, activeId\)/);
+  // 0.43.0：两列右栏（主对话 / 分屏）各有一条兜底；哪一栏不显示浏览器页时都必须把原生画面收掉
+  assert.match(appSrc, /const mainRailTab = mainRailSlot && !mainRailSlot\.hidden && !mainRailSlot\.collapsed \? activeRailTab\(mainRailSlot\.rail\) : null;/);
+  assert.match(appSrc, /const mainBrowserShowing = page === 'chat' && mainRailTab\?\.kind === 'browser';/);
+  assert.match(appSrc, /const splitBrowserShowing = page === 'chat' && splitRailTab\?\.kind === 'browser';/);
+  assert.match(appSrc, /if \(mainBrowserShowing \|\| activeId == null\) return;\s*void y\?\.railVisible\?\.\(false, activeId\)/);
+  assert.match(appSrc, /if \(splitBrowserShowing \|\| splitId == null\) return;\s*void y\?\.railVisible\?\.\(false, splitId\)/);
 });
 
 test('隐藏约束: 折叠态与动画期间画面都必须隐藏（不能留着网页盖住对话区）', () => {

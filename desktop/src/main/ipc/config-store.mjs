@@ -5,6 +5,7 @@ import { resolveModel, modelIdsOf, pickUsableProvider } from '../model-config.mj
 import { setLanguage, resolveLanguage, t } from '../../renderer/i18n/core.mjs';
 import { testProviderConnection } from '../provider-test.mjs';
 import { summarizeChunked, requestSignal, readChatText, summarizeHttpError, DEFAULT_REQUEST_TIMEOUT_MS } from '../summarize-core.mjs';
+import { TITLE_SYSTEM_PROMPT, cleanSessionTitle } from '../session-title.mjs';
 
 // 配置 schema v2：{ providers: [{ id, name, baseUrl, apiFormat, apiKey, models, enabled }], activeProviderId }
 // 兼容旧单供应商形状 { baseUrl, apiKey, model } → 映射为一个 provider
@@ -169,10 +170,16 @@ export function createConfigStore({ app, getDataRoot, engineUrl }) {
     return summarizeChunked({ text, ask, maxChars, raw });
   }
 
-  // 会话标题（dsh 式 AI 命名）：首轮结束后用一句短 prompt 生成，失败就保留第一条消息当标题
+  // 会话标题（dsh 式 AI 命名，0.43.0 对齐 fcloud 2.8.0）：首条消息发出后并行起名。
+  // 用户报的「会话命名不是 AI 总结的名字，一直是我的第一句话」有三个成因，这里一起修：
+  //   · max_tokens 只有 200：推理模型先把预算烧在思考上，正文标题拿不到 → 给足 4096 + 60 秒上限；
+  //   · 请求是非流式的：思考型模型在部分网关上非流式只回推理、正文为空（0.27 摘要踩过同一个坑）
+  //     → 改成流式，用 readChatText 读（它同时兼容 SSE 和普通 JSON）；
+  //   · 带了 temperature: 0.2：主对话的请求从不带，OpenAI 官方推理模型会直接 400 拒掉 → 去掉。
+  // 失败仍保留临时标题，命名永不挡住对话。
   async function generateSessionTitle(prov, { user, assistant } = {}) {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 15000);
+    const timer = setTimeout(() => ctl.abort(), 60000);
     try {
       const res = await fetch(prov.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
         method: 'POST',
@@ -181,22 +188,18 @@ export function createConfigStore({ app, getDataRoot, engineUrl }) {
           model: firstModelId(prov),
           messages: [
             // 标题语言跟随对话本身（不看界面语言）
-            { role: 'system', content: '你负责给对话起标题：概括用户要做什么，使用与用户消息相同的语言，长度不超过 12 个汉字或 6 个英文单词；只输出标题本身，不要引号、不要句号、不要解释。' },
+            { role: 'system', content: TITLE_SYSTEM_PROMPT },
             { role: 'user', content: `用户：${String(user || '').slice(0, 600)}\n\n助手：${String(assistant || '').slice(0, 600)}` }
           ],
-          max_tokens: 200, // 推理模型会先把预算烧在思考上，给足才拿得到正文标题
-          temperature: 0.2,
-          stream: false
+          max_tokens: 4096, // 推理模型会先思考再出正文；预算给足才拿得到标题
+          // 不带 temperature：主对话的请求也不带（按供应商默认）。OpenAI 官方的推理模型会拒绝
+          // 非默认 temperature（400），那样标题就拿不到——又退回「标题是第一句话」。
+          stream: true
         }),
         signal: ctl.signal
       });
       if (!res.ok) return null;
-      const j = await res.json();
-      const title = String(j?.choices?.[0]?.message?.content || '')
-        .replace(/^["'「『《（(]+|["'」』》）)]+$/g, '')
-        .replace(/[。.!！?？\n\r]+$/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const title = cleanSessionTitle(await readChatText(res));
       return title ? title.slice(0, 24) : null;
     } catch {
       return null;

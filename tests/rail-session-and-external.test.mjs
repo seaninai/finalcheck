@@ -28,11 +28,17 @@ const paneSrc = readFileSync(path.join(repoRoot, 'desktop/src/renderer/chat/Brow
 
 /* ---------------- ① 右栏跟会话走 ---------------- */
 
-test('① 右栏按会话隔离：切走存档 + 换入目标会话的右栏（不是只清子代理 tab）', () => {
-  assert.match(appSrc, /const railBySessionRef = useRef\(new Map\(\)\);/, '要按会话存右栏快照');
-  assert.match(appSrc, /railBySessionRef\.current\.set\(String\(prev\), snapshotRail\(railRef\.current\)\);/, '切走时存档旧会话');
-  assert.match(appSrc, /setRail\(railForSession\(activeId == null \? null : railBySessionRef\.current\.get\(String\(activeId\)\)\)\);/, '切回时恢复');
-  // 反例：旧写法（只清子代理 tab、其它留着）不能再出现
+test('① 右栏按会话隔离：存在 store 里（sessionId → rail），两个视图各读自己那份', () => {
+  // 0.43.0：从「一条会跟随会话的 rail + 切走存档/切回恢复」改成「按会话存、两个视图各读自己那份」。
+  // 等价保护：写入只动这条会话的键；切会话不再搬数据；删会话要清掉它那份。
+  assert.match(appSrc, /const railStoreRef = useRef\(new Map\(\)\);/, '要按会话存右栏');
+  assert.match(appSrc, /const railFor = \(sid\) => railForSession\(railStoreRef\.current\.get\(railKeyOf\(sid\)\) \|\| null\);/);
+  assert.match(appSrc, /const railUpdate = useCallback\(\(sid, fn\) => \{[\s\S]{0,600}?railStoreRef\.current\.set\(key, next\);/, '写入只动这条会话的键');
+  assert.match(appSrc, /const splitRailObj = splitId \? railFor\(splitId\) : null;/, '分屏那栏读分屏会话自己的那份');
+  assert.match(appSrc, /railStoreRef\.current\.delete\(railKeyOf\(s\.id\)\);/, '会话删了，右栏也清');
+  // 反例：旧的「切走存档 + 换入」与「只清子代理 tab」写法都不能再出现
+  assert.ok(!/railBySessionRef\.current\.set\(String\(prev\), snapshotRail/.test(appSrc),
+    '切会话不再搬数据（各存各的，谁也不会覆盖谁）');
   assert.ok(!/setRail\(\(cur\) => pruneForSession\(cur, activeId\)\.rail\);/.test(appSrc),
     '旧的「只清子代理 tab」写法必须消失（那正是用户说"以后不要再犯"的 bug）');
 });

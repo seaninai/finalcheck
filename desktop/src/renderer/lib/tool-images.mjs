@@ -45,6 +45,7 @@ export function fileNameOf(p) {
   return String(p || '').split(/[\\/]/).pop() || String(p || '');
 }
 
-export function requestOpenArtifact(path) {
-  try { window.dispatchEvent(new CustomEvent(OPEN_ARTIFACT_EVENT, { detail: { path: String(path || '') } })); } catch { /* 非浏览器环境 */ }
+export function requestOpenArtifact(path, sessionId = null) {
+  // 0.43.0：带上消息所属的会话——分屏那一栏的产物要落进分屏自己的右栏，不能按「当前会话」猜
+  try { window.dispatchEvent(new CustomEvent(OPEN_ARTIFACT_EVENT, { detail: { path: String(path || ''), sessionId: sessionId == null ? null : String(sessionId) } })); } catch { /* 非浏览器环境 */ }
 }

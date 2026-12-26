@@ -8,12 +8,16 @@
 // 估算前缀缓存命中——假网关也能量出「缓存有没有被打断」。
 import http from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { TITLE_SYSTEM_PROMPT } from '../../desktop/src/main/session-title.mjs';
 
 /** 请求分类：主 agent / 子代理 / 压缩摘要 / 起标题 */
 export function classifyRequest(body) {
   const msgs = Array.isArray(body?.messages) ? body.messages : [];
   const sys = String(msgs.find((m) => m?.role === 'system')?.content ?? '');
-  if (body?.stream !== true) return /起标题/.test(sys) ? 'title' : 'summary';
+  // 起标题要先认，且不看 stream：0.43.0 起起名请求也是流式的（推理型网关非流式拿不到正文），
+  // 按提示词认才不会把它混进「主请求」——它会先于对话请求到达，测试里的「第一条主请求」就读错了对象。
+  if (sys.includes(TITLE_SYSTEM_PROMPT) || /起标题/.test(sys)) return 'title';
+  if (body?.stream !== true) return 'summary';
   // 0.27：压缩摘要复用主对话前缀（流式），最后一条 user 消息以「[压缩上下文]」开头
   const last = msgs[msgs.length - 1];
   if (last?.role === 'user' && String(last.content ?? '').startsWith('[压缩上下文]')) return 'summary';

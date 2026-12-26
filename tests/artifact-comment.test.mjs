@@ -89,7 +89,7 @@ test('点评可以累计：chip 在主输入框上方、可删、和正文一起
   assert.match(app, /\.\.\.comments\.map\(\(c\) => c\.text\)/, '点评正文并入最终消息');
   assert.match(app, /comments\.flatMap\(\(c\) => \(Array\.isArray\(c\.previews\) \? c\.previews : \(c\.preview \? \[c\.preview\] : \[\]\)\)\)/, '点评截图（previews 数组）并入附件——以前读 c.preview 是 undefined，截图根本没进 [附件] 清单');
   assert.match(app, /if \(comments\.length\) setCommentsBySession/, '发送后清空待发送点评');
-  assert.match(app, /onComment={addComment}/);
+  assert.match(app, /onComment=\{slot\.key === 'main' \? addComment : null\}/, '点评接在主对话那一栏（分屏栏不接）');
 });
 
 test('点评按钮是「加入对话」，不是立即发送', () => {

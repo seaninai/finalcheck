@@ -140,7 +140,7 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
             />
             {hasEntries ? (
               <button type="button" onClick={() => setStepsOpen((v) => !v)} aria-expanded={stepsOpen}
-                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-lift/[0.08] bg-lift/[0.035] px-2 py-0.5 text-[11px] text-mute/70 hover:text-ink/90 hover:border-lift/[0.15] transition-colors tabular-nums">
+                className="shrink-0 inline-flex items-center gap-1 text-[11px] text-mute/70 hover:text-ink/90 transition-colors tabular-nums">
                 <span>{stepsOpen ? t(SA_TEXT.hideSteps) : t(SA_TEXT.liveStepCount, { n: act.stepCount || act.entries.length })}</span>
                 <span aria-hidden="true" className={`text-[9px] transition-transform duration-150 ${stepsOpen ? 'rotate-180' : ''}`}>▾</span>
               </button>
