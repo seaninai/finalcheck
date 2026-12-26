@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.43.2] - 2026-12-26
+
+### Fixed
+
+- HTML artifacts now open in the right-rail built-in browser again instead of jumping to the system browser; styles, scripts and images from the same folder and subfolders still load correctly, and opening in the system browser remains available manually.
+
+### Improved
+
+- Interface motion and feedback polished across the right rail, message list, sidebar, composer, settings and dialogs for a smoother, more consistent feel.
+- Internal refactoring split several oversized files so future maintenance and fixes are faster, with no behavior changes.
+
 ## [0.43.1] - 2026-12-26
 
 ### Improved
