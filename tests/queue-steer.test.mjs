@@ -1,24 +1,10 @@
 // 排队 + Steer：队列纯函数单测 + agent-service 工具循环内注入 Steer 的集成单测
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { runAgentTurn } from '../desktop/src/main/agent-service.mjs';
+import * as queueSteer from '../desktop/src/renderer/lib/queue-steer.mjs';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-// App.jsx 是 JSX，Node 不能直接 import；队列纯函数用标记段隔离，单测按标记提取后求值。
-// 改动这段时保持「无副作用、无 React、无 JSX」，否则这里会直接失败提醒。
-function loadQueueHelpers() {
-  const src = readFileSync(path.join(repoRoot, 'desktop', 'src', 'renderer', 'App.jsx'), 'utf8');
-  const m = src.match(/\/\* QUEUE-HELPERS-BEGIN \*\/([\s\S]*?)\/\* QUEUE-HELPERS-END \*\//);
-  assert.ok(m, 'App.jsx 必须保留 QUEUE-HELPERS-BEGIN/END 标记段');
-  const factory = new Function(`${m[1]}\nreturn { enqueue, takeNext, removeById, moveToInput };`);
-  return factory();
-}
-
-const Q = loadQueueHelpers();
+const Q = queueSteer;
 const msg = (id, text) => ({ id, text, pasted: [], previews: [] });
 
 test('queue: enqueue 追加到队尾（FIFO 不插队、不改原数组）', () => {
@@ -78,26 +64,8 @@ test('queue: moveToInput 取回编辑——文本与附件一并带回并从队�
 
 /* ---------- Steer：消息立刻上屏 + 中断当前回合 + 用同一条消息重开一回合 ---------- */
 
-// Steer 的状态迁移同样在 App.jsx 里用标记段隔离（无 React/无副作用），提取后单测。
-function loadSteerHelpers() {
-  const src = readFileSync(path.join(repoRoot, 'desktop', 'src', 'renderer', 'App.jsx'), 'utf8');
-  const m = src.match(/\/\* STEER-HELPERS-BEGIN \*\/([\s\S]*?)\/\* STEER-HELPERS-END \*\//);
-  assert.ok(m, 'App.jsx 必须保留 STEER-HELPERS-BEGIN/END 标记段');
-  const factory = new Function(`${m[1]}\nreturn { steerMessageText, insertUserBubble, planSteer };`);
-  return factory();
-}
-
-// 队列泵闸门 / 停止看门狗：同样按标记段提取（纯函数）。
-function loadPumpHelpers() {
-  const src = readFileSync(path.join(repoRoot, 'desktop', 'src', 'renderer', 'App.jsx'), 'utf8');
-  const m = src.match(/\/\* PUMP-HELPERS-BEGIN \*\/([\s\S]*?)\/\* PUMP-HELPERS-END \*\//);
-  assert.ok(m, 'App.jsx 必须保留 PUMP-HELPERS-BEGIN/END 标记段');
-  const factory = new Function(`${m[1]}\nreturn { turnOutcomeOf, canAutoPump, holdsQueue, expiredStopping, STOPPING_WATCHDOG_MS };`);
-  return factory();
-}
-const P = loadPumpHelpers();
-
-const S = loadSteerHelpers();
+const P = queueSteer;
+const S = queueSteer;
 // 复刻 sendOnce 组装 wire history 的过滤条件：占位气泡必须被过滤掉（否则真实消息 + 占位 = 两条）
 const wireOf = (msgs) => msgs
   .filter((m) => !m.error && !m.local && !m.steer && (m.role === 'user' || m.role === 'assistant'))
