@@ -58,7 +58,7 @@ function artifactChip(a, activePath, onOpen) {
   const isImg = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'].includes(ext);
   return (
     <button key={a.path} onClick={() => onOpen(a.path)} title={a.path}
-      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-mono transition-colors ${activePath === a.path ? 'bg-gold/12 text-goldSoft' : 'bg-lift/[0.035] text-mute hover:bg-lift/[0.06] hover:text-goldSoft'}`}>
+      className={`fc-btn-press inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-mono ${activePath === a.path ? 'bg-gold/12 text-goldSoft' : 'bg-lift/[0.035] text-mute hover:bg-lift/[0.06] hover:text-goldSoft'}`}>
       <span className="text-goldDeep">{isImg ? '▣' : ext === '.html' || ext === '.htm' ? '◇' : VIDEO_RE.test(ext) ? '▶' : SLIDES_RE.test(ext) ? '▦' : '▤'}</span>
       <span className="max-w-[220px] truncate text-ink/85">{a.name}</span>
       {a.added != null ? <span className="text-jade">+{a.added}</span> : null}
@@ -82,7 +82,7 @@ export function ArtifactChips({ artifacts, activePath, onOpen }) {
           {/* 分组条只是计数按钮：收起态 DOM 不渲染任何 chip / 图片标签，点开才展开 N 个 chip */}
           <button onClick={() => setShotsOpen((v) => !v)}
             title={group.expanded ? t('收起检查截图') : t('展开检查截图（AI 自查证据，点击单张可在右侧打开）')}
-            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-mono transition-colors bg-gold/[0.10] text-goldSoft hover:bg-gold/[0.18]">
+            className="fc-btn-press inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-mono bg-gold/[0.10] text-goldSoft hover:bg-gold/[0.18]">
             <span aria-hidden="true" className="text-goldDeep">{group.expanded ? '▾' : '▸'}</span>
             <span>{t(group.labelKey, group.params)}</span>
           </button>
@@ -325,7 +325,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
           )
             : !a ? null
               : a.kind === 'image' ? (
-                <div className="w-full h-full flex items-center justify-center p-4 overflow-auto">
+                <div className="fc-scroll-pane w-full h-full flex items-center justify-center p-4 overflow-auto">
                   <div className="relative inline-block max-w-full max-h-full">
                     <img ref={imgRef} src={a.dataUrl} alt={a.name} draggable={false}
                       onContextMenu={(e) => { e.preventDefault(); setImgMenu({ x: e.clientX, y: e.clientY }); }}
@@ -341,7 +341,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
                   </div>
                 </div>
               ) : a.kind === 'html' ? (
-                <div className="w-full h-full flex items-center justify-center p-6 overflow-auto" data-testid="artifact-html-browser-card">
+                <div className="fc-scroll-pane w-full h-full flex items-center justify-center p-6 overflow-auto" data-testid="artifact-html-browser-card">
                   <div className="max-w-md w-full rounded-xl border border-edge/80 bg-panel/80 p-5 flex flex-col gap-3">
                     <div className="flex items-center gap-2.5">
                       <span className="text-goldDeep text-base" aria-hidden="true">◇</span>
@@ -404,18 +404,18 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
               ) : isMarkdownArtifact(a.path || a.name) ? (
                 <div
                   title={t('Markdown 渲染（原文本可外部打开查看）')}
-                  className="md text-[13px] leading-relaxed p-5 h-full overflow-auto text-ink/90"
+                  className="fc-scroll-pane md text-[13px] leading-relaxed p-5 h-full overflow-auto text-ink/90"
                   dangerouslySetInnerHTML={{ __html: renderMarkdown(a.content) }}
                 />
               ) : (
-                <pre className="w-full h-full overflow-auto p-4 text-[11px] leading-relaxed font-mono text-ink/80 whitespace-pre-wrap break-words">{a.content}</pre>
+                <pre className="fc-scroll-pane w-full h-full overflow-auto p-4 text-[11px] leading-relaxed font-mono text-ink/80 whitespace-pre-wrap break-words">{a.content}</pre>
               )}
       </div>
       {imgMenu && (
         <div className="fixed inset-0 z-[60]" data-testid="artifact-image-menu-overlay"
           onClick={() => setImgMenu(null)}
           onContextMenu={(e) => { e.preventDefault(); setImgMenu(null); }}>
-          <div className="glass-pop absolute w-44 rounded-2xl py-1 text-[12px]" data-testid="artifact-image-menu"
+          <div className="glass-pop fc-pop-enter absolute w-44 rounded-2xl py-1 text-[12px]" data-testid="artifact-image-menu"
             style={{
               left: Math.max(8, Math.min(imgMenu.x, (window.innerWidth || 1200) - 190)),
               top: Math.max(8, Math.min(imgMenu.y, (window.innerHeight || 800) - 128))
@@ -434,7 +434,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
       )}
       {imgTip && (
         <div data-testid="artifact-copy-toast"
-          className={`fixed left-1/2 -translate-x-1/2 bottom-6 z-[61] glass-pop rounded-lg px-3 py-1.5 text-[11px] pointer-events-none ${imgTip.bad ? 'text-red-300' : 'text-ink/90'}`}>
+          className={`fc-toast-enter fixed left-1/2 -translate-x-1/2 bottom-6 z-[61] glass-pop rounded-lg px-3 py-1.5 text-[11px] pointer-events-none ${imgTip.bad ? 'text-red-300' : 'text-ink/90'}`}>
           {imgTip.text}
         </div>
       )}

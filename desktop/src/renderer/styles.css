@@ -974,8 +974,54 @@ body.fc-cu-mini [data-testid="message-scroll"] * { overflow-wrap: anywhere; }
   border-radius: var(--fc-radius-sm);
 }
 
+/* ============ UI Batch 4：时间线布局隔离、弹层/提示进场与轻压反馈 ============ */
+/* 流式过程时间线：隔离布局/样式重算，避免高频工具/思考增量更新触发整页回流 */
+.fc-timeline-list {
+  contain: layout style;
+}
+
+/* 按钮与可点击胶囊的轻压反馈与焦点环（仅动 transform/opacity/color，零布局抖动） */
+.fc-btn-press {
+  transition: transform var(--fc-dur-fast) var(--fc-ease),
+    background-color var(--fc-dur-fast) var(--fc-ease),
+    color var(--fc-dur-fast) var(--fc-ease),
+    opacity var(--fc-dur-fast) var(--fc-ease);
+}
+.fc-btn-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.fc-btn-press:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1.5px rgb(var(--fc-gold) / 0.55);
+}
+
+/* 右键菜单 / 浮层面板：GPU 合成进场（transform + opacity） */
+.fc-pop-enter {
+  animation: popIn 160ms var(--fc-ease) both;
+}
+
+/* 底部居中 Toast：保持 translateX(-50%) 并仅用 transform + opacity 轻浮进入 */
+@keyframes fc-toast-in {
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.fc-toast-enter {
+  animation: fc-toast-in 180ms var(--fc-ease) both;
+}
+
+/* 内置浏览器标签胶囊：丝滑背景/文字切换，关闭按钮淡入不挤压宽度 */
+.fc-browser-tab {
+  transition: background-color var(--fc-dur-fast) var(--fc-ease),
+    color var(--fc-dur-fast) var(--fc-ease);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fc-rail-tab,
   .fc-rail-tab::after { transition: none; }
   .fc-skeleton { animation: none; }
+  .fc-btn-press,
+  .fc-browser-tab { transition: none; }
+  .fc-btn-press:active:not(:disabled) { transform: none; }
+  .fc-pop-enter,
+  .fc-toast-enter { animation: none; }
 }

@@ -237,11 +237,11 @@ export function SubagentPanel({ target, onClose, sidebarWidth = 212, embedded = 
           </div>
         </div>
         <button onClick={onClose} title={t('关闭')}
-          className="h-7 w-7 rounded-md text-mute hover:text-ink hover:bg-lift/5 transition-colors">✕</button>
+          className="fc-btn-press h-7 w-7 rounded-md text-mute hover:text-ink hover:bg-lift/5">✕</button>
       </div>
 
       <div ref={bodyRef} onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+        className="fc-scroll-pane flex-1 min-h-0 overflow-y-auto px-4 py-4">
         {err ? <div className="text-xs text-amber-300/90 whitespace-pre-wrap">{err}</div> : null}
         {!err && !data ? <div className="text-xs text-mute/60 animate-pulse">{t('读取子代理上下文…')}</div> : null}
         {data ? (
