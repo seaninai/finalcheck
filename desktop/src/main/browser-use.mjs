@@ -13,6 +13,7 @@
 // 现在：注入 viewHost 且主窗口可用 → 页面画在右栏里，用户能看、能点、能自己输网址；
 // 页面语义（快照/ref/点击/等待）在这里完全不变，只是换了个「画在哪儿」的宿主。
 // 没有 viewHost（测试台 / 纯 Node / 主窗口不可用）→ 保持原来的隐藏窗口行为，一行不变。
+import { withTimeout as withTimeoutBase } from './async-utils.mjs';
 import { BrowserWindow } from 'electron';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
@@ -1236,13 +1237,7 @@ function canAct(state) {
  */
 const trustedChannels = new WeakMap(); // webContents → Promise<debugger|null>
 
-function withTimeout(promise, ms, label) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => { timer = globalThis.setTimeout(() => reject(new Error(`${label} 超时`)), ms); })
-  ]).finally(() => globalThis.clearTimeout(timer));
-}
+const withTimeout = (promise, ms, label) => withTimeoutBase(promise, ms, `${label} 超时`);
 
 async function openTrustedChannel(contents) {
   const dbg = contents?.debugger;

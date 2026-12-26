@@ -16,6 +16,7 @@
 // 宿主沿用 desktop-input-win 的常驻 PowerShell 模式（启动一次、之后每命令几十毫秒）。
 // 与输入注入宿主**分开**：UIA 加载 UIAutomation 程序集、可能因目标应用无响应而卡住，
 // 不能拖累键鼠注入的热路径。
+import { withTimeout } from './async-utils.mjs';
 import { spawn } from 'node:child_process';
 
 // ---- 适用性判定（纯函数，按进程名；三态：uia / skip / unknown）----
@@ -504,15 +505,7 @@ export async function uiaInvokeAt({ hwnd, pid, x, y }) {
   }
 }
 
-function withTimeout(promise, ms) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timeout')), ms);
-    promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); }
-    );
-  });
-}
+// withTimeout 已统一收口到 ./async-utils.mjs
 
 /** 0.30.0（特性 3）：wait-for 观测快照。返回 { ok, windowAlive, elements, values }。 */
 export async function uiaObserve(hwnd, { maxNodes = 400, pid = 0 } = {}) {

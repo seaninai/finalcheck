@@ -2,7 +2,8 @@
 // 每次 agent 体检成功落一条档案到 desktop/memory/projects.json（已 gitignore），
 // 后续对话按路径命中注入「已知项目档案」摘要。路径 key 小写规范化（分隔符统一 /，去尾分隔符），
 // Windows 大小写/斜杠差异也能命中；子路径（档案项目的下级目录）同样命中。
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
+import { atomicWriteFile as atomicWrite } from './async-utils.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,11 +31,7 @@ export function extractPaths(text) {
 let queue = Promise.resolve();
 const withQueue = (fn) => { const next = queue.catch(() => {}).then(fn); queue = next; return next; };
 
-async function atomicWrite(file, data) {
-  const tmp = file + '.tmp';
-  await writeFile(tmp, data, 'utf8');
-  await rename(tmp, file);
-}
+// atomicWrite 已统一收口到 ./async-utils.mjs
 
 async function loadAll() {
   try { return JSON.parse(await readFile(fileOf(), 'utf8')); } catch { return {}; } // 无文件/损坏 JSON 都按空档案起步，不崩
