@@ -19,8 +19,8 @@ export default function RewindFilesDialog({ state, onConfirm, onClose }) {
     return s.length > 64 ? '…' + s.slice(-63) : s;
   };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px]" onClick={() => !applying && onClose()}>
-      <div className="glass-pop w-[520px] max-w-[92vw] rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] px-4" onClick={() => !applying && onClose()}>
+      <div className="glass-pop pop-in w-[520px] max-w-[92vw] rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
         <div className="fc-title text-base">{t('恢复文件到这条消息之前')}</div>
         <div className="mt-1.5 text-[12px] text-mute leading-relaxed">
           {t('把 AI 在这条消息之后用 edit_file / write_file 改过的文件恢复原样。对话本身不变；run_command、子代理和你自己手改的文件不在范围内。')}
@@ -31,7 +31,7 @@ export default function RewindFilesDialog({ state, onConfirm, onClose }) {
           <div className="mt-4 text-[12px] text-mute">{t('这条消息之后 AI 没有改过文件，没有需要恢复的。')}</div>
         )}
         {files.length > 0 && (
-          <div className="mt-3 max-h-72 overflow-y-auto space-y-1 pr-1">
+          <div className="mt-3 max-h-72 overflow-y-auto overscroll-contain space-y-1 pr-1">
             {files.map((f) => {
               const done = result?.results?.find((r) => r.path === f.path);
               const a = ACTION[f.action] || ACTION.unavailable;
@@ -52,9 +52,9 @@ export default function RewindFilesDialog({ state, onConfirm, onClose }) {
           </div>
         )}
         <div className="mt-4 flex justify-end gap-2">
-          <button onClick={onClose} disabled={applying} className="btn-ghost px-3.5 py-1.5 text-xs">{result ? t('关闭') : t('取消')}</button>
+          <button onClick={onClose} disabled={applying} className="btn-ghost px-3.5 py-1.5 text-xs active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50">{result ? t('关闭') : t('取消')}</button>
           {!result && (
-            <button onClick={onConfirm} disabled={loading || applying || actionable === 0} className="btn-primary px-3.5 py-1.5 text-xs">
+            <button onClick={onConfirm} disabled={loading || applying || actionable === 0} className="btn-primary px-3.5 py-1.5 text-xs active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/60">
               {applying ? t('恢复中…') : t('恢复 {n} 个文件', { n: actionable })}
             </button>
           )}

@@ -769,7 +769,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
             {t('返回工作区')}
           </button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto px-2.5 pb-4 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 pb-4 space-y-5">
           {/* 0.33.7：常用的放上面；运行时 / MCP / 权限 / 钩子 / 浏览器数据收进默认折叠的「高级」——
               这些大多可以直接在对话里让 AI 配（「以后跑测试别问我」「帮我接上 GitHub」），平时不挡路 */}
           <NavGroup label={t('基础')}>
@@ -848,7 +848,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
               {/* ---- Providers 列 ---- */}
               <div className="w-[240px] shrink-0 border-r border-edge/40 flex flex-col min-h-0">
                 <div className="px-3.5 pt-2 pb-2 text-[10px] uppercase tracking-[0.14em] text-mute/45">{t('供应商')}</div>
-                <div className="flex-1 min-h-0 overflow-y-auto px-2 space-y-1">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 space-y-1">
                   {providers.length === 0 && loaded && (
                     <div className="text-xs text-mute/70 px-2 py-3">{t('还没有供应商，点下方按钮添加。')}</div>
                   )}
@@ -856,7 +856,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                     const sel = p.id === selectedId;
                     return (
                       <div key={p.id} onClick={() => { setSelectedId(p.id); setTestRes(null); }}
-                        className={`flex items-center gap-1.5 cursor-pointer rounded-lg pl-3 pr-2 py-1.5 border transition-all duration-200 ${
+                        className={`flex items-center gap-1.5 cursor-pointer rounded-lg pl-3 pr-2 py-1.5 border transition-[background-color,border-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${
                           sel ? 'border-lift/[0.10] bg-lift/[0.07]' : 'border-transparent hover:bg-lift/[0.04]'}`}>
                         {/* 绿点 = 已启用（与 ZCode 一致） */}
                         <span title={p.enabled !== false ? t('已启用') : t('已停用')}
@@ -887,7 +887,7 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
               </div>
 
               {/* ---- 供应商详情 ---- */}
-              <div className="flex-1 min-w-0 overflow-y-auto">
+              <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
                 {!selected ? (
                   /* 空态：没有供应商时只留主 CTA（Runtime 已独立成节） */
                   <div className="min-h-full flex flex-col items-center justify-center px-6 py-10 text-center">
@@ -977,11 +977,11 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                             </span>
                           )}
                           <button type="button" title={t('编辑模型')} aria-label={t('编辑模型')} onClick={(e) => openEditModel(idx, e.currentTarget)}
-                            className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 hover:text-goldSoft hover:bg-gold/10 transition-all duration-200">
+                            className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-goldSoft hover:bg-gold/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
                             <IconPencil />
                           </button>
                           <button type="button" title={t('删除模型')} aria-label={t('删除模型')} onClick={() => removeModel(idx)}
-                            className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 hover:text-red-400 hover:bg-red-500/10 transition-all duration-200">
+                            className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-red-400 hover:bg-red-500/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60">
                             <IconX />
                           </button>
                         </div>
@@ -1068,39 +1068,39 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
               </div>
             </>
           ) : section === 'about' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6">{aboutCard}</div>
             </div>
           ) : section === 'appearance' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6">{appearanceCard}<ZoomSettings /></div>
             </div>
           ) : section === 'language' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6">{languageCard}</div>
             </div>
           ) : section === 'mobile' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6"><MobileAccessSettings /></div>
             </div>
           ) : section === 'browser' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6">{browserCard}</div>
             </div>
           ) : section === 'mcp' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6"><McpSettings /></div>
             </div>
           ) : section === 'permissions' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6"><PermissionRules /></div>
             </div>
           ) : section === 'hooks' ? (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6"><HooksSettings /></div>
             </div>
           ) : (
-            <div className="flex-1 min-w-0 overflow-y-auto">
+            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
               <div className="max-w-2xl px-6 py-6 space-y-4">{runtimeCard}<WebSearchSettings /></div>
             </div>
           )}
@@ -1289,7 +1289,7 @@ function ModelEditorDialog({ provider, isNew, initialEntry, otherIds, onSave, on
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-[2px] px-4"
       onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="glass-pop pop-in w-[460px] max-w-[94vw] max-h-[88vh] overflow-y-auto rounded-2xl"
+        className="glass-pop pop-in w-[460px] max-w-[94vw] max-h-[88vh] overflow-y-auto overscroll-contain rounded-2xl"
         onClick={(e) => e.stopPropagation()}>
         {/* 标题行 */}
         <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3 border-b border-edge/60">
