@@ -1568,9 +1568,44 @@ export default function App() {
     try { await y.approvalDecide(callId, decision); } catch { /* 决定回传失败由主进程超时兜底拒绝 */ }
   };
 
+  const isHtmlArtifactPath = (p) => /\.html?$/i.test(String(p || '').trim());
+
+  // HTML 产物默认在右栏内置浏览器（BrowserPane）打开：经本地 127.0.0.1 预览服务生成 URL，
+  // 并在同会话的内置浏览器里复用/切回对应标签页（不自动拉起系统浏览器、不新开窗口）。
+  const openHtmlArtifactInBrowser = (path, sid) => {
+    setRailCollapsedFor(sid, false);
+    railUpdate(sid, (cur) => openRailTab(cur, {
+      kind: 'browser', payload: { pageTitle: baseName(path) }
+    }).rail);
+    claimPanel(sid);
+    setFocusedPane(String(sid) === String(splitIdRef.current) ? 'split' : 'main');
+    void (async () => {
+      try {
+        const preview = await y.artifactHtmlUrl(path);
+        if (!preview?.ok || !preview.url) {
+          pushNotice(t('打开 HTML 预览失败：{error}', { error: preview?.error || t('无法生成预览地址') }));
+          return;
+        }
+        const tabRes = await y.browserTabOpenOrFocus(preview.url, sid);
+        if (!tabRes?.ok) {
+          pushNotice(t('打开 HTML 预览失败：{error}', { error: tabRes?.error || t('内置浏览器不可用') }));
+          return;
+        }
+        railUpdate(sid, (cur) => ensureBrowserRailTab(cur, { tabId: tabRes.id || '', url: preview.url }));
+      } catch (e) {
+        pushNotice(t('打开 HTML 预览失败：{error}', { error: e?.message || String(e) }));
+      }
+    })();
+  };
+
   // 产物 tab 开在「这条会话自己的右栏」（默认当前会话；分屏里的产物 chips 传自己的 sessionId）
   const openArtifact = (path, sid = activeIdRef.current) => {
-    if (!y?.artifactRead || !path || sid == null) return false;
+    if (!path || sid == null) return false;
+    if (isHtmlArtifactPath(path) && y?.artifactHtmlUrl && y?.browserTabOpenOrFocus) {
+      openHtmlArtifactInBrowser(path, sid);
+      return true;
+    }
+    if (!y?.artifactRead) return false;
     railUpdate(sid, (cur) => openRailTab(cur, {
       kind: 'artifact', artifactPath: path, title: baseName(path), payload: { path }
     }).rail);

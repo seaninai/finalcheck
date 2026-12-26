@@ -84,9 +84,7 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     if (!gate.ok) return gate.reason;
     return shell.openPath(gate.path);
   });
-  // 右侧栏 HTML 产物默认通过本地 127.0.0.1 环回服务 + shell.openExternal(http://...) 在系统默认浏览器打开，
-  // 避免 Windows/macOS 下 .html 关联到编辑器，同时保留同目录与子目录相对 CSS/JS/图片、ES Module 与 fetch() 能力。
-  ipcMain.handle('finalcheck:artifact:open-browser', async (_e, p) => {
+  async function resolveHtmlPreviewUrl(p) {
     const gate = assertArtifactPath(p);
     if (!gate.ok) return { ok: false, error: gate.reason };
     const ext = path.extname(gate.path).toLowerCase();
@@ -97,8 +95,21 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
       const st = await stat(gate.path);
       if (!st.isFile()) return { ok: false, error: t('不是文件') };
       const url = await htmlPreview.urlFor(gate.path);
-      await shell.openExternal(url);
-      return { ok: true, url };
+      return { ok: true, url, path: gate.path, name: path.basename(gate.path) };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  }
+  // HTML 产物默认在右栏内置浏览器中打开：只生成本地 127.0.0.1 环回预览 URL（不调用 shell.openExternal），
+  // 保留同目录与子目录相对 CSS/JS/图片、ES Module 与 fetch() 正常加载。
+  ipcMain.handle('finalcheck:artifact:html-url', async (_e, p) => resolveHtmlPreviewUrl(p));
+  // 次要操作：用户主动点击「在系统浏览器打开」时，通过同一本地 127.0.0.1 预览 URL 拉起系统默认浏览器。
+  ipcMain.handle('finalcheck:artifact:open-browser', async (_e, p) => {
+    const r = await resolveHtmlPreviewUrl(p);
+    if (!r.ok) return r;
+    try {
+      await shell.openExternal(r.url);
+      return { ok: true, url: r.url };
     } catch (e) {
       return { ok: false, error: e?.message || String(e) };
     }

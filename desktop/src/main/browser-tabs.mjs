@@ -27,6 +27,36 @@ export function activeTab(state) {
   return tabById(state, state.activeId);
 }
 
+/** 归一化 URL 用于标签去重：忽略仅 hash 差异，保留 origin + pathname + search。 */
+export function normalizeComparableUrl(rawUrl) {
+  const s = String(rawUrl ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return `${u.origin}${u.pathname}${u.search}`;
+    }
+    if (u.protocol === 'file:') {
+      return `${u.protocol}//${u.pathname}${u.search}`;
+    }
+    return u.href;
+  } catch {
+    return s;
+  }
+}
+
+/** 按 URL 查找已有标签（先精确匹配，再按去掉 hash 的归一化 URL 匹配），用于 HTML 产物复用同一内置标签。 */
+export function findTabByUrl(state, rawUrl) {
+  if (!state || !Array.isArray(state.tabs)) return null;
+  const target = String(rawUrl ?? '').trim();
+  if (!target) return null;
+  const exact = state.tabs.find((t) => String(t?.url ?? '').trim() === target);
+  if (exact) return exact;
+  const normTarget = normalizeComparableUrl(target);
+  if (!normTarget) return null;
+  return state.tabs.find((t) => normalizeComparableUrl(t?.url) === normTarget) || null;
+}
+
 /**
  * 开一个标签并设为活动。
  * @param {{tabs:Array, activeId:string|null}} state

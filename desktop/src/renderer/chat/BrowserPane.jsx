@@ -345,7 +345,8 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
             {pickBusy ? t('选元素…') : t('点评')}
           </button>
         ) : null}
-        <button onClick={() => { void openExternal(); }} title={t('在默认浏览器打开（当前网页）')}
+        <button onClick={() => { void openExternal(); }} title={t('在系统浏览器打开（当前网页）')}
+          aria-label={t('在系统浏览器打开')}
           data-browser-external
           className="shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/60 hover:bg-lift/[0.06] hover:text-goldSoft">⧉</button>
       </div>

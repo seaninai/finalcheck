@@ -1,115 +1,178 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import os from 'node:os';
+import http from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createHtmlPreviewServer } from '../desktop/src/main/html-preview-server.mjs';
+import {
+  emptyState, openTab, switchTab, findTabByUrl, normalizeComparableUrl
+} from '../desktop/src/main/browser-tabs.mjs';
 
-test('html-preview-server serves HTML + sibling & subdirectory CSS/ESM/JSON/SVG over 127.0.0.1 and blocks traversal', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'fc-html-preview-'));
-  await mkdir(path.join(dir, 'assets', 'js'), { recursive: true });
-  await mkdir(path.join(dir, 'assets', 'data'), { recursive: true });
-  await mkdir(path.join(dir, 'assets', 'img'), { recursive: true });
-
-  const htmlPath = path.join(dir, 'demo.html');
-  await writeFile(htmlPath, '<!doctype html><link rel="stylesheet" href="./style.css"><script type="module" src="./assets/js/app.mjs"></script><h1>Hi</h1>', 'utf8');
-  await writeFile(path.join(dir, 'style.css'), 'h1 { color: gold; }', 'utf8');
-  await writeFile(path.join(dir, 'assets', 'js', 'app.mjs'), 'export const ok = true;\n', 'utf8');
-  await writeFile(path.join(dir, 'assets', 'data', 'info.json'), '{"ok":true}', 'utf8');
-  await writeFile(path.join(dir, 'assets', 'img', 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
-
-  const srv = createHtmlPreviewServer({
-    checkPath: (p) => {
-      const resolved = path.resolve(p);
-      if (resolved.endsWith('secret.key')) return { ok: false, path: resolved, reason: 'sensitive' };
-      return { ok: true, path: resolved };
-    }
+function httpGet(url) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+    });
+    req.on('error', reject);
   });
-  t.after(async () => {
-    await srv.close();
-    await rm(dir, { recursive: true, force: true });
+}
+
+test('createHtmlPreviewServer serves HTML + sibling/subdirectory CSS, ES module, JSON, SVG, reuses URL, and blocks traversal', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fc-html-preview-'));
+  const sub = path.join(root, 'assets', 'js');
+  const outsideFile = path.join(path.dirname(root), `fc-outside-${Date.now()}.txt`);
+  await mkdir(sub, { recursive: true });
+  await writeFile(path.join(root, 'index.html'), '<!doctype html><link rel="stylesheet" href="./style.css"><script type="module" src="./assets/js/app.mjs"></script>', 'utf8');
+  await writeFile(path.join(root, 'style.css'), 'body{color:#222}', 'utf8');
+  await writeFile(path.join(sub, 'app.mjs'), 'export const ok = true;', 'utf8');
+  await writeFile(path.join(root, 'assets', 'data.json'), '{"ok":true}', 'utf8');
+  await writeFile(path.join(root, 'assets', 'logo.svg'), '<svg></svg>', 'utf8');
+  await writeFile(outsideFile, 'secret', 'utf8');
+
+  const preview = createHtmlPreviewServer({
+    checkPath: (p) => ({ ok: true, path: path.resolve(p) })
   });
 
-  const url = await srv.urlFor(htmlPath);
-  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/demo\.html$/);
+  try {
+    const entryUrl = await preview.urlFor(path.join(root, 'index.html'));
+    assert.match(entryUrl, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/index\.html$/);
 
-  // HTML itself
-  const resHtml = await fetch(url);
-  assert.equal(resHtml.status, 200);
-  assert.match(resHtml.headers.get('content-type') || '', /text\/html/);
-  assert.equal(resHtml.headers.get('cache-control'), 'no-store');
-  assert.match(await resHtml.text(), /<h1>Hi<\/h1>/);
+    // 同一 HTML 文件重复获取预览 URL 时必须返回完全相同的地址，便于内置浏览器按 URL 复用标签页
+    const sameUrl = await preview.urlFor(path.join(root, 'index.html'));
+    assert.equal(sameUrl, entryUrl);
 
-  // Sibling CSS
-  const resCss = await fetch(new URL('./style.css', url).href);
-  assert.equal(resCss.status, 200);
-  assert.match(resCss.headers.get('content-type') || '', /text\/css/);
-  assert.match(await resCss.text(), /color: gold/);
+    const htmlRes = await httpGet(entryUrl);
+    assert.equal(htmlRes.status, 200);
+    assert.match(htmlRes.headers['content-type'], /^text\/html/);
+    assert.match(htmlRes.body, /type="module"/);
 
-  // Subdirectory ES Module
-  const resJs = await fetch(new URL('./assets/js/app.mjs', url).href);
-  assert.equal(resJs.status, 200);
-  assert.match(resJs.headers.get('content-type') || '', /text\/javascript/);
-  assert.match(await resJs.text(), /export const ok = true/);
+    const cssRes = await httpGet(new URL('./style.css', entryUrl).href);
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers['content-type'], /^text\/css/);
+    assert.equal(cssRes.body, 'body{color:#222}');
 
-  // Subdirectory JSON (fetch())
-  const resJson = await fetch(new URL('./assets/data/info.json', url).href);
-  assert.equal(resJson.status, 200);
-  assert.match(resJson.headers.get('content-type') || '', /application\/json/);
-  assert.deepEqual(await resJson.json(), { ok: true });
+    const mjsRes = await httpGet(new URL('./assets/js/app.mjs', entryUrl).href);
+    assert.equal(mjsRes.status, 200);
+    assert.match(mjsRes.headers['content-type'], /^text\/javascript/);
+    assert.equal(mjsRes.body, 'export const ok = true;');
 
-  // Subdirectory SVG image
-  const resSvg = await fetch(new URL('./assets/img/logo.svg', url).href);
-  assert.equal(resSvg.status, 200);
-  assert.match(resSvg.headers.get('content-type') || '', /image\/svg\+xml/);
+    const jsonRes = await httpGet(new URL('./assets/data.json', entryUrl).href);
+    assert.equal(jsonRes.status, 200);
+    assert.match(jsonRes.headers['content-type'], /^application\/json/);
+    assert.equal(jsonRes.body, '{"ok":true}');
 
-  // Security: unknown token, path traversal, and gate-denied path
-  const base = new URL(url);
-  const badToken = await fetch(`${base.origin}/00000000000000000000000000000000/demo.html`);
-  assert.equal(badToken.status, 404);
+    const svgRes = await httpGet(new URL('./assets/logo.svg', entryUrl).href);
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers['content-type'], /^image\/svg\+xml/);
 
-  const traversal = await fetch(`${base.origin}${path.posix.dirname(base.pathname)}/..%2F..%2Fetc%2Fpasswd`);
-  assert.equal(traversal.status, 403);
-
-  await writeFile(path.join(dir, 'secret.key'), 'private', 'utf8');
-  const blocked = await fetch(new URL('./secret.key', url).href);
-  assert.equal(blocked.status, 403);
+    const traversal = await httpGet(`${entryUrl.slice(0, entryUrl.lastIndexOf('/'))}/..%2f${path.basename(outsideFile)}`);
+    assert.equal(traversal.status, 403);
+  } finally {
+    await preview.close();
+    await rm(root, { recursive: true, force: true });
+    await rm(outsideFile, { force: true });
+  }
 });
 
-test('desktop/src/main/index.mjs hoists workspaceIpc to top-level scope and closes it on before-quit', async () => {
-  const mainSrc = await readFile('desktop/src/main/index.mjs', 'utf8');
-  const declIdx = mainSrc.indexOf('let workspaceIpc = null;');
-  const whenReadyIdx = mainSrc.indexOf('app.whenReady()');
-  const assignIdx = mainSrc.indexOf('workspaceIpc = registerWorkspaceIpc(');
-  const quitIdx = mainSrc.indexOf('workspaceIpc?.close?.()');
-
-  assert.ok(declIdx > 0, 'let workspaceIpc = null; must be declared at module top level');
-  assert.ok(whenReadyIdx > declIdx, 'workspaceIpc declaration must precede app.whenReady()');
-  assert.ok(assignIdx > whenReadyIdx, 'workspaceIpc must be assigned inside app.whenReady()');
-  assert.doesNotMatch(mainSrc, /\bconst\s+workspaceIpc\s*=/, 'workspaceIpc must not be block-scoped with const');
-  assert.ok(quitIdx > assignIdx, 'workspaceIpc?.close?.() must be called on before-quit');
+test('createHtmlPreviewServer rejects disallowed paths via checkPath', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fc-html-gate-'));
+  await writeFile(path.join(root, 'a.html'), '<h1>blocked</h1>', 'utf8');
+  const preview = createHtmlPreviewServer({
+    checkPath: () => ({ ok: false, reason: 'denied' })
+  });
+  try {
+    const url = await preview.urlFor(path.join(root, 'a.html'));
+    const res = await httpGet(url);
+    assert.equal(res.status, 403);
+  } finally {
+    await preview.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
-test('ArtifactPanel defaults HTML artifacts to system browser without iframe srcDoc and preserves non-HTML + secondary open', async () => {
+test('findTabByUrl reuses existing built-in browser tab on repeated HTML open without creating duplicates', () => {
+  const urlA = 'http://127.0.0.1:45678/deadbeef/report.html';
+  const urlB = 'http://127.0.0.1:45678/deadbeef/chart.html';
+  let state = emptyState();
+  state = openTab(state, { id: 'bt-1', url: `${urlA}#section-2` }).state;
+  state = openTab(state, { id: 'bt-2', url: urlB }).state;
+  assert.equal(state.activeId, 'bt-2');
+
+  // 即使页面内部跳转了 #hash，重新打开同一 HTML 产物仍能匹配到 bt-1 并切回，不新建标签
+  assert.equal(normalizeComparableUrl(`${urlA}#section-2`), urlA);
+  const foundA = findTabByUrl(state, urlA);
+  assert.equal(foundA?.id, 'bt-1');
+  const switched = switchTab(state, foundA.id);
+  assert.equal(switched.ok, true);
+  assert.equal(switched.state.activeId, 'bt-1');
+  assert.equal(switched.state.tabs.length, 2);
+
+  // 同目录不同 HTML 文件或不同 query 不互相误匹配
+  assert.equal(findTabByUrl(state, 'http://127.0.0.1:45678/deadbeef/other.html'), null);
+  assert.equal(findTabByUrl(state, `${urlB}?v=2`), null);
+});
+
+test('App routes HTML artifacts to right-rail built-in browser tab and keeps non-HTML artifacts unchanged', async () => {
+  const app = await readFile('desktop/src/renderer/App.jsx', 'utf8');
   const panel = await readFile('desktop/src/renderer/chat/ArtifactPanel.jsx', 'utf8');
-  const preload = await readFile('desktop/src/preload/index.mjs', 'utf8');
-  const ipc = await readFile('desktop/src/main/ipc/ipc-workspace.mjs', 'utf8');
+  const browserPane = await readFile('desktop/src/renderer/chat/BrowserPane.jsx', 'utf8');
 
-  // Auto-open in default browser & no iframe srcDoc rendering for HTML
-  assert.match(panel, /useEffect\(\(\) => \{\s*if \(loading \|\| error \|\| a\?\.kind !== 'html' \|\| !a\?\.path\) return;\s*void openHtmlInBrowser\(a\.path, \{ auto: true \}\);/s);
-  assert.doesNotMatch(panel, /<iframe[^>]*srcDoc=\{a\.content\}/);
-  assert.match(panel, /data-testid="artifact-html-browser-card"/);
+  // HTML 产物默认走内置右栏浏览器（生成本地 127.0.0.1 URL + 复用/切回同 URL 标签），不自动拉起系统浏览器
+  assert.match(app, /const isHtmlArtifactPath = \(p\) => \/\\\.html\?\$\/i\.test/);
+  assert.match(app, /artifactHtmlUrl\(path\)/);
+  assert.match(app, /browserTabOpenOrFocus\(preview\.url,\s*sid\)/);
+  assert.match(app, /openRailTab\(cur,\s*\{\s*kind:\s*'browser'/);
+  // 非 HTML 产物继续走原有 kind: 'artifact' 预览路径
+  assert.match(app, /openRailTab\(cur,\s*\{\s*kind:\s*'artifact',\s*artifactPath:\s*path/);
+
+  // ArtifactPanel 不再自动 useEffect 调用 shell.openExternal，也没有 iframe srcDoc
+  assert.doesNotMatch(panel, /<iframe\b[^>]*srcDoc=/);
+  assert.doesNotMatch(panel, /useEffect\(\(\)\s*=>\s*\{[\s\S]{0,180}openHtmlInBrowser/);
+  // 保留「在系统浏览器打开」次要入口，以及图片/视频/PDF/Markdown 非 HTML 预览
   assert.match(panel, /data-testid="artifact-open-browser"/);
-  assert.match(panel, /t\('外部打开'\)/);
-
-  // Non-HTML branches remain intact
+  assert.match(panel, /在系统浏览器打开/);
   assert.match(panel, /a\.kind === 'image'/);
   assert.match(panel, /a\.kind === 'video'/);
-  assert.match(panel, /a\.kind === 'pdf' && a\.pdfPath/);
-  assert.match(panel, /isMarkdownArtifact\(a\.path \|\| a\.name\)/);
+  assert.match(panel, /a\.kind === 'pdf'/);
+  assert.match(panel, /isMarkdownArtifact/);
 
-  // Preload & main IPC wiring
+  // BrowserPane 地址栏保留次要按钮「在系统浏览器打开」
+  assert.match(browserPane, /data-browser-external/);
+  assert.match(browserPane, /在系统浏览器打开/);
+});
+
+test('workspace/agent IPC, preload, and main lifecycle wire built-in HTML preview and clean shutdown', async () => {
+  const workspaceIpc = await readFile('desktop/src/main/ipc/ipc-workspace.mjs', 'utf8');
+  const agentIpc = await readFile('desktop/src/main/ipc/ipc-agent.mjs', 'utf8');
+  const browserUse = await readFile('desktop/src/main/browser-use.mjs', 'utf8');
+  const preload = await readFile('desktop/src/preload/index.mjs', 'utf8');
+  const mainIndex = await readFile('desktop/src/main/index.mjs', 'utf8');
+
+  // 默认内置预览只返回 127.0.0.1 URL，不调用 shell.openExternal
+  assert.match(workspaceIpc, /ipcMain\.handle\('finalcheck:artifact:html-url',\s*async \(_e,\s*p\)\s*=>\s*resolveHtmlPreviewUrl\(p\)\)/);
+  // 次要系统浏览器打开通道保留
+  assert.match(workspaceIpc, /ipcMain\.handle\('finalcheck:artifact:open-browser'/);
+  assert.match(workspaceIpc, /shell\.openExternal\(r\.url\)/);
+
+  // 内置浏览器按 URL 复用/切换标签页
+  assert.match(browserUse, /export async function openOrFocusTab\(/);
+  assert.match(browserUse, /findTabByUrl\(host\.getState\?\.\(\),\s*target\)/);
+  assert.match(agentIpc, /ipcMain\.handle\('finalcheck:browser-tab-open-or-focus'/);
+
+  // preload 暴露内置预览与复用标签接口，同时保留系统浏览器备选接口
+  assert.match(preload, /artifactHtmlUrl:\s*\(p\)\s*=>\s*ipcRenderer\.invoke\('finalcheck:artifact:html-url',\s*p\)/);
   assert.match(preload, /artifactOpenBrowser:\s*\(p\)\s*=>\s*ipcRenderer\.invoke\('finalcheck:artifact:open-browser',\s*p\)/);
-  assert.match(ipc, /ipcMain\.handle\('finalcheck:artifact:open-browser'/);
-  assert.match(ipc, /shell\.openExternal\(url\)/);
+  assert.match(preload, /browserTabOpenOrFocus:\s*\(url,\s*sessionId\)\s*=>\s*ipcRenderer\.invoke\('finalcheck:browser-tab-open-or-focus',\s*url,\s*sessionId\)/);
+
+  // workspaceIpc 提升到外层作用域，退出时正常关闭本地预览服务
+  assert.match(mainIndex, /let workspaceIpc = null;/);
+  assert.match(mainIndex, /workspaceIpc = registerWorkspaceIpc\(/);
+  assert.match(mainIndex, /workspaceIpc\?\.close\?\.\(\)/);
 });

@@ -24,6 +24,7 @@ import { resolvePartition, sessionPartition, PARTITION_ONESHOT } from './browser
 import { hardenSession } from './browser-hardening.mjs';
 import { pageEvalSource, evalResult } from './browser-eval-source.mjs';
 import { applyEdgeIdentityToSession } from './browser-fingerprint.mjs';
+import { findTabByUrl } from './browser-tabs.mjs';
 
 const WORLD_ID = 1742;
 const CONSOLE_LEVELS = ['verbose', 'info', 'warning', 'error'];
@@ -59,7 +60,7 @@ function partitionFor(scope, partition) {
 export function forSession(sessionId) {
   const methods = {
     isOpen, navigate, snapshot, click, typeInto, evaluate, consoleMessages, screenshot, close, sessionInfo,
-    activeTabId, listTabs, openTab, switchTabTo, viewTab, tabFocusInfo, closeTab, gotoTab, reloadTab, navTab, closePanel,
+    activeTabId, listTabs, openTab, openOrFocusTab, switchTabTo, viewTab, tabFocusInfo, closeTab, gotoTab, reloadTab, navTab, closePanel,
     readText, scroll, pressKey, back, aiTabs, hover
   };
   return Object.fromEntries(Object.entries(methods).map(([key, method]) => [
@@ -1651,6 +1652,25 @@ export async function openTab(url, policy = null) {
   const r = await host.newTab({ url: target, partition });
   if (!r.ok) return r;
   return { ok: true, id: r.id, tab: r.tab, blank: !target };
+}
+
+/** 打开或复用已有同 URL 标签：HTML 产物重复打开时直接切回对应标签，避免无限新建。 */
+export async function openOrFocusTab(url, policy = null) {
+  const host = ensureViewHost();
+  if (!host) return { ok: false, error: '当前不在右栏浏览器模式' };
+  const raw = String(url ?? '').trim();
+  if (!raw) return openTab('', policy);
+  let target = '';
+  try { target = assertNavigableUrl(raw); }
+  catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  const existing = findTabByUrl(host.getState?.(), target);
+  if (existing) {
+    const r = host.activateTab(existing.id);
+    if (!r.ok) return r;
+    return { ok: true, id: existing.id, tab: existing, reused: true, url: target };
+  }
+  const r = await openTab(target, policy);
+  return r?.ok ? { ...r, reused: false, url: target } : r;
 }
 
 function setWorkingTab(state, id, wc) {

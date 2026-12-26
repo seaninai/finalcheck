@@ -567,6 +567,13 @@ export function registerAgentIpc({
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
 
+  ipcMain.handle('finalcheck:browser-tab-open-or-focus', async (_e, url = '', sessionId) => {
+    const owner = resolvePanelSession(sessionId);
+    try {
+      return await (await scopedBrowser(owner))?.openOrFocusTab(String(url), await userTabPolicy(owner)) || browserUnavailable;
+    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  });
+
   ipcMain.handle('finalcheck:browser-tab-switch', async (_e, id = '', sessionId) => {
     const owner = resolvePanelSession(sessionId);
     try { return (await scopedBrowser(owner))?.viewTab(String(id)) || browserUnavailable; }
