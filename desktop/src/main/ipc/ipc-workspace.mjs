@@ -6,6 +6,7 @@ import { t } from '../../renderer/i18n/core.mjs';
 import { assertArtifactPath } from '../artifact-gate.mjs';
 import { OFFICE_EXTS, VIDEO_EXTS, officeToPdf } from '../preview-convert.mjs';
 import { allowPreviewFile, isPreviewAllowed } from '../preview-allow.mjs';
+import { createHtmlPreviewServer } from '../html-preview-server.mjs';
 
 // ---- 附件 / 产物预览（右侧面板） ----
 export function mediaUrl(abs) {
@@ -14,6 +15,7 @@ export function mediaUrl(abs) {
 
 export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }) {
   const attachDir = () => path.join(getDataRoot(), 'attachments');
+  const htmlPreview = createHtmlPreviewServer();
 
   ipcMain.handle('finalcheck:pick-files', async () => {
     const r = await dialog.showOpenDialog(getWin(), { properties: ['openFile', 'multiSelections'] });
@@ -82,6 +84,25 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     if (!gate.ok) return gate.reason;
     return shell.openPath(gate.path);
   });
+  // 右侧栏 HTML 产物默认通过本地 127.0.0.1 环回服务 + shell.openExternal(http://...) 在系统默认浏览器打开，
+  // 避免 Windows/macOS 下 .html 关联到编辑器，同时保留同目录与子目录相对 CSS/JS/图片、ES Module 与 fetch() 能力。
+  ipcMain.handle('finalcheck:artifact:open-browser', async (_e, p) => {
+    const gate = assertArtifactPath(p);
+    if (!gate.ok) return { ok: false, error: gate.reason };
+    const ext = path.extname(gate.path).toLowerCase();
+    if (ext !== '.html' && ext !== '.htm') {
+      return { ok: false, error: t('只支持在默认浏览器打开 HTML 文件') };
+    }
+    try {
+      const st = await stat(gate.path);
+      if (!st.isFile()) return { ok: false, error: t('不是文件') };
+      const url = await htmlPreview.urlFor(gate.path);
+      await shell.openExternal(url);
+      return { ok: true, url };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
   // 在资源管理器里定位文件（不是用默认程序打开）：产物是 docx/pptx 时用户常要看同目录素材
   ipcMain.handle('finalcheck:artifact:reveal', async (_e, p) => {
     const gate = assertArtifactPath(p);
@@ -109,4 +130,5 @@ export function registerWorkspaceIpc({ ipcMain, getWin, getDataRoot, imageMime }
     return { ok: true, width: size.width, height: size.height };
   });
   // 手动 /compact 移到 ipc-compact.mjs（0.27：桌面端与测试台共用，走统一的压缩核心）
+  return { close: () => htmlPreview.close() };
 }

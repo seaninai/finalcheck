@@ -22,6 +22,10 @@ const SLIDES_RE = /^\.(pptx?|ppsx?|odp|key|pdf|docx?|odt|rtf)$/;
 
 export const isMarkdownArtifact = (p) => /\.(md|markdown)$/i.test(String(p || ''));
 
+// HTML 产物在右侧栏打开时自动拉起默认浏览器；短窗口去重避免 React StrictMode 双触发重复开标签页。
+const recentAutoOpenHtml = new Map();
+const HTML_AUTO_OPEN_DEDUP_MS = 1500;
+
 export const extOf = (p) => {
   const s = String(p || '');
   const i = s.lastIndexOf('.');
@@ -113,6 +117,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
   const imgRef = useRef(null);
   const [imgMenu, setImgMenu] = useState(null); // {x, y}：右键位置（fixed 定位，避免被面板 overflow 裁掉）
   const [imgTip, setImgTip] = useState(null);   // {text, bad}：复制结果的短暂提示
+  const [htmlBrowserState, setHtmlBrowserState] = useState({ status: 'idle', url: '', error: '' });
   const tipTimer = useRef(null);
   useEffect(() => {
     if (!imgMenu) return;
@@ -128,7 +133,7 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
       window.removeEventListener('blur', close);
     };
   }, [imgMenu]);
-  useEffect(() => { setImgMenu(null); setImgTip(null); }, [a?.path]);
+  useEffect(() => { setImgMenu(null); setImgTip(null); setHtmlBrowserState({ status: 'idle', url: '', error: '' }); }, [a?.path]);
   useEffect(() => { setCommenting(false); }, [a?.path]);
   useEffect(() => () => { if (tipTimer.current) clearTimeout(tipTimer.current); }, []);
   const flashTip = (text, bad = false) => {
@@ -136,6 +141,43 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
     setImgTip({ text, bad });
     tipTimer.current = setTimeout(() => setImgTip(null), 2200);
   };
+
+  // HTML 产物默认在系统默认浏览器打开（经本地 127.0.0.1 环回服务 + shell.openExternal）
+  const openHtmlInBrowser = async (targetPath, { auto = false } = {}) => {
+    if (!targetPath) return;
+    if (auto) {
+      const now = Date.now();
+      const prev = recentAutoOpenHtml.get(targetPath) || 0;
+      if (now - prev < HTML_AUTO_OPEN_DEDUP_MS) return;
+      recentAutoOpenHtml.set(targetPath, now);
+    }
+    if (!y?.artifactOpenBrowser) {
+      const msg = t('当前环境不支持默认浏览器打开');
+      setHtmlBrowserState({ status: 'error', url: '', error: msg });
+      if (!auto) flashTip(t('打开浏览器失败：{error}', { error: msg }), true);
+      return;
+    }
+    setHtmlBrowserState({ status: 'opening', url: '', error: '' });
+    try {
+      const r = await y.artifactOpenBrowser(targetPath);
+      if (r && r.ok) {
+        setHtmlBrowserState({ status: 'opened', url: r.url || '', error: '' });
+      } else {
+        const msg = r?.error || t('打开默认浏览器失败');
+        setHtmlBrowserState({ status: 'error', url: '', error: msg });
+        flashTip(t('打开浏览器失败：{error}', { error: msg }), true);
+      }
+    } catch (e) {
+      const msg = e?.message || String(e);
+      setHtmlBrowserState({ status: 'error', url: '', error: msg });
+      flashTip(t('打开浏览器失败：{error}', { error: msg }), true);
+    }
+  };
+
+  useEffect(() => {
+    if (loading || error || a?.kind !== 'html' || !a?.path) return;
+    void openHtmlInBrowser(a.path, { auto: true });
+  }, [loading, error, a?.kind, a?.path]);
 
   // 宽度策略：始终并排，但右栏给正文让出位置（不再有浮层/遮罩）。
   // 旧逻辑上限是「窗口 72%」，1010px 窗口下右栏能占 727px、正文只剩 71px。
@@ -253,6 +295,10 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
           <>
             <button onClick={() => onReload?.(a.path)} title={t('重新读取')}
               className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.04] hover:text-goldSoft transition-colors">{t('刷新')}</button>
+            {a?.kind === 'html' ? (
+              <button data-testid="artifact-open-browser" onClick={() => { void openHtmlInBrowser(a.path); }} title={t('在默认浏览器中打开')}
+                className="rounded-md px-2 py-1 text-[11px] text-goldSoft bg-gold/12 hover:bg-gold/20 transition-colors">{t('浏览器打开')}</button>
+            ) : null}
             <button onClick={() => onOpen?.(a.path)} title={t('用系统程序打开')}
               className="rounded-md px-2 py-1 text-[11px] text-mute hover:bg-lift/[0.04] hover:text-goldSoft transition-colors">{t('外部打开')}</button>
             <button data-testid="artifact-reveal" onClick={async () => {
@@ -310,8 +356,53 @@ export function ArtifactPanel({ y, artifact, loading, error, onClose, onReload, 
                   </div>
                 </div>
               ) : a.kind === 'html' ? (
-                <iframe title={a.name} srcDoc={a.content} sandbox="allow-scripts allow-forms allow-modals allow-popups"
-                  className="w-full h-full bg-white border-0" />
+                <div className="w-full h-full flex items-center justify-center p-6 overflow-auto" data-testid="artifact-html-browser-card">
+                  <div className="max-w-md w-full rounded-xl border border-edge/80 bg-panel/80 p-5 flex flex-col gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-goldDeep text-base" aria-hidden="true">◇</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm text-ink font-medium truncate">
+                          {htmlBrowserState.status === 'opening'
+                            ? t('正在系统默认浏览器中打开…')
+                            : htmlBrowserState.status === 'error'
+                              ? t('未能自动打开默认浏览器')
+                              : t('已在系统默认浏览器中打开')}
+                        </div>
+                        <div className="text-[11px] text-mute/70 font-mono truncate mt-0.5">{a.name}</div>
+                      </div>
+                    </div>
+                    <p className="text-xs text-mute leading-relaxed">
+                      {t('HTML 产物默认通过本地 127.0.0.1 预览服务在系统默认浏览器中打开，同目录与子目录的 CSS / JS / 图片、ES Module 与 fetch() 均可正常加载。')}
+                    </p>
+                    {htmlBrowserState.url ? (
+                      <div className="rounded-md bg-base/80 border border-edge/60 px-2.5 py-1.5 text-[11px] font-mono text-mute/80 truncate" title={htmlBrowserState.url}>
+                        {htmlBrowserState.url}
+                      </div>
+                    ) : null}
+                    {htmlBrowserState.error ? (
+                      <div className="text-xs text-red-300 whitespace-pre-wrap" data-testid="artifact-html-browser-error">
+                        {htmlBrowserState.error}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button data-testid="artifact-html-reopen-browser" onClick={() => { void openHtmlInBrowser(a.path); }}
+                        className="rounded-md px-3 py-1.5 text-xs font-medium bg-gold/15 text-goldSoft hover:bg-gold/25 transition-colors">
+                        {t('在默认浏览器中打开')}
+                      </button>
+                      <button onClick={() => onOpen?.(a.path)} title={t('用系统程序打开')}
+                        className="rounded-md px-2.5 py-1.5 text-xs text-mute hover:bg-lift/[0.05] hover:text-ink transition-colors">
+                        {t('外部打开')}
+                      </button>
+                      <button onClick={async () => {
+                        const r = await y?.artifactReveal?.(a.path);
+                        if (r && r.ok === false) flashTip(t('打开资源管理器失败：{error}', { error: r.error }), true);
+                      }} title={t('在资源管理器中显示这个文件')}
+                        className="rounded-md px-2.5 py-1.5 text-xs text-mute hover:bg-lift/[0.05] hover:text-ink transition-colors">
+                        {t('资源管理器')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ) : a.kind === 'video' ? (
                 <div className="w-full h-full flex items-center justify-center p-4 bg-black">
                   <video key={a.path} src={a.url} controls preload="metadata" className="max-w-full max-h-full rounded-lg" />

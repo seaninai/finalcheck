@@ -35,6 +35,8 @@ let DATA_ROOT = path.resolve(__dirname, '..', '..'); // dev 默认 desktop/；�
 const getDataRoot = () => DATA_ROOT;
 /** @type {ReturnType<typeof createMobileAccess> | null} */
 let mobileAccess = null;
+/** @type {ReturnType<typeof registerWorkspaceIpc> | null} */
+let workspaceIpc = null;
 const APP_ICON = path.join(__dirname, '..', '..', 'build', 'icon.ico'); // 打包后 exe 也用它
 app.setName('FinalCheck'); // 进程/系统里显示 FinalCheck（不再显示 Electron）
 process.title = 'FinalCheck';
@@ -504,7 +506,7 @@ app.whenReady().then(async () => {
   });
   // 系统统计 / 会话 / agent：不依赖 Electron 的那部分，桌面端与测试台同一份
   await backend.registerCoreIpc();
-  registerWorkspaceIpc({
+  workspaceIpc = registerWorkspaceIpc({
     ipcMain,
     getWin: () => win,
     getDataRoot,
@@ -651,6 +653,7 @@ app.on('before-quit', () => {
   void backend.shutdown?.().catch?.(() => {});
   // 0.35：关掉手机访问服务（断开手机的事件流，端口立刻释放）
   void mobileAccess?.stop().catch(() => {});
+  void workspaceIpc?.close?.().catch(() => {});
 });
 
 // 0.34.0：有托盘时窗口全关不退出（那是「收到托盘」），进程留着跑定时唤醒与后台任务。
