@@ -266,22 +266,22 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
   return (
     <div className="flex flex-col min-h-0 h-full">
       {/* 浏览器自己的标签条（与右栏的 tab 条是两层：这一层是"网页"） */}
-      <div className="shrink-0 flex items-center gap-1 px-2 h-8 border-b border-edge/60 overflow-x-auto">
+      <div className="fc-tab-scroll shrink-0 flex items-center gap-1 px-2 h-8 border-b border-edge/60 overflow-x-auto">
         {tabs.map((tab) => (
           <span key={tab.id}
             onClick={() => switchTo(tab.id)}
             title={tab.url || ''}
-            className={`group inline-flex items-center gap-1 max-w-[180px] shrink-0 rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+            className={`fc-browser-tab group inline-flex items-center gap-1 max-w-[180px] shrink-0 rounded px-2 py-0.5 text-[11px] cursor-pointer ${
               tab.id === activeId ? 'bg-gold/15 text-goldSoft' : 'text-mute/70 hover:bg-lift/[0.06]'}`}>
             <span className="truncate">{tab.title || tab.url || t('新标签')}</span>
             <button onClick={(e) => closeTab(e, tab.id)} title={t('关闭这个网页')}
-              className="opacity-0 group-hover:opacity-100 text-mute/60 hover:text-red-400">✕</button>
+              className="opacity-0 group-hover:opacity-100 transition-opacity duration-150 text-mute/60 hover:text-red-400">✕</button>
           </span>
         ))}
         {tabs.length === 0 && <span className="text-[11px] text-mute/40">{t('还没有网页')}</span>}
         <button onClick={openBlank} title={t('新标签页（开一个空白页，在上面地址栏输入网址）')}
           data-browser-new-tab
-          className="shrink-0 ml-1 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/70 hover:bg-lift/[0.06] hover:text-goldSoft">＋</button>
+          className="fc-btn-press shrink-0 ml-1 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/70 hover:bg-lift/[0.06] hover:text-goldSoft">＋</button>
       </div>
 
       {/* 地址栏：用户自己输网址的地方。
@@ -348,7 +348,7 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
         <button onClick={() => { void openExternal(); }} title={t('在系统浏览器打开（当前网页）')}
           aria-label={t('在系统浏览器打开')}
           data-browser-external
-          className="shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/60 hover:bg-lift/[0.06] hover:text-goldSoft">⧉</button>
+          className="fc-btn-press shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none text-mute/60 hover:bg-lift/[0.06] hover:text-goldSoft">⧉</button>
       </div>
 
       {/* 这一块是浏览器画面的位置：主进程按它的 rect 画 WebContentsView。
@@ -403,7 +403,7 @@ export function BrowserPane({ y, sessionId, visible, onPageTitle, onComment = nu
               {pick.selector}
             </div>
             <div data-testid="browser-pick-composer"
-              className="glass-pop absolute left-3 right-3 bottom-3 rounded-2xl p-2.5" style={{ zIndex: 31 }}>
+              className="glass-pop fc-pop-enter absolute left-3 right-3 bottom-3 rounded-2xl p-2.5" style={{ zIndex: 31 }}>
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-mute">
                 <span className="truncate">{t('告诉 AI 要改这个元素什么')}</span>
                 <button onClick={() => { setPick(null); setCommentDraft(''); }} title={t('取消')}

@@ -477,7 +477,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   const live = !!streaming;
   const entryList = (
     <TimelineSession.Provider value={sessionId}>
-    <div data-testid="timeline-segment">
+    <div data-testid="timeline-segment" className="fc-timeline-list">
       {window.pages > 1 ? (
         <nav aria-label={t('过程记录分页')} className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-mute/70">
           <span className="font-mono tabular-nums">{t('过程 {from}–{to} / 共 {total} 条', { from: window.start + 1, to: window.end, total: window.total })}</span>
@@ -519,7 +519,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   return (
     <div className="mb-2.5">
       <button onClick={() => { if (!expandable) return; const v = !open; setOpen(v); writeTimelineOpen(msg, v); }} disabled={!expandable}
-        className={`flex items-center gap-1.5 text-xs text-mute/85 transition-colors duration-150 ${expandable ? 'hover:text-goldSoft cursor-pointer' : 'cursor-default'}`}>
+        className={`fc-btn-press flex items-center gap-1.5 rounded px-1 -mx-1 text-xs text-mute/85 ${expandable ? 'hover:text-goldSoft cursor-pointer' : 'cursor-default'}`}>
         <span className="font-mono tabular-nums">{label}</span>
         {expandable ? <Chevron open={open} /> : null}
       </button>
