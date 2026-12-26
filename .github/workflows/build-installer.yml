@@ -1,0 +1,37 @@
+name: Build installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.43.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - name: Fetch bundled Git Bash
+        run: node scripts/fetch-gitbash.mjs
+        working-directory: desktop
+        continue-on-error: true
+      - name: Build installer
+        run: npm run dist
+        working-directory: desktop
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.43.2
+          files: |
+            desktop/release/fc-0.43.2.exe
+            desktop/release/fc-0.43.2.exe.blockmap
+            desktop/release/latest.yml
