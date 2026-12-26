@@ -69,12 +69,12 @@ function UserAttachments({ files, onOpen }) {
     <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
       {files.map((p) => loaded[p] ? (
         <button key={p} data-testid="message-image" onClick={() => zoom(p)} title={`${baseName(p)} · ${t('点击查看大图')}`}
-          className="w-28 h-20 rounded-lg overflow-hidden border border-gold/30 hover:border-gold/70 bg-sunken transition-colors cursor-zoom-in">
+          className="w-28 h-20 rounded-lg overflow-hidden border border-gold/30 hover:border-gold/70 bg-sunken transition-[border-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/60 cursor-zoom-in">
           <img src={loaded[p]} alt={baseName(p)} className="w-full h-full object-cover" onError={() => handleImgError(p)} />
         </button>
       ) : (
         <button key={p} onClick={() => onOpen?.(p)} title={p}
-          className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-1 text-[10px] font-mono text-goldSoft/90 hover:border-gold/60">
+          className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-1 text-[10px] font-mono text-goldSoft/90 hover:border-gold/60 hover:bg-gold/15 transition-[border-color,background-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/60">
           <span>▤</span><span className="max-w-[180px] truncate">{baseName(p)}</span>
         </button>
       ))}
@@ -86,7 +86,7 @@ function UserAttachments({ files, onOpen }) {
 function PastedTextBlock({ text }) {
   return (
     <pre data-testid="pasted-text-block"
-      className="mt-1.5 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-edge bg-base px-3 py-2 font-mono text-[12px] leading-6 text-ink/80 select-text">
+      className="mt-1.5 max-h-[280px] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-lg border border-edge bg-base px-3 py-2 font-mono text-[12px] leading-6 text-ink/80 select-text">
       {String(text || '')}
     </pre>
   );
@@ -250,14 +250,14 @@ function MessageList({
     <div className="flex-1 min-h-0 flex" data-testid="message-host">
       {/* 消息滚动列：验收单浮层 absolute 覆盖在本列内，不占布局宽度 */}
       <div className="relative min-w-0 flex-1">
-      <div ref={scrollRef} data-testid="message-scroll" className="h-full overflow-y-auto overflow-x-hidden px-5 py-4"
+      <div ref={scrollRef} data-testid="message-scroll" className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-5 py-4"
         onScroll={handleScroll}>
         {/* 全宽文档式排版：消息/输入区同宽（≥90% 容器宽） */}
         <div className="w-full max-w-[96%] mx-auto space-y-4">
           {renderFrom > 0 && (
             <div className="flex justify-center">
               <button type="button" data-testid="show-older" onClick={() => setOlderShown((n) => n + PHONE_WINDOW)}
-                className="rounded-full border border-lift/10 px-4 py-1.5 text-[12px] text-[rgb(var(--fc-muted,155_149_138))]">
+                className="rounded-full border border-lift/10 px-4 py-1.5 text-[12px] text-[rgb(var(--fc-muted,155_149_138))] hover:border-gold/40 hover:bg-lift/[0.05] hover:text-ink transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
                 {t('显示更早的 {n} 条消息', { n: renderFrom })}
               </button>
             </div>
@@ -375,14 +375,14 @@ function MessageList({
                 </div>
                 ) : null}
                 <UserAttachments files={u.files} onOpen={onOpenArtifact} />
-                <div className="mt-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="mt-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
                   {wf ? (
                     <button title={openWorkflowRaw === i ? t('收起原始指令') : t('查看原始指令')}
                       onClick={() => setOpenWorkflowRaw((v) => (v === i ? null : i))}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconChevron /></button>
+                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconChevron /></button>
                   ) : null}
                   <button title={t('复制')} onClick={() => y?.copyText?.(restoreText)}
-                    className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconCopy /></button>
+                    className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconCopy /></button>
                   {allowEdit ? (
                     <button title={t('编辑并从这条重开')}
                       onClick={() => {
@@ -393,18 +393,18 @@ function MessageList({
                           onEditMessage(i, restoreText, keepTurns, u.files, null);
                         }
                       }}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconEdit /></button>
+                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconEdit /></button>
                   ) : null}
                   {onRewindFiles ? (
                     <button title={t('恢复文件到这条消息之前')} onClick={() => onRewindFiles(keepTurns)}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-colors"><IconRewind /></button>
+                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconRewind /></button>
                   ) : null}
                 </div>
               </div>
             );
           })() : (
             /* AI 回答去气泡：无底色卡片，仅左侧金竖线（错误消息换红线）区分 */
-            <div key={mk} className={`w-full border-l-2 pl-4 transition-all duration-200 cv-auto ${i >= shown.length - 2 ? 'fc-msg-in' : ''} ${m.error ? 'border-red-500/50' : m.interrupted ? 'border-gold/30' : 'border-lift/[0.07]'}`}>
+            <div key={mk} className={`w-full border-l-2 pl-4 transition-colors duration-200 cv-auto ${i >= shown.length - 2 ? 'fc-msg-in' : ''} ${m.error ? 'border-red-500/50' : m.interrupted ? 'border-gold/30' : 'border-lift/[0.07]'}`}>
               <ProcessTimeline msg={m} sessionId={activeId} />
               {/* 验收单：最新一份钉在右上角面板；这里只在旧回合留一行只读摘要（同一份不渲染两次） */}
               {latestTodo?.index === i ? null : <TodoHistoryRow msg={m} />}
@@ -425,9 +425,9 @@ function MessageList({
                   ? <WorkingStatus startedAt={m.startedAt} label={m.activityLabel} tone={m.activityTone || 'activity'} className="mt-2" />
                   : (
                     <span className="inline-flex gap-1 items-center h-4 mt-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-bounce" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-bounce" style={{ animationDelay: '150ms' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-bounce" style={{ animationDelay: '300ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft fc-compact-dot" style={{ animationDelay: '0ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft fc-compact-dot" style={{ animationDelay: '180ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-goldSoft fc-compact-dot" style={{ animationDelay: '360ms' }} />
                     </span>
                   )
               )}
@@ -478,8 +478,8 @@ function JumpToBottom({ flag, onClick }) {
   const show = useFlag(flag);
   if (!show) return null;
   return (
-    <button type="button" data-testid="scroll-bottom" onClick={onClick} title={t('回到底部')}
-      className="absolute bottom-2 left-1/2 z-20 flex h-[30px] w-[30px] -translate-x-1/2 items-center justify-center rounded-full border border-gold/45 bg-cardHover/80 text-goldSoft shadow-lg backdrop-blur-md transition-all duration-200 motion-reduce:transition-none hover:border-gold hover:bg-gold/20 hover:text-ink">
+    <button type="button" data-testid="scroll-bottom" onClick={onClick} title={t('回到底部')} aria-label={t('回到底部')}
+      className="absolute bottom-2 left-1/2 z-20 flex h-[30px] w-[30px] -translate-x-1/2 items-center justify-center rounded-full border border-gold/45 bg-cardHover/80 text-goldSoft shadow-lg backdrop-blur-md transition-[background-color,border-color,color,transform,opacity] duration-150 motion-reduce:transition-none hover:border-gold hover:bg-gold/20 hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/60">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
     </button>
   );
