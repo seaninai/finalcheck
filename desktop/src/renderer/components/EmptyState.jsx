@@ -35,7 +35,7 @@ export default function EmptyState({ y, demoBusy, setDemoBusy, setMessages, setI
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-6">
+    <div className="fc-scroll-pane flex-1 min-h-0 overflow-y-auto px-6">
       <div className="min-h-full flex flex-col items-center justify-center py-10">
         <LogoMark size={52} className="mb-5 drop-shadow-[0_8px_24px_rgba(0,0,0,0.35)] animate-[fadeIn_.4s_ease]" />
         <div className="text-[28px] font-semibold tracking-[-0.01em] text-ink mb-2">Final<span className="text-mute">Check</span></div>
@@ -48,14 +48,19 @@ export default function EmptyState({ y, demoBusy, setDemoBusy, setMessages, setI
               <button key={c.id} onClick={() => (isDemo ? runDemoAudit() : pickSuggestion(t(c.prompt)))}
                 disabled={isDemo && demoBusy}
                 className="glass-row group flex items-start gap-3 rounded-2xl px-3.5 py-3 text-left disabled:opacity-50">
-                <span className="shrink-0 h-8 w-8 rounded-[10px] flex items-center justify-center bg-lift/[0.06] text-mute group-hover:text-goldSoft group-hover:bg-gold/[0.10] transition-colors duration-200"><Icon /></span>
+                <span className={`shrink-0 h-8 w-8 rounded-[10px] flex items-center justify-center bg-lift/[0.06] text-mute group-hover:text-goldSoft group-hover:bg-gold/[0.12] transition-colors duration-200 ${isDemo && demoBusy ? 'text-goldSoft bg-gold/[0.12]' : ''}`}><Icon /></span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
-                    <span className="text-[13px] font-medium text-ink/90">{t(c.title)}</span>
-                    <span className="text-[10px] text-mute/45">{c.en}</span>
+                    <span className="text-[13px] font-medium text-ink/90 group-hover:text-ink transition-colors">{t(c.title)}</span>
+                    <span className="text-[10px] text-mute/45 tracking-wide">{c.en}</span>
                   </span>
                   <span className="mt-0.5 block text-[11.5px] leading-relaxed text-mute/80">
-                    {isDemo && demoBusy ? t('体检中…示例项目 L2 正在跑') : t(c.desc)}
+                    {isDemo && demoBusy ? (
+                      <span className="inline-flex items-center gap-1.5 text-goldSoft">
+                        <span className="inline-block h-1.5 w-1.5 rounded-full bg-gold fc-compact-dot" aria-hidden="true" />
+                        {t('体检中…示例项目 L2 正在跑')}
+                      </span>
+                    ) : t(c.desc)}
                   </span>
                 </span>
               </button>
