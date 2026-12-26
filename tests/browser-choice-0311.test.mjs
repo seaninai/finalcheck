@@ -25,7 +25,8 @@ const toolsSrc = readFileSync(path.join(repoRoot, 'desktop/src/main/agent-tools.
 const promptSrc = readFileSync(path.join(repoRoot, 'desktop/src/main/agent-service.mjs'), 'utf8');
 const skillSrc = readFileSync(path.join(repoRoot, 'desktop/skills/browser-use/SKILL.md'), 'utf8');
 const settingsSrc = readFileSync(path.join(repoRoot, 'desktop/src/renderer/pages/SettingsPage.jsx'), 'utf8');
-const appSrc = readFileSync(path.join(repoRoot, 'desktop/src/renderer/App.jsx'), 'utf8');
+const appSrc = readFileSync(path.join(repoRoot, 'desktop/src/renderer/App.jsx'), 'utf8')
+  + readFileSync(path.join(repoRoot, 'desktop/src/renderer/components/ChatStatusBanners.jsx'), 'utf8');
 
 const CJK = /[\u3400-\u9fff]/;
 process.on('exit', () => setLanguage('zh'));
