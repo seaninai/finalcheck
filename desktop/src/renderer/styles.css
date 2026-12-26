@@ -162,6 +162,14 @@
   --ui-font-heading: 'KaiTi', 'STKaiti', 楷体, 'Noto Serif SC', serif;
   --ui-heading-spacing: 0.05em;
 
+  --fc-ease: cubic-bezier(.22, 1, .36, 1);
+  --fc-radius-sm: 6px;
+  --fc-radius-md: 8px;
+  --fc-radius-lg: 12px;
+  --fc-radius-xl: 16px;
+  --fc-dur-fast: 140ms;
+  --fc-dur-base: 220ms;
+  --fc-dur-slow: 300ms;
   --fc-elev-1: 0 1px 3px rgb(90 78 52 / 0.08), inset 0 1px 0 rgb(255 255 255 / 0.9);
   --fc-elev-2: 0 6px 18px rgb(90 78 52 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.95);
   --fc-elev-3: 0 18px 46px rgb(90 78 52 / 0.18), inset 0 1px 0 #fff;
