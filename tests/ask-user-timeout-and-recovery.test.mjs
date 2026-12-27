@@ -96,13 +96,16 @@ test('mergePendingAskCards deduplicates by callId, normalizes fields, and keeps 
 
   const merged = mergePendingAskCards(existing, [
     { callId: 'ask-1', sessionId: 's1', question: 'Q1' },
-    { callId: 'ask-2', sessionId: 42, question: 'Q2', options: [{ label: '同意' }], kind: 'plan', askedAt: 123 }
+    { callId: 'ask-2', sessionId: 42, question: 'Q2', options: [{ label: '同意' }], kind: 'plan', askedAt: 123, meta: { source: 'exit_plan_mode' } },
+    { callId: 'ask-3', sessionId: 's3', question: 'Q3', kind: '' }
   ]);
-  assert.equal(merged.length, 2);
+  assert.equal(merged.length, 3);
   assert.equal(merged[1].callId, 'ask-2');
   assert.equal(merged[1].sessionId, '42');
   assert.equal(merged[1].kind, 'plan');
+  assert.deepEqual(merged[1].meta, { source: 'exit_plan_mode' });
   assert.equal(merged[1].status, 'pending');
+  assert.equal('kind' in merged[2], false, 'empty kind should be omitted cleanly');
 });
 
 test('IPC, preload, mobile-access, App, and ChatStatusBanners wire pending hydration, timeout sync, and cross-session banner', () => {
@@ -121,6 +124,8 @@ test('IPC, preload, mobile-access, App, and ChatStatusBanners wire pending hydra
   assert.match(appSrc, /hydratePendingAsks/);
   assert.match(appSrc, /void hydratePendingAsks\(s\.id\)/);
   assert.match(appSrc, /otherPendingAsks/);
+  const onAskBlock = appSrc.slice(appSrc.indexOf('y.onAskUser((p)'), appSrc.indexOf('y.onAskUser((p)') + 1200);
+  assert.match(onAskBlock, /kind: String\(p\.kind\)/);
 
   const bannerSrc = read('desktop/src/renderer/components/ChatStatusBanners.jsx');
   assert.match(bannerSrc, /data-testid="other-pending-ask-banner"/);

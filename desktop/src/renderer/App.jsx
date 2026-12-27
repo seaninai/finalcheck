@@ -1492,7 +1492,12 @@ export default function App() {
     if (!y?.onAskUser) return undefined;
     const off = y.onAskUser((p) => {
       if (!p || !p.callId) return;
-      const merged = mergePendingAskCards(askCardsRef.current, [p]);
+      const incoming = {
+        ...p,
+        // 0.33.4：计划审批卡（kind=plan）要带上，否则实时卡按普通提问显示 → 计划 Markdown 原样露符号
+        ...(p.kind ? { kind: String(p.kind) } : {})
+      };
+      const merged = mergePendingAskCards(askCardsRef.current, [incoming]);
       if (merged === askCardsRef.current) return;
       askCardsRef.current = merged;
       setAskCards(merged);

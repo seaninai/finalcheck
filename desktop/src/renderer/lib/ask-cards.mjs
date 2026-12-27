@@ -94,13 +94,15 @@ export function mergePendingAskCards(existing, pendingList) {
     const callId = String(p.callId);
     if (seen.has(callId)) continue;
     seen.add(callId);
+    const { kind, ...rest } = p;
     const card = {
+      ...rest,
       callId,
       sessionId: p.sessionId == null ? null : String(p.sessionId),
       question: String(p.question || ''),
       options: Array.isArray(p.options) ? p.options : [],
       multiSelect: p.multiSelect === true,
-      ...(p.kind ? { kind: String(p.kind) } : {}),
+      ...(kind ? { kind: String(kind) } : {}),
       askedAt: p.askedAt || Date.now(),
       status: 'pending',
       selected: [],
