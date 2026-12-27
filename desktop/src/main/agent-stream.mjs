@@ -37,7 +37,10 @@ export function mergeStreamingToolCall(toolCalls, meta, tc) {
   const idConflict = !!(id && lastAtIdx?.id && lastAtIdx.id !== id);
   const nameConflict = !!(name && lastAtIdx?.call?.function?.name);
   if (lastAtIdx && !idConflict && !nameConflict) {
-    if (id && !lastAtIdx.id) lastAtIdx.id = id; // 网关先给参数后给 id 时，认领同一条
+    if (id && !lastAtIdx.id) {
+      lastAtIdx.id = id; // 网关先给参数后给 id 时，认领同一条，并回写 call.id 避免配对丢失
+      lastAtIdx.call.id = id;
+    }
     append(lastAtIdx.call);
     return lastAtIdx.call;
   }

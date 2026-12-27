@@ -7,6 +7,7 @@ import {
   REASONING_LOOP_CAP
 } from '../desktop/src/main/agent-stream.mjs';
 import { consumeStream as serviceConsumeStream } from '../desktop/src/main/agent-service.mjs';
+import { repairToolHistory } from '../desktop/src/main/agent-convo-safety.mjs';
 
 function makeSseResponse(chunks) {
   const enc = new TextEncoder();
@@ -50,6 +51,7 @@ test('mergeStreamingToolCall merges by id, index continuation, late id, and spli
   mergeStreamingToolCall(toolCalls, meta, { index: 1, id: 'call_3', function: { arguments: '"*.js"}' } });
   assert.equal(toolCalls.length, 3);
   assert.equal(meta[2].id, 'call_3');
+  assert.equal(toolCalls[2].id, 'call_3');
   assert.equal(toolCalls[2].function.arguments, '{"p":"*.js"}');
 
   // Missing index falls back to most recent entry when no conflict, splits on name conflict
@@ -148,4 +150,29 @@ test('startSilenceWatchdog fires abort on silence, resets on touch, and respects
   noop.touch();
   noop.stop();
   assert.equal(aborted, 1);
+});
+
+test('consumeStream backfills call.id on late-id tool_calls so downstream history pairing stays intact', async () => {
+  const sse = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
+  const res = makeSseResponse([
+    sse({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'read_file', arguments: '{"path":' } }] } }] }),
+    sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_late_1', function: { arguments: '"a.txt"' } }] } }] }),
+    sse({ choices: [{ delta: { tool_calls: [{ id: 'call_late_1', function: { arguments: '}' } }] } }] }),
+    sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })
+  ]);
+  const out = await consumeStream(res, () => {}, () => {}, new AbortController());
+  assert.equal(out.toolCalls.length, 1);
+  assert.equal(out.toolCalls[0].id, 'call_late_1');
+  assert.equal(out.toolCalls[0].function.name, 'read_file');
+  assert.equal(out.toolCalls[0].function.arguments, '{"path":"a.txt"}');
+
+  // Verify repairToolHistory keeps the paired tool message instead of dropping it as orphaned
+  const repaired = repairToolHistory([
+    { role: 'assistant', content: null, tool_calls: out.toolCalls },
+    { role: 'tool', tool_call_id: 'call_late_1', content: '{"ok":true}' }
+  ]);
+  assert.equal(repaired.changed, false);
+  assert.equal(repaired.removed, 0);
+  assert.equal(repaired.added, 0);
+  assert.equal(repaired.messages.length, 2);
 });
