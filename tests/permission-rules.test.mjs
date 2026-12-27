@@ -181,5 +181,5 @@ test('审批条的规则建议：单段命令给前缀规则，复合命令 / �
   assert.ok(!('rule' in sent[1]));
   const comp = read('desktop/src/renderer/components/Composer.jsx');
   assert.match(comp, /approval\.rule \? \(/, '只有给了建议才显示「总是允许（存为规则）」');
-  assert.match(read('desktop/src/renderer/App.jsx'), /y\.permissionRulesAdd\('allow', rule\)/);
+  assert.match(read('desktop/src/renderer/App.jsx') + read('desktop/src/renderer/lib/use-approval-queue.mjs'), /y\.permissionRulesAdd\('allow', rule\)/);
 });
