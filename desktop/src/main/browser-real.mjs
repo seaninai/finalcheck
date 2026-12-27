@@ -13,7 +13,8 @@
 // 与离屏模式的差异（为什么会有人想用它）：真 UA、真登录态（用户自己扫码登录过的站）。
 // 代价：窗口是真实可见的，首次启动会抢前台（这是可接受且必要的——用户要扫码）；后续 CDP 操作不抢前台。
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir as mkdirAsync, readFile as readFileAsync, unlink as unlinkAsync } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
@@ -61,8 +62,17 @@ export function readActivePort(profile) {
 }
 
 /** 从 profile 的 DevToolsActivePort 找到端口并校验归属；成功返回 { ok, port, wsEndpoint } */
+async function readActivePortAsync(profile) {
+  try {
+    const lines = (await readFileAsync(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n').map((s) => s.trim()).filter(Boolean);
+    const port = Number(lines[0]);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    return { port, path: lines[1] || '' };
+  } catch { return null; }
+}
+
 export async function discoverOwned(profile) {
-  const ap = profile ? readActivePort(profile) : null;
+  const ap = profile ? await readActivePortAsync(profile) : null;
   if (!ap) return { ok: false, reason: 'no-active-port-file' };
   const own = await verifyOwnership(ap.port, profile);
   return own.ok ? { ...own, port: ap.port } : own;
@@ -74,7 +84,7 @@ export async function verifyOwnership(port, profile) {
   if (!profile) return { ok: false, reason: 'no-profile' };
   let lines;
   try {
-    lines = readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+    lines = (await readFileAsync(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n').map((s) => s.trim()).filter(Boolean);
   } catch { return { ok: false, reason: 'no-active-port-file' }; }
   if (Number(lines[0]) !== p || !/^\/devtools\/browser\/[\w-]+$/.test(lines[1] || '')) return { ok: false, reason: 'port-mismatch' };
   let ws = '';
@@ -184,9 +194,9 @@ export async function startIsolatedEdge({ port = DEFAULT_CDP_PORT, profile, urls
   // 已在运行且归属校验通过 → 幂等返回
   const running = await discoverOwned(profile);
   if (running.ok) return { started: false, port: running.port, wsEndpoint: running.wsEndpoint, profile, exe: exe || '' };
-  mkdirSync(profile, { recursive: true });
+  await mkdirAsync(profile, { recursive: true });
   // 旧的 DevToolsActivePort（上次 Edge 退出后残留）先删，避免读到过期端口
-  try { unlinkSync(path.join(profile, 'DevToolsActivePort')); } catch { /* 不存在 */ }
+  try { await unlinkAsync(path.join(profile, 'DevToolsActivePort')); } catch { /* 不存在 */ }
   const resolved = exe || resolveEdgePath();
   const child = spawn(resolved, edgeArgs({ port: 0, profile, urls }), { stdio: 'ignore', detached: true });
   child.unref();
