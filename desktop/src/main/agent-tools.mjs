@@ -3,7 +3,7 @@ import { readScopedProjectMemory } from './project-memory.mjs';
 // 只负责「工具做什么」；工具名/参数的模型可见 schema 在 agent-service.mjs（SSOT）
 import path from 'node:path';
 import os from 'node:os';
-import { stat } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -116,15 +116,31 @@ export const DEFAULT_COMMAND_YIELD_MS = 30000;
  * 用户：「调用工具时候他看图片，我可以点开看，这样我就知道他在哪一步做到什么情况」。
  * 以前这些截图只在内存里给模型看，用户看不到 AI 当时看到了什么。写失败不影响截图本身。
  */
+function buildToolShotTarget(mime = 'image/png', prefix = 'shot') {
+  const dir = path.join(os.tmpdir(), 'finalcheck-shots');
+  const ext = /jpe?g/i.test(String(mime)) ? '.jpg' : /webp/i.test(String(mime)) ? '.webp' : '.png';
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const file = path.join(dir, `${prefix}-${stamp}-${Math.random().toString(36).slice(2, 6)}${ext}`);
+  return { dir, file };
+}
+
 export function saveToolShot(buf, mime = 'image/png', prefix = 'shot') {
   try {
     if (!buf || !buf.length) return '';
-    const dir = path.join(os.tmpdir(), 'finalcheck-shots');
+    const { dir, file } = buildToolShotTarget(mime, prefix);
     mkdirSync(dir, { recursive: true });
-    const ext = /jpe?g/i.test(String(mime)) ? '.jpg' : /webp/i.test(String(mime)) ? '.webp' : '.png';
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const file = path.join(dir, `${prefix}-${stamp}-${Math.random().toString(36).slice(2, 6)}${ext}`);
     writeFileSync(file, buf);
+    return file;
+  } catch { return ''; }
+}
+
+/** 异步落盘工具截图，避免桌面/浏览器高频截图在主进程热路径上阻塞事件循环 */
+export async function saveToolShotAsync(buf, mime = 'image/png', prefix = 'shot') {
+  try {
+    if (!buf || !buf.length) return '';
+    const { dir, file } = buildToolShotTarget(mime, prefix);
+    await mkdir(dir, { recursive: true });
+    await writeFile(file, buf);
     return file;
   } catch { return ''; }
 }
@@ -582,7 +598,7 @@ function finishGrepResult(rows, { max, target, glob, pattern, engine, truncatedO
  */
 async function grepCodeFindstr({ target, glob, pattern, max }) {
   let st = null;
-  try { st = statSync(target); } catch { /* 目标不存在时让 findstr 自己报错 */ }
+  try { st = await stat(target); } catch { /* 目标不存在时让 findstr 自己报错 */ }
   const isFile = !!st && st.isFile();
   const cwd = isFile ? path.dirname(target) : target;
   const spec = isFile ? path.basename(target) : (glob || '*');
@@ -1812,7 +1828,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         observationOnlyReason: r.observationOnlyReason,
         foreground: r.foreground,
         note: notes,
-        path: saveToolShot(r.buf, r.mime, 'desktop') || undefined,
+        path: (await saveToolShotAsync(r.buf, r.mime, 'desktop')) || undefined,
         __images: [{ mime: r.mime, base64: r.buf.toString('base64'), label: `桌面截图 ${r.source?.name || ''}`.trim() }]
       };
     };
@@ -2192,7 +2208,7 @@ ${expr.slice(0, 400)}`, ...approvalScope });
           const r = await real.screenshotReal();
           if (!r.ok) return r;
           return {
-            ok: true, width: r.width, height: r.height, path: saveToolShot(r.buf, r.mime, 'edge') || undefined,
+            ok: true, width: r.width, height: r.height, path: (await saveToolShotAsync(r.buf, r.mime, 'edge')) || undefined,
             note: '这是真 Edge 的页面截图。（不抢前台；不影响用户窗口）',
             __images: [{ mime: r.mime, base64: r.buf.toString('base64'), label: '真 Edge 截图' }]
           };
@@ -2202,7 +2218,7 @@ ${expr.slice(0, 400)}`, ...approvalScope });
         const r = await browserUse.screenshot();
         if (!r.ok) return r;
         return {
-          ok: true, width: r.width, height: r.height, path: saveToolShot(r.buf, r.mime, 'browser') || undefined,
+          ok: true, width: r.width, height: r.height, path: (await saveToolShotAsync(r.buf, r.mime, 'browser')) || undefined,
           note: '这是浏览器页面截图。判断结构对不对优先用 browser_snapshot。',
           __images: [{ mime: r.mime, base64: r.buf.toString('base64'), label: '浏览器截图' }]
         };

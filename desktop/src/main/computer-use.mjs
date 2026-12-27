@@ -246,10 +246,10 @@ async function winappScreenshotViaCli(exe, hwnd) {
     const r = await execFileAsync(cmd.file, cmd.args, { timeout: 20000, windowsHide: true });
     // winapp 的 JSON 在 stdout；部分版本会混入警告行 → parse 失败就当无元数据（不阻断）
     const meta = parseWinappScreenshotJson(r?.stdout);
-    const png = fs.readFileSync(out);
+    const png = await fs.promises.readFile(out);
     return { ok: png.length > 0, png, meta };
   } finally {
-    try { fs.unlinkSync(out); } catch { /* 临时文件清不掉就留给系统清理 */ }
+    try { await fs.promises.unlink(out); } catch { /* 临时文件清不掉就留给系统清理 */ }
   }
 }
 
