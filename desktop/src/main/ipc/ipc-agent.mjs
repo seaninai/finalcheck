@@ -289,9 +289,23 @@ export function registerAgentIpc({
       try { orchestrator?.onAskUser?.(payload); } catch { /* 总控唤醒记账失败不影响提问 */ }
       // 0.34.1：AI 需要你回答 → 任务栏红点 + 气泡音（用户在别的窗口时才知道要回来）
       try { attention?.markAttention?.(w, 'question', 'FinalCheck：需要你回答'); } catch { /* 提醒失败不影响提问 */ }
+    },
+    onTimeout: ({ callId, sessionId, error }) => {
+      try {
+        const w = getWin();
+        if (w && !w.isDestroyed?.()) {
+          w.webContents.send('finalcheck:ask-user-resolved', { callId, sessionId, ok: false, timedOut: true, error, origin: 'main' });
+        }
+      } catch { /* 窗口重载中 */ }
     }
   });
   ipcMain.handle('finalcheck:ask-user-answer', (_e, payload = {}) => askUsers.answer(payload));
+  ipcMain.handle('finalcheck:ask-user-pending', (_e, sessionId = null) => {
+    const all = askUsers.listPending();
+    if (sessionId == null || sessionId === '') return all;
+    const target = String(sessionId);
+    return all.filter((q) => q.sessionId == null || String(q.sessionId) === target);
+  });
 
   // 验收单（todo_write）：台账只在内存（按会话存最新一份）；卡片由 tool part 还原，
   // 回合结束时用同一份台账跑报告闸（lintTodoReport），不改会话 schema。

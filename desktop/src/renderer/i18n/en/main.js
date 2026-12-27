@@ -383,6 +383,7 @@ export const EN_MAIN = {
   '本次回合提问次数已达上限': 'This turn has reached its question limit',
   '没有可用的界面通道，无法向用户提问': 'No UI channel is available, so the user cannot be asked',
   '用户取消': 'Cancelled by user',
+  '等待用户确认超时（{s}s），请如实向用户说明未能获得确认，不要自行绕过。': 'Timed out waiting for user confirmation ({s}s). Tell the user honestly that confirmation was not received and do not bypass it.',
   '向用户提问失败：{error}': 'Failed to ask the user: {error}',
   '该提问已失效': 'This question has expired',
   '回答不能为空': 'The answer cannot be empty',

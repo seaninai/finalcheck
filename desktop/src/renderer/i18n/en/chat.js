@@ -227,6 +227,8 @@ export const EN_CHAT = {
 
   // 工作流卡（TraceCards.jsx）
   '等待中': 'Pending',
+  '需要你确认': 'Your confirmation is needed',
+  '其他会话正在等待你确认：': 'Another session is waiting for your confirmation:',
   '阶段 {n}': 'Phase {n}',
   '{n} 条主张': '{n} claims',
   '来自上次运行，已复用结果': 'Reused from the previous run',

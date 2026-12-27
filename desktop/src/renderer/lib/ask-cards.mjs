@@ -78,3 +78,38 @@ export function hideAskTracesForCards(messages, cards) {
   });
   return changed ? next : messages;
 }
+
+/**
+ * 将主进程拉回的 pending ask 列表合并进渲染层 askCards（按 callId 去重，保留已有状态）。
+ * 解决窗口重载、挂载竞态、或后台会话提问在切入前已发出导致的弹窗/卡片丢失。
+ */
+export function mergePendingAskCards(existing, pendingList) {
+  const prev = Array.isArray(existing) ? existing : [];
+  const list = Array.isArray(pendingList) ? pendingList : [];
+  if (!list.length) return prev;
+  const seen = new Set(prev.map((c) => String(c?.callId ?? '')));
+  let added = null;
+  for (const p of list) {
+    if (!p?.callId) continue;
+    const callId = String(p.callId);
+    if (seen.has(callId)) continue;
+    seen.add(callId);
+    const { kind, ...rest } = p;
+    const card = {
+      ...rest,
+      callId,
+      sessionId: p.sessionId == null ? null : String(p.sessionId),
+      question: String(p.question || ''),
+      options: Array.isArray(p.options) ? p.options : [],
+      multiSelect: p.multiSelect === true,
+      ...(kind ? { kind: String(kind) } : {}),
+      askedAt: p.askedAt || Date.now(),
+      status: 'pending',
+      selected: [],
+      text: ''
+    };
+    if (!added) added = [];
+    added.push(card);
+  }
+  return added ? [...prev, ...added] : prev;
+}

@@ -14,7 +14,7 @@ import { api } from './lib/ui.jsx';
 import { mergeRunningRun, shouldReloadSessionFromDisk } from './lib/session-restore.mjs';
 import { acceptRunPacket, createReattachPoller, reattachedRun } from './lib/agent-resume.mjs';
 import { classifyPacket, isOwnSync, sameQueue, selfOrigin } from './lib/remote-sync.mjs';
-import { filterAskCardsByTrace, hideAskTracesForCards } from './lib/ask-cards.mjs';
+import { filterAskCardsByTrace, hideAskTracesForCards, mergePendingAskCards } from './lib/ask-cards.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from './lib/process-events.mjs';
 import { RightRail } from './chat/RightRail.jsx';
 // 0.32.0 右栏多标签归约（产物 / 内嵌浏览器 / 子代理并存）
@@ -737,6 +737,7 @@ export default function App() {
       setMessages(merged.messages);
       setStepView(null); // 面板属于某个会话的某一步：切会话就收起，别留着上一条的上下文
       setPage('chat');
+      void hydratePendingAsks(s.id);
       // 排队消息存档：重启后恢复成「待发送」（hold=true），并明确告知；绝不自动发送/静默丢。
       // 本进程里已经有更新的队列时不覆盖（用户刚入队的那几条更可信）。
       try {
@@ -1469,29 +1470,42 @@ export default function App() {
     });
   }, [y]);
 
+  // 从主进程回补仍在等待的提问卡（解决窗口重载、监听挂载竞态、后台会话切回时漏弹卡）
+  const hydratePendingAsks = async (sessionId = null) => {
+    if (!y?.askUserPending) return;
+    try {
+      const list = unwrapIpc(await y.askUserPending(sessionId));
+      const merged = mergePendingAskCards(askCardsRef.current, list);
+      if (merged !== askCardsRef.current) {
+        askCardsRef.current = merged;
+        setAskCards(merged);
+        const cur = activeIdRef.current;
+        if (cur != null && merged.some((c) => c.status === 'pending' && (c.sessionId == null || String(c.sessionId) === String(cur)))) {
+          scrollDown();
+        }
+      }
+    } catch { /* 拉取失败不阻断会话 */ }
+  };
+
   // 回合中途提问：主进程推一张卡（不是 modal），本回合暂停等回答；卡状态按 callId 存。
   useEffect(() => {
     if (!y?.onAskUser) return undefined;
-    return y.onAskUser((p) => {
+    const off = y.onAskUser((p) => {
       if (!p || !p.callId) return;
-      if (askCardsRef.current.some((c) => c.callId === p.callId)) return;
-      const card = {
-        callId: String(p.callId),
-        sessionId: p.sessionId == null ? null : String(p.sessionId),
-        question: String(p.question || ''),
-        options: Array.isArray(p.options) ? p.options : [],
-        multiSelect: p.multiSelect === true,
+      const incoming = {
+        ...p,
         // 0.33.4：计划审批卡（kind=plan）要带上，否则实时卡按普通提问显示 → 计划 Markdown 原样露符号
-        ...(p.kind ? { kind: String(p.kind) } : {}),
-        askedAt: p.askedAt || Date.now(),
-        status: 'pending',
-        selected: [],
-        text: ''
+        ...(p.kind ? { kind: String(p.kind) } : {})
       };
-      askCardsRef.current = [...askCardsRef.current, card];
-      setAskCards(askCardsRef.current);
-      if (activeIdRef.current === card.sessionId) scrollDown();
+      const merged = mergePendingAskCards(askCardsRef.current, [incoming]);
+      if (merged === askCardsRef.current) return;
+      askCardsRef.current = merged;
+      setAskCards(merged);
+      const cardSession = p.sessionId == null ? null : String(p.sessionId);
+      if (cardSession == null || (activeIdRef.current != null && String(activeIdRef.current) === cardSession)) scrollDown();
     });
+    void hydratePendingAsks();
+    return off;
   }, [y]);
 
   // 更新一张实时卡（按 callId）：answered / cancelled / expired
@@ -2204,7 +2218,7 @@ export default function App() {
       if (!p?.callId || isOwnSync(p, me)) return;
       const card = askCardsRef.current.find((c) => c.callId === p.callId);
       if (!card || card.status !== 'pending') return;
-      patchAskCard(p.callId, p.ok ? { status: 'answered', answer: p.answer || '' } : { status: 'expired', answer: '', error: t('该提问已在另一台设备上处理') });
+      patchAskCard(p.callId, p.ok ? { status: 'answered', answer: p.answer || '' } : { status: 'expired', answer: '', error: p.error || t('该提问已在另一台设备上处理') });
     });
   }, [y]);
 
@@ -2502,7 +2516,14 @@ export default function App() {
   // - 仍在进行的 ask 以实时卡为准，从展示用消息里摘掉它的历史 trace 条目。
   // 0.34.6 打字回显提速：这三个派生数组每个键击都会重算一次（O(消息数)），且每次的新引用
   // 会把 memo 后的 MessageList 拖进重渲染——按依赖 memo（两个函数都是纯函数，依赖齐全）。
-  const activeAskCards = useMemo(() => (activeId ? askCards.filter((c) => c.sessionId == null || c.sessionId === activeId) : []), [askCards, activeId]);
+  const activeAskCards = useMemo(() => (activeId ? askCards.filter((c) => c.sessionId == null || String(c.sessionId) === String(activeId)) : []), [askCards, activeId]);
+  const otherPendingAsks = useMemo(() => askCards
+    .filter((c) => c.status === 'pending' && c.sessionId != null && String(c.sessionId) !== String(activeId ?? '') && String(c.sessionId) !== String(splitId ?? ''))
+    .map((c) => ({
+      callId: c.callId,
+      sessionId: c.sessionId,
+      label: (c.question || '').split('\n')[0].slice(0, 48) || t('需要你确认')
+    })), [askCards, activeId, splitId]);
   const visibleAskCards = useMemo(() => filterAskCardsByTrace(activeAskCards, messages), [activeAskCards, messages]);
   const chatMessages = useMemo(() => hideAskTracesForCards(messages, visibleAskCards), [messages, visibleAskCards]);
   // 0.32.0：右栏里显示的那个子代理 tab 用哪份 target。
@@ -2643,6 +2664,7 @@ export default function App() {
               draftRunners={draftRunners}
               onOpenProjectSession={openProjectSession}
               onOpenSession={openSession}
+              otherPendingAsks={otherPendingAsks}
             />
 
             {hasMsgs ? (
