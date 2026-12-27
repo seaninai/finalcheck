@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.43.3] - 2026-12-27
+
+### Fixed
+
+- Late streaming tool-call ids are now written back correctly, avoiding mismatched tool results.
+
+### Improved
+
+- Hot-path synchronous disk reads in the main process are now async, so screenshots and search are less likely to stall the UI.
+- Continued splitting oversized files and polishing UI motion, with no behavior changes.
+
 ## [0.43.2] - 2026-12-26
 
 ### Fixed
