@@ -404,6 +404,7 @@ export function createMobileAccess({ dataRoot, staticDir, configFile, log = () =
   function mirror(channel, payload) {
     if (typeof channel !== 'string' || DESKTOP_ONLY.has(channel)) return;
     if (PROMPT_TTL[channel] && payload?.callId) prompts.set(String(payload.callId), { channel, payload, at: Date.now() });
+    else if (channel === 'finalcheck:ask-user-resolved' && payload?.callId) prompts.delete(String(payload.callId));
     else if (channel === 'finalcheck:agent-event' && payload?.ev?.kind === 'run-settled' && payload.sessionId != null) {
       for (const [k, v] of prompts) if (v.channel === 'finalcheck:ask-user' && String(v.payload.sessionId) === String(payload.sessionId)) prompts.delete(k);
     }

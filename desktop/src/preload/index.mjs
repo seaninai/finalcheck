@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('finalcheck', {
   // 回合中途提问：主进程推送卡片；回答走 invoke，回填后本回合继续
   onAskUser: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:ask-user', h); return () => ipcRenderer.removeListener('finalcheck:ask-user', h); },
   askUserAnswer: (payload) => ipcRenderer.invoke('finalcheck:ask-user-answer', payload),
+  askUserPending: (sessionId = null) => ipcRenderer.invoke('finalcheck:ask-user-pending', sessionId),
   // 0.35 手机访问：电脑和手机是同一个引擎上的两个界面，另一端做了事这一端跟着刷新
   onSync: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:sync', h); return () => ipcRenderer.removeListener('finalcheck:sync', h); },
   onApprovalResolved: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:approval-resolved', h); return () => ipcRenderer.removeListener('finalcheck:approval-resolved', h); },

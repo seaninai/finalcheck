@@ -14,6 +14,7 @@ export default function ChatStatusBanners({
   draftRunners,
   onOpenProjectSession,
   onOpenSession,
+  otherPendingAsks = [],
 }) {
   return (
     <>
@@ -36,6 +37,22 @@ export default function ChatStatusBanners({
                 onClick={() => { r.session && r.project ? onOpenProjectSession(r.project, r.session) : onOpenSession(r.id); }}
                 className="px-2 py-0.5 rounded-md bg-lift/[0.06] hover:bg-lift/[0.12] text-goldSoft truncate max-w-[240px] transition-colors">
                 {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {otherPendingAsks.length > 0 && (
+        <div data-testid="other-pending-ask-banner"
+          className="mx-4 mt-2 rounded-lg bg-amber-500/[0.10] border border-amber-500/35 px-3.5 py-2 flex items-center gap-2 text-[12px] shrink-0">
+          <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-amber-400 animate-pulse" />
+          <span className="text-amber-200/90 shrink-0">{t('其他会话正在等待你确认：')}</span>
+          <div className="flex flex-wrap gap-1.5 min-w-0">
+            {otherPendingAsks.map((c) => (
+              <button key={c.callId} type="button" data-ui="jump-pending-ask"
+                onClick={() => c.sessionId && onOpenSession?.(c.sessionId)}
+                className="fc-btn-press px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 truncate max-w-[280px]">
+                {c.label}
               </button>
             ))}
           </div>

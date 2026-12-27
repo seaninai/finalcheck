@@ -844,7 +844,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     const r = await askUser({ question: policyAskQuestion({ rule: check.matchedRule, target: tgt, reason: check.reason, tool, command }), options: POLICY_ASK_OPTIONS }, ctx || {});
     if (r?.error) {
       // 提问通道不可用 / 用户取消：不要把原因说成「被策略闸拒绝」
-      return { ok: false, result: { ...policyDenyResult(check), deniedBy: r.cancelled ? 'user-cancelled' : 'ask-unavailable', error: r.error } };
+      return { ok: false, result: { ...policyDenyResult(check), deniedBy: r.cancelled ? 'user-cancelled' : r.timedOut ? 'user-timeout' : 'ask-unavailable', error: r.error, ...(r.timedOut ? { timedOut: true } : {}) } };
     }
     const answer = String(r?.answer || '').trim();
     if (/^(这个会话都允许|本会话都允许|always)/i.test(answer)) { grantsFor().add(key); return { ok: true }; }

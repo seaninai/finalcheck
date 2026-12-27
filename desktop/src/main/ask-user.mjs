@@ -8,17 +8,29 @@ import { randomUUID } from 'node:crypto';
 import { t } from '../renderer/i18n/core.mjs';
 import { ASK_USER_MAX_PER_TURN, formatAskAnswer, parseAskArgs } from '../renderer/lib/ask-user.mjs';
 
+export const DEFAULT_ASK_USER_TIMEOUT_MS = 120 * 1000;
+
 const sessionKey = (sessionId) => (sessionId == null ? '' : String(sessionId));
 
 /**
- * @param {{emit?: (payload:any)=>void, maxPerTurn?: number, now?: ()=>number}} [opts]
+ * @param {{emit?: (payload:any)=>void, maxPerTurn?: number, now?: ()=>number, timeoutMs?: number, onTimeout?: (info:any)=>void}} [opts]
  */
-export function createAskUserRegistry({ emit = null, maxPerTurn = ASK_USER_MAX_PER_TURN, now = () => Date.now() } = {}) {
+export function createAskUserRegistry({
+  emit = null,
+  maxPerTurn = ASK_USER_MAX_PER_TURN,
+  now = () => Date.now(),
+  timeoutMs = DEFAULT_ASK_USER_TIMEOUT_MS,
+  onTimeout = null
+} = {}) {
   // callId → { callId, sessionId, question, options, multiSelect, askedAt, settled, resolve, signal, onAbort }
   const pending = new Map();
   const counts = new Map(); // sessionKey → 本回合已提问次数
 
   function cleanup(entry) {
+    if (entry?.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
     if (entry?.onAbort && entry.signal) {
       try { entry.signal.removeEventListener('abort', entry.onAbort); } catch { /* 忽略 */ }
     }
@@ -74,13 +86,16 @@ export function createAskUserRegistry({ emit = null, maxPerTurn = ASK_USER_MAX_P
       ...(sessionId == null ? {} : { sessionId }),
       askedAt: now()
     };
+    const rawTimeout = input?.timeoutMs !== undefined ? Number(input.timeoutMs) : Number(timeoutMs);
+    const limitMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 0;
     return new Promise((resolve) => {
       const entry = {
         ...payload,
         settled: false,
         resolve,
         signal: input?.signal || null,
-        onAbort: null
+        onAbort: null,
+        timer: null
       };
       const onAbort = () => { finish(entry, { error: t('用户取消'), cancelled: true }); };
       entry.onAbort = onAbort;
@@ -93,6 +108,15 @@ export function createAskUserRegistry({ emit = null, maxPerTurn = ASK_USER_MAX_P
           return;
         }
         try { entry.signal.addEventListener('abort', onAbort, { once: true }); } catch { /* 忽略 */ }
+      }
+      if (limitMs > 0) {
+        const secs = Math.max(1, Math.round(limitMs / 1000));
+        entry.timer = setTimeout(() => {
+          const error = t('等待用户确认超时（{s}s），请如实向用户说明未能获得确认，不要自行绕过。', { s: secs });
+          if (finish(entry, { error, timedOut: true })) {
+            try { onTimeout?.({ callId: entry.callId, sessionId: entry.sessionId ?? null, error, timedOut: true }); } catch { /* 忽略 */ }
+          }
+        }, limitMs);
       }
       pending.set(callId, entry);
       try {
@@ -147,6 +171,7 @@ export function createAskUserRegistry({ emit = null, maxPerTurn = ASK_USER_MAX_P
       question: e.question,
       options: e.options,
       multiSelect: e.multiSelect,
+      ...(e.kind ? { kind: e.kind } : {}),
       askedAt: e.askedAt
     }));
   }
