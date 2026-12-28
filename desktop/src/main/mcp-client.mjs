@@ -243,7 +243,7 @@ export class McpClient {
       const p = this.pending.get(m.id);
       if (!p) return;
       this.pending.delete(m.id);
-      clearTimeout(p.timer);
+      p.cleanup();
       if (m.error) p.reject(Object.assign(new Error(String(m.error.message || 'MCP 错误')), { code: m.error.code, data: m.error.data }));
       else p.resolve(m.result ?? {});
       return;
@@ -265,7 +265,7 @@ export class McpClient {
     if (this.state === 'closed') return;
     this.state = 'error';
     this.error = String(err?.message || err || '连接已断开');
-    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(this.error)); }
+    for (const [, p] of this.pending) { p.cleanup(); p.reject(new Error(this.error)); }
     this.pending.clear();
     this.onToolsChanged?.();
   }
@@ -273,25 +273,35 @@ export class McpClient {
   request(method, params, { timeoutMs = LIST_TIMEOUT_MS, signal } = {}) {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
+      let onAbort = null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      };
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
+        cleanup();
         this.notify('notifications/cancelled', { requestId: id, reason: 'timeout' });
         reject(new Error(`MCP 请求超时（${Math.round(timeoutMs / 1000)}s）：${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, cleanup });
       if (signal) {
-        if (signal.aborted) { clearTimeout(timer); this.pending.delete(id); reject(new Error('已取消')); return; }
-        signal.addEventListener('abort', () => {
+        if (signal.aborted) { this.pending.delete(id); cleanup(); reject(new Error('已取消')); return; }
+        onAbort = () => {
           if (!this.pending.has(id)) return;
-          clearTimeout(timer); this.pending.delete(id);
+          this.pending.delete(id);
+          cleanup();
           this.notify('notifications/cancelled', { requestId: id, reason: 'user cancelled' });
           reject(new Error('已取消'));
-        }, { once: true });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
       }
       this.transport.send({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }, { signal }).catch((e) => {
         if (!this.pending.has(id)) return;
-        clearTimeout(timer); this.pending.delete(id); reject(e);
+        this.pending.delete(id);
+        cleanup();
+        reject(e);
       });
     });
   }

@@ -63,7 +63,21 @@ const AUDIT_REQUEST = /(?:^|[，。；,;\n])\s*(?:请|麻烦|现在|直接|帮�
 // 说了审计 / 体检 / 压测 / 安全 / 漏洞 / 档位的仍是审计。
 const FEATURE_ACCEPTANCE = /验收.{0,16}(?:功能|改动|修改|修复|PR|分支|提交|接口|页面|能不能|能否|是不是|是否|有没有问题|做好|做完|对不对)|(?:功能|改动|修复|PR|分支|提交|接口|页面|issue).{0,12}验收|(?:做完|做好|写完|改完|实现)(?:了)?.{0,30}验收|验收.{0,40}有问题(?:就|直接|请)?(?:修|改)/i;
 const SECURITY_SCOPE = /审计|体检|压测|渗透|安全|漏洞|L[123]\b|档位|全维度|\b(?:audit|security|pentest)\b/i;
+const SECURITY_PENTEST = /打靶|靶场|攻防|渗透(?:测试)?|挖洞|打穿|漏洞(?:测试|挖掘|利用|扫描)|安全测试|红队|越权|SQL\s*注入|命令注入|代码注入|注入(?:测试|攻击|漏洞)|(?:鉴权|认证|权限|WAF|登录|安全|401|403|验证码|校验)绕过|绕过(?:鉴权|认证|权限|WAF|登录|安全|401|403|验证码|校验|限制)|\b(?:pentest(?:ing)?|penetration\s+test(?:ing)?|ctf|red\s*team|exploit(?:ation)?|vulnerability\s+test(?:ing)?|bug\s+bounty|sqli|sql\s+injection|xss|ssrf|idor|csrf|rce|xxe|ssti|web-vuln)\b/i;
+const PENTEST_DENIAL = /(?:不用|无需|不需要|别|不要|取消|停止|结束|退出|跳过|暂不).{0,6}(?:渗透|打靶|攻防|挖洞|安全测试|漏洞测试|红队|打穿|CTF)|\b(?:skip|stop|cancel|exit|don't|do not|no)\s+(?:the\s+)?(?:pentest|penetration\s+test|red\s*team|exploit|ctf|security\s+test|vulnerability\s+test)\b/i;
+const PENTEST_CONCEPTUAL = /^(?:请|帮我|先)?\s*(?:解释|说明|什么是)|\b(?:what\s+(?:is|are|does)|explain|describe)\b/i;
 const INFORMATIONAL = /^(?:(?:请|帮我|先)?\s*(?:解释|说明|告诉我(?:怎么|如何|怎样)|什么是|怎样|怎么|如何)|(?:how\s+(?:do|can|should|would)\s+i|how\s+to|what\s+(?:is|does|would)|explain|describe)\b)/i;
+
+function hasSecurityPentest(messages) {
+  const users = userMessages(messages).filter((message) => !message?.source);
+  for (let i = users.length - 1; i >= 0; i -= 1) {
+    const text = userDirective(users[i]);
+    if (!text) continue;
+    if (PENTEST_DENIAL.test(text)) return false;
+    if (!PENTEST_CONCEPTUAL.test(text) && SECURITY_PENTEST.test(text)) return true;
+  }
+  return false;
+}
 
 /**
  * 取出被判为只读的那句原话（给拒绝文案用）。模型看不到依据时会以为是平台故障，
@@ -83,7 +97,7 @@ function readOnlyEvidenceOf(text) {
 
 export function analyzeTurnIntent(messages) {
   const latest = userMessages(messages).at(-1);
-  if (!latest || latest.source) return { repositoryAudit: false, readOnly: false, writesFiles: false, readOnlyEvidence: '' };
+  if (!latest || latest.source) return { repositoryAudit: false, readOnly: false, writesFiles: false, readOnlyEvidence: '', securityPentest: false };
   const text = userDirective(latest);
   const explicitEdit = /(?:只|仅)(?:需要|要)?(?:改|修|写|更新)|\b(?:just|only)\s+(?:edit|fix|write|update)\b/i.test(text);
   // 明确的执行信号（改成 / 补测试 / 新增 / 加进 / 实现 / 修复 / 写测试 / 跑测试…）
@@ -99,7 +113,8 @@ export function analyzeTurnIntent(messages) {
   const featureAcceptance = FEATURE_ACCEPTANCE.test(text) && !SECURITY_SCOPE.test(text);
   const repositoryAudit = !featureAcceptance && !INFORMATIONAL.test(text) && AUDIT_REQUEST.test(text) && !/(?:不用|无需|不需要|别|不要|取消|停止|跳过|暂不).{0,6}(?:审计|体检|验收|压测)|\b(?:skip|don't|do not|no)\s+(?:the\s+)?(?:audit|review)\b/i.test(text);
   const writesFiles = !readOnly && /(?:改掉|修改|改动|替换|更新|新建|创建|删除|保存|落盘|写入|写|生成|改)\s*[^，。；,;\n]{0,20}(?:文件|源码|代码|配置|AGENTS\.md|\.[a-z0-9]{1,6}\b)|\b(?:write|edit|create|update|delete|patch)\b[^,;\n]{0,40}\b(?:file|files|source|config)\b/i.test(text);
-  return { repositoryAudit, readOnly, writesFiles, readOnlyEvidence };
+  const securityPentest = hasSecurityPentest(messages);
+  return { repositoryAudit, readOnly, writesFiles, readOnlyEvidence, securityPentest };
 }
 
 

@@ -303,9 +303,25 @@ export default function App() {
   // 0.42.0 Super-Agent（总控）设置：{ enabled, name, avatarPath, avatarDataUrl, sessionId }
   // 主进程是权威值：挂载时拉一次 + 订阅 onChanged（主进程 set 之后也会推，两边不会不同步）
   const [superAgent, setSuperAgent] = useState(null);
+  // 访问过 Super-Agent 后保持挂载（切去其他会话时仅 hidden 隐藏，不卸载）：
+  // 保留排队消息、输入框草稿与右栏 tabs，且总控后台结束时能自动泵发队列
+  const [superAgentVisited, setSuperAgentVisited] = useState(false);
+  useEffect(() => {
+    if (page === 'superagent') setSuperAgentVisited(true);
+  }, [page]);
   // 0.42.0 首次点开关：主进程会新建「总控会话」——侧栏列表得跟着刷新，否则那条会话要等下次切项目才出现
   // （refreshSessions 定义在下方；用 ref 存最新函数，避免 effect 依赖顺序问题）
   const refreshSessionsRef = useRef(null);
+  const refreshProjectSessionsRef = useRef(null);
+  useEffect(() => {
+    if (!y?.sessions?.onChanged) return undefined;
+    return y.sessions.onChanged((p) => {
+      try {
+        if (p?.projectId) void refreshProjectSessionsRef.current?.(p.projectId);
+        else void refreshSessionsRef.current?.();
+      } catch { /* 刷新失败不阻断 */ }
+    });
+  }, [y]);
   useEffect(() => {
     if (!y?.superAgent?.get) return undefined;
     let alive = true;
@@ -468,6 +484,7 @@ export default function App() {
       return list;
     } catch { return []; }
   };
+  refreshProjectSessionsRef.current = refreshProjectSessions;
 
   // 展开别的项目时才拉会话（惰性 + 缓存）：已缓存/in-flight 都不再发 IPC
   const loadProjectSessions = async (projectId, { force = false } = {}) => {
@@ -523,7 +540,7 @@ export default function App() {
   const [superAgentSeenAt, setSuperAgentSeenAt] = useState(() => {
     try { return Number(localStorage.getItem('fc.superAgentSeenAt')) || 0; } catch { return 0; }
   });
-  const superAgentModel = useSuperAgentModel(y, superAgent?.sessionId || null, { lastSeenReportAt: superAgentSeenAt });
+  const superAgentModel = useSuperAgentModel(y, superAgent?.sessionId || null, { lastSeenReportAt: superAgentSeenAt, detailed: page === 'superagent' });
   useEffect(() => {
     if (page !== 'superagent') return;
     const latest = (superAgentModel.model?.reports || []).reduce((m, r) => Math.max(m, Number(r?.at) || 0), 0);
@@ -1129,10 +1146,30 @@ export default function App() {
     });
   };
 
-  // 流式 token：按 sessionId 路由（多会话可同时跑；看不到的会话先攒在 runsRef 里）
+  // 流式 token：按 sessionId 路由（多会话可同时跑；看不到的会话先攒在 runsRef 里；可见会话按 rAF 合并提交避免逐字全树重渲）
   useEffect(() => {
     if (!y?.onAgentToken) return undefined;
-    return y.onAgentToken((p) => {
+    let bufSid = null;
+    let bufText = '';
+    let rafId = null;
+    const flush = () => {
+      rafId = null;
+      const sid = bufSid;
+      const txt = bufText;
+      bufSid = null;
+      bufText = '';
+      if (!sid || !txt || activeIdRef.current !== sid) return;
+      setMessages((prev) => {
+        const next = [...prev];
+        const last = next[next.length - 1];
+        if (last?.role !== 'assistant' || last.error) return prev;
+        if (last.streaming) next[next.length - 1] = { ...last, content: last.content + txt };
+        // 已手动停止：只补内容，绝不把消息变回 streaming
+        else if (stoppedRef.current.has(sid) && last.interrupted) next[next.length - 1] = { ...last, content: (last.content || '') + txt, streaming: false };
+        return next;
+      });
+    };
+    const off = y.onAgentToken((p) => {
       try {
         const sid = p && typeof p === 'object' ? p.sessionId : null;
         const txt = p && typeof p === 'object' ? p.text : '';
@@ -1141,17 +1178,26 @@ export default function App() {
         if (p.runId && !acceptRunPacket(run, p)) return;
         if (run) run.content += txt;
         if (activeIdRef.current !== sid) return;
-        setMessages((prev) => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          if (last?.role !== 'assistant' || last.error) return prev;
-          if (last.streaming) next[next.length - 1] = { ...last, content: last.content + txt };
-          // 已手动停止：只补内容，绝不把消息变回 streaming
-          else if (stoppedRef.current.has(sid) && last.interrupted) next[next.length - 1] = { ...last, content: (last.content || '') + txt, streaming: false };
-          return next;
-        });
+        if (bufSid && bufSid !== sid) { bufText = ''; }
+        bufSid = sid;
+        bufText += txt;
+        if (rafId == null) {
+          rafId = typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame(flush)
+            : setTimeout(flush, 16);
+        }
       } catch { /* 单个 token 异常不能让后续 token 全部丢失（否则界面停在半句） */ }
     });
+    return () => {
+      if (rafId != null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+        else clearTimeout(rafId);
+        rafId = null;
+      }
+      bufSid = null;
+      bufText = '';
+      try { off?.(); } catch { /* 忽略 */ }
+    };
   }, [y]);
 
   // 过程时间线：主进程 agent 事件流（含 sessionId）→ 归约到对应会话的流式消息
@@ -2702,9 +2748,20 @@ export default function App() {
               onGoSettings={() => setPage('settings')}
             />
           </>
-        ) : page === 'superagent' ? (
-          /* 0.42.1 Super-Agent 独立整页：两栏（左对话 + 右任务进度），不再是右栏 tab */
+        ) : page !== 'superagent' ? (
+          <SettingsPage
+            onBack={() => setPage('chat')}
+            running={anyRunning}
+            initialSection={page === 'usage' ? 'usage' : page === 'settings-mobile' ? 'mobile' : 'models'}
+            theme={theme}
+            onThemeChange={setTheme}
+          />
+        ) : null}
+        {/* 0.42.1 Super-Agent 独立整页：访问过即保持挂载，切去其他会话/设置页时仅 hidden 隐藏，
+            不丢失排队消息、输入框草稿与右栏 tabs，且后台 run-settled 后可自动发出排队消息 */}
+        {(page === 'superagent' || superAgentVisited) ? (
           <SuperAgentPage
+            hidden={page !== 'superagent'}
             y={y}
             superAgent={superAgent}
             model={superAgentModel.model}
@@ -2714,18 +2771,13 @@ export default function App() {
             onOpenTaskSession={openTaskSession}
             onRefresh={superAgentModel.refresh}
             railSidebarWidth={sidebarPx}
+            approval={approval}
+            approvalSessionTitle={approvalSessionTitle}
+            decideApproval={decideApproval}
             cfg={cfg} setCfg={setCfg} permMode={permMode} setPermMode={setPermMode} skills={skills}
             onGoSettings={() => setPage('settings')}
           />
-        ) : (
-          <SettingsPage
-            onBack={() => setPage('chat')}
-            running={anyRunning}
-            initialSection={page === 'usage' ? 'usage' : page === 'settings-mobile' ? 'mobile' : 'models'}
-            theme={theme}
-            onThemeChange={setTheme}
-          />
-        )}
+        ) : null}
       </main>
       {/* 0.43.0 两条右栏：主对话一列（紧跟主对话）、分屏一列（紧跟分屏），每条会话读自己那份；
           放不下时由 planTwoRailLayout 决定谁收成窄条 / 隐藏 */}

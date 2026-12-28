@@ -301,11 +301,33 @@ export function createBackend({ ipcMain, getWin, getDataRoot, engineUrl, repoRoo
       dispatch: async (input) => {
         if (!durableAgent) return { error: '派活通道不可用' };
         const projectPath = await orchestratorProjectPathOf(input.sessionId);
-        return durableAgent.enqueueLongTask({ sessionId: input.sessionId, prompt: input.prompt, label: input.label, projectPath });
+        return durableAgent.enqueueLongTask({ id: input.id, sessionId: input.sessionId, prompt: input.prompt, label: input.label, projectPath });
       },
       cancelTask: async (taskId) => {
         const rowId = orchestrator?.store.getState().tasks.find((t) => t.id === taskId)?.runId;
         return rowId && durableAgent ? durableAgent.cancelDurableRun(rowId) : null;
+      },
+      steerSession: async (sessionId, message) => {
+        if (!durableAgent) return { ok: false, error: '中途纠偏通道不可用' };
+        return durableAgent.steerSession(sessionId, message);
+      },
+      stopSession: async (sessionId, reason = '') => {
+        if (!durableAgent) return { ok: false, error: '中止会话通道不可用' };
+        return durableAgent.stopSession(sessionId, reason);
+      },
+      createSession: async ({ projectId, title } = {}) => {
+        const p = await projects.getProject(projectId);
+        if (!p || typeof p.path !== 'string' || !p.path.trim()) {
+          return { ok: false, error: '未知工作区：' + projectId };
+        }
+        const projectPath = path.resolve(p.path);
+        const sessionsDir = projects.sessionDirOf(projectPath);
+        projects.excludeDataDirFromGit(projectPath);
+        const created = await sessions.newSessionIn(sessionsDir, title);
+        registerSessionDir(created.id, sessionsDir);
+        await runSessionStart(created.id, projectPath);
+        try { getWin()?.webContents?.send('finalcheck:sessions:changed', { projectId: p.id, sessionId: created.id, title: created.title }); } catch { /* 窗口未就绪 */ }
+        return { ok: true, projectId: p.id, sessionId: created.id, title: created.title };
       },
       projectIdOfSession: async (sessionId) => {
         const p = await orchestratorProjectPathOf(sessionId);

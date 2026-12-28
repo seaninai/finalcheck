@@ -4,6 +4,7 @@ import * as sessions from '../sessions.mjs';
 import { runHookEvent } from '../hooks.mjs';
 import { resolveModel, effectiveWindow } from '../model-config.mjs';
 import { keepAfterCompactCut } from '../compact-cut.mjs';
+import { analyzeTurnIntent } from '../desktop-intent.mjs';
 import { t } from '../../renderer/i18n/core.mjs';
 
 // 粗略 token 估算：CJK 1 字≈1 token，其他 4 字符≈1 token；图片按 1200 token/张
@@ -34,7 +35,6 @@ export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksC
     // 窗口按会话当前模型的配置走（model > provider > 1M）；不再只认全局 provider
     const windowTokens = effectiveWindow(resolveModel(prov, sess?.modelConfig?.model), prov);
     const { TOOLS_SCHEMA, getSystemPromptParts } = await import(engineUrl('desktop/src/main/agent-service.mjs'));
-    const parts = await getSystemPromptParts();
     let messagesTokens = 0;
     let metaTokens = 0;
     // 0.31.2 P0：压缩之后面板必须跟着压缩口径走。此前这里直接累加前端传来的**全量**历史，
@@ -45,6 +45,9 @@ export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksC
     const rawMessages = payload.useSession && sess
       ? (sess.messages || []).filter((m) => !m?.steer)
       : (payload.messages || []);
+    const intent = analyzeTurnIntent(rawMessages);
+    const roleMode = intent.repositoryAudit ? 'audit' : 'dev';
+    const parts = await getSystemPromptParts(roleMode, { securityPentest: !!intent.securityPentest });
     let counted = rawMessages;
     if (sess?.summary) {
       const cutAt = Number(sess.summaryAt) || 0;

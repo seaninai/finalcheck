@@ -58,7 +58,7 @@ function SuperAgentAttachments({ y, files }) {
 }
 
 /** 对话里的一个气泡（user 右、assistant 居中宽栏无左侧重复头像，仿 Muse 极简布局） */
-export function SuperAgentBubble({ y, message }) {
+export const SuperAgentBubble = React.memo(function SuperAgentBubble({ y, message }) {
   const language = useLanguage();
   const [stepsOpen, setStepsOpen] = useState(false);
   const fallbackStartRef = useRef(0);
@@ -157,4 +157,4 @@ export function SuperAgentBubble({ y, message }) {
       </div>
     </div>
   );
-}
+});

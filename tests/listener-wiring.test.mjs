@@ -55,7 +55,7 @@ test('投递：监听器事件走持久任务队列，kind/source/指令/occurre
   assert.match(agent, /seenKeys: \(Array\.isArray\(items\)/, '被取消的排队回合要能撤回 seen');
   assert.match(agent, /row\?\.duplicate && row\.status !== 'pending' && row\.status !== 'running'/, '上次没跑完的同一批要换新行重投');
   const durable = code('desktop/src/main/durable-runs.mjs');
-  assert.match(durable, /run\.kind === 'listener' && status === 'done' && run\.prompt\.length > 300/, '只有正常跑完才截掉事件正文（待核对的要留着）');
+  assert.match(durable, /run\.kind === 'listener' && status === 'completed' && run\.prompt\.length > 300/, '只有正常跑完才截掉事件正文（待核对的要留着）');
   assert.match(durable, /seenKeys/, '入队要保存这批内容的 key');
   assert.match(agent, /owned\.filter\(\(row\) => row\.kind !== 'listener'\)/, '/long 列表不混入监听事件');
   assert.match(agent, /if \(job\?\.kind === 'listener'\) await sessions\.appendNotice/, '事件回合有「监听器触发」提示行');

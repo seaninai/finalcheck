@@ -764,15 +764,55 @@ export function registerAgentIpc({
     }
   });
 
-  ipcMain.handle('finalcheck:agent-steer', (_e, sessionId = null, text = '') => {
+  function steerSessionTurn(sessionId = null, text = '') {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const steerText = String(text ?? '').trim();
-    if (!steerText) return { error: t('Steer 内容为空') };
+    if (!steerText) return { ok: false, error: t('Steer 内容为空') };
     // 只有该会话的回合真的在跑才收：否则渲染层保留队列并提示，而不是石沉大海
-    if (!sessionId || !state.activeChats.has(sessionId)) return { error: t('当前没有运行中的回合，无法 Steer') };
-    const list = state.steerBuffers.get(sessionId) || [];
+    if (!sid || (!state.activeChats.has(sid) && !liveRuns.has(sid))) {
+      return { ok: false, error: t('当前没有运行中的回合，无法 Steer'), code: 'NOT_RUNNING' };
+    }
+    const list = state.steerBuffers.get(sid) || [];
     list.push(steerText);
-    state.steerBuffers.set(sessionId, list);
+    state.steerBuffers.set(sid, list);
     return { ok: true, queued: list.length };
+  }
+  function abortSessionActiveTurn(sid, { holdBackground = true } = {}) {
+    if (holdBackground) heldBackground.add(sid);
+    backgroundBatch.delete(sid);
+    askUsers.cancelSession(sid);
+    const active = liveRuns.get(sid) || state.activeChats.get(sid);
+    let aborted = false;
+    if (active && !active.signal?.aborted) { active.abort(); aborted = true; }
+    state.activeChats.delete(sid);
+    state.steerBuffers.delete(sid);
+    return { aborted, hadActive: Boolean(active) };
+  }
+  async function stopSessionTurn(sessionId = null, reason = '') {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return { ok: false, error: '缺少 sessionId' };
+    const claimedForSession = [...claimedRuns.entries()].filter(([, entry]) => entry?.sessionId === sid);
+    const hasLive = liveRuns.has(sid) || state.activeChats.has(sid) || claimedForSession.length > 0;
+    if (!hasLive) {
+      return { ok: false, error: '目标会话当前未在运行，无需强停', code: 'NOT_RUNNING' };
+    }
+    const { aborted } = abortSessionActiveTurn(sid, { holdBackground: false });
+    let abortedClaimed = false;
+    for (const [runId, entry] of claimedForSession) {
+      if (entry?.controller && !entry.controller.signal?.aborted) {
+        entry.controller.abort();
+        abortedClaimed = true;
+      }
+      // 只取消当前正在跑的那一条 durableRun，保留排在该会话后面的 pending 任务等待自动接棒
+      if (durableRuns) await durableRuns.cancel(runId).catch(() => null);
+    }
+    scheduleDurablePump();
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 300) : '';
+    return { ok: true, sessionId: sid, stopped: aborted || abortedClaimed || hasLive, ...(cleanReason ? { reason: cleanReason } : {}) };
+  }
+  ipcMain.handle('finalcheck:agent-steer', (_e, sessionId = null, text = '') => {
+    const r = steerSessionTurn(sessionId, text);
+    return r.ok ? { ok: true, queued: r.queued } : { error: r.error };
   });
   ipcMain.handle('finalcheck:agent-cancel', (_e, sessionId = null) => {
     const target = sessionId ? String(sessionId) : null;
@@ -780,13 +820,7 @@ export function registerAgentIpc({
     const sessionsToStop = target ? [target] : [...new Set([...liveRuns.keys(), ...state.activeChats.keys()])];
     let cancelled = 0;
     for (const sid of sessionsToStop) {
-      heldBackground.add(sid);
-      backgroundBatch.delete(sid);
-      askUsers.cancelSession(sid);
-      const active = liveRuns.get(sid) || state.activeChats.get(sid);
-      if (active && !active.signal?.aborted) { active.abort(); cancelled++; }
-      state.activeChats.delete(sid);
-      state.steerBuffers.delete(sid);
+      if (abortSessionActiveTurn(sid, { holdBackground: true }).aborted) cancelled++;
     }
     if (!durableRuns) return { cancelled };
     return (async () => {
@@ -1801,6 +1835,7 @@ export function registerAgentIpc({
     todos.beginTurn(sessionId);
     const intent = analyzeTurnIntent(messages);
     const roleMode = !restricted && intent.repositoryAudit ? 'audit' : 'dev';
+    const securityPentest = !restricted && !!intent.securityPentest;
     let steerReadOnly = false;
     let steerRevokedDesktop = false;
     // 用户在本回合的确认卡里亲口同意动手 → 解除只读（见下面 liftReadOnly）
@@ -1917,6 +1952,7 @@ export function registerAgentIpc({
     };
     const out = await runAgentTurn({
       roleMode,
+      securityPentest,
       retryProgressReplies: () => !restricted && roleMode === 'dev' && !planState.active && !isReadOnly() && !queuedUserIntent(),
       todoGate: sessionId ? todoReportWarnings : null,
       // 0.33.0：有 MCP 工具时把它们接在内置工具后面（内置部分不变 → 前缀缓存照常命中）
@@ -2511,7 +2547,7 @@ export function registerAgentIpc({
           const row = await durableRuns.claim({ busySessionIds: [...liveRuns.keys(), ...preparing] });
           if (!row) break;
           if (!durableTimer || liveRuns.has(row.sessionId)) {
-            await durableRuns.retry(row.id, { attempt: row.attempts, notBefore: Date.now() + 1000 });
+            await durableRuns.retry(row.id, { attempt: row.attempts, notBefore: Date.now() + 1000, defer: true });
             continue;
           }
           void executeDurable(row)
@@ -2538,7 +2574,7 @@ export function registerAgentIpc({
       // A foreground request can arrive while this turn is reading persisted history.
       if (liveRuns.has(row.sessionId)) {
         status = 'pending';
-        await durableRuns.retry(row.id, { attempt: row.attempts, notBefore: Date.now() + 1000 });
+        await durableRuns.retry(row.id, { attempt: row.attempts, notBefore: Date.now() + 1000, defer: true });
         return;
       }
       if (row.kind === 'background' && row.id.startsWith(bootPrefix)) {
@@ -2568,7 +2604,17 @@ export function registerAgentIpc({
       error = String(err?.message || err).slice(0, 800);
     } finally {
       if (status !== 'pending') {
-        const finished = await durableRuns.finish(row.id, { attempt: row.attempts, status, ...((error || answerOut) ? { result: { ...(error ? { error: String(error).slice(0, 800) } : {}), ...(answerOut ? { answer: answerOut } : {}) } } : {}) });
+        const finishPayload = { attempt: row.attempts, status, ...((error || answerOut) ? { result: { ...(error ? { error: String(error).slice(0, 800) } : {}), ...(answerOut ? { answer: answerOut } : {}) } } : {}) };
+        let finished = null;
+        for (let tryNo = 0; tryNo < 2; tryNo += 1) {
+          try {
+            finished = await durableRuns.finish(row.id, finishPayload);
+            break;
+          } catch (finishErr) {
+            if (tryNo === 0) await new Promise((r) => setTimeout(r, 200));
+            else console.warn('[durable-runs] finish failed after retry:', row.id, finishErr?.message || finishErr);
+          }
+        }
         if (finished?.status === 'needs-review') {
           try {
             // 监听器事件不走 /long（不能 resume）。原文不一定进了会话记录（模型没配好、会话被移走这类
@@ -2637,14 +2683,14 @@ export function registerAgentIpc({
       scheduleDurablePump();
       return row;
     },
-    async enqueueLongTask({ sessionId, prompt, label, projectPath = undefined } = {}) {
+    async enqueueLongTask({ id = null, sessionId, prompt, label, projectPath = undefined } = {}) {
       const runs = requireDurableRuns();
       const pp = projectPath === undefined
         ? await Promise.resolve().then(() => registeredSessionProjectPathOf(sessionId)).catch(() => null)
         : projectPath;
       // kind='orchestrator-task'：总控派出去的活要能写文件 / 跑命令、按会话平时的权限走（不受受限白名单限制）。
       // 用户自己 /long 的长任务仍是 kind='long'，保持原来的受限语义。
-      const row = await runs.enqueue({ id: 'long-' + randomUUID(), sessionId, prompt, projectPath: pp, label: label || String(prompt || '').slice(0, 80), kind: 'orchestrator-task' });
+      const row = await runs.enqueue({ id: (typeof id === 'string' && id.trim()) ? id.trim() : ('long-' + randomUUID()), sessionId, prompt, projectPath: pp, label: label || String(prompt || '').slice(0, 80), kind: 'orchestrator-task' });
       scheduleDurablePump();
       return row;
     },
@@ -2654,6 +2700,8 @@ export function registerAgentIpc({
       cancelClaimed([cancelled]);
       return cancelled;
     },
+    steerSession: (sessionId, message) => steerSessionTurn(sessionId, message),
+    stopSession: (sessionId, reason = '') => stopSessionTurn(sessionId, reason),
     start() {
       if (!durableRuns || durableTimer) return;
       durableTimer = setInterval(scheduleDurablePump, 1000);

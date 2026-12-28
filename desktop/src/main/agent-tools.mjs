@@ -997,11 +997,11 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       const { checkQuality, hasQualityConfig, loadQualityConfig, normalizeQualityConfig, QUALITY_FILE } = await import(engineUrl('src/checks/quality.mjs'));
       const dir = gate.path;
       if (!(await hasQualityConfig(dir))) {
-        return { error: `项目根没有 ${QUALITY_FILE}：先声明要跑的命令与阈值（checks: [{id,command,maxMs,expect,minPercent}]）` };
+        return { error: `项目根没有 ${QUALITY_FILE}：先声明要跑的命令与阈值（checks: [{id,command,maxMs,expect,minPercent}]）`, hint: '若只需单次跑测试/lint，可直接调用 run_command；若要走质量闸，先创建 finalcheck.quality.json' };
       }
       const cfg = await loadQualityConfig(dir);
       const checks = normalizeQualityConfig(cfg);
-      if (!checks.length) return { error: `${QUALITY_FILE} 里没有可执行的 checks` };
+      if (!checks.length) return { error: `${QUALITY_FILE} 里没有可执行的 checks`, hint: '检查 finalcheck.quality.json 中的 checks 数组是否为空或字段缺失（需包含 id 与 command）' };
       if (policy) for (const check of checks) {
         const commandGate = checkCommand(policy, check.command);
         if (!commandGate.ok) return policyDenyResult(commandGate);
@@ -1143,7 +1143,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     // 修复回路（③）：回滚到 edit/write 前的快照（主 agent 专属；快照由 fs-tools 写盘前自动留）
     repair_rollback: async (args) => {
       let a = args || {};
-      if (!a.path || typeof a.path !== 'string') return { error: 'path 必填' };
+      if (!a.path || typeof a.path !== 'string') return { error: 'path 必填', hint: '传文件绝对路径（正斜杠如 D:/project/file.mjs）；若不确定路径先用 glob_files 或 list_dir 查找' };
       if (policy) {
         const check = assertPathAllowed(policy, a.path, { write: true, tool: 'repair_rollback' });
         if (!check.ok) return policyDenyResult(check);
@@ -1171,7 +1171,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     // 路径闸与 read_file 同一道 assertPathAllowed；默认 repoRoot（搜本应用源码），搜用户项目显式传 path。
     grep_code: async (args, ctx) => {
       const pattern = args?.pattern == null ? '' : String(args.pattern);
-      if (!pattern.trim()) return { error: 'pattern 必填：要搜的关键词/函数名/报错文本' };
+      if (!pattern.trim()) return { error: 'pattern 必填：要搜的关键词/函数名/报错文本', hint: '传具体的符号名、报错关键词或正则表达式；要按文件名查找请用 glob_files' };
       const max = Math.max(1, Math.min(500, Math.floor(Number(args?.maxResults) || GREP_DEFAULT_MAX_RESULTS)));
       const glob = String(args?.glob || '').trim();
       let target = path.resolve(String(args?.path || '').trim() || repoRoot);
@@ -1195,7 +1195,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         }
         if (r.code !== 0 && r.code !== 1) {
           // rg 退出码 2 = 用法/正则错误：语义不同，不静默降级成 findstr 字面量
-          return { error: `ripgrep 退出码 ${r.code}：${(r.stderr || '未知错误').slice(0, 500)}`, engine: 'ripgrep', pattern, path: target };
+          return { error: `ripgrep 退出码 ${r.code}：${(r.stderr || '未知错误').slice(0, 500)}`, engine: 'ripgrep', pattern, path: target, hint: '若 pattern 含正则特殊字符（如 ( [ * ?），请转义或传 literal:true 按字面量搜索' };
         }
         const rows = r.stdout.split(/\r?\n/).filter(Boolean).map(parseGrepRow).filter(Boolean)
           .map((m) => ({ ...m, file: path.resolve(target, m.file) }));
@@ -1252,12 +1252,12 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       // 每个目标文件都要过同一套闸（路径白名单 + 文件名合法性 + 项目规则 + 审批），
       // 但审批按「批」问一次（摘要里列出所有文件），否则 5 个文件要弹 5 次。
       if (Array.isArray(a.edits) && a.edits.length) {
-        if (a.edits.length > 200) return { error: `一次最多改 200 处（收到 ${a.edits.length}）` };
+        if (a.edits.length > 200) return { error: `一次最多改 200 处（收到 ${a.edits.length}）`, hint: '请按文件或模块拆分为多次 edit_file 批量调用（每批 ≤200 处）' };
         const gated = [];
         const seen = new Set();
         for (let i = 0; i < a.edits.length; i++) {
           const e = a.edits[i] || {};
-          if (typeof e.path !== 'string' || !e.path.trim()) return { error: `第 ${i + 1} 处缺少 path`, index: i };
+          if (typeof e.path !== 'string' || !e.path.trim()) return { error: `第 ${i + 1} 处缺少 path`, index: i, hint: '批量模式 edits 数组的每一项都必须提供 path、old_string、new_string' };
           let abs = path.resolve(e.path);
           if (policy) {
             const check = await gatePath(abs, { write: true, tool: 'edit_file' }, ctx);
@@ -1325,10 +1325,10 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       if (!gate.ok) return { error: gate.reason, path: gate.path };
       const abs = gate.path;
       let st;
-      try { st = await stat(abs); } catch { return { error: '文件不存在：' + abs }; }
-      if (!st.isFile()) return { error: '不是文件' };
+      try { st = await stat(abs); } catch { return { error: '文件不存在：' + abs, hint: '先确认产物已成功生成且路径拼写正确（可用 list_dir / glob_files 核对实际输出路径）' }; }
+      if (!st.isFile()) return { error: '不是文件', hint: 'present_artifact 只接受单个文件路径，不能传目录路径' };
       const ext = path.extname(abs).toLowerCase();
-      if (!PREVIEW_EXTS.has(ext)) return { error: '不支持预览的类型：' + ext };
+      if (!PREVIEW_EXTS.has(ext)) return { error: '不支持预览的类型：' + ext, hint: '可预览扩展名包含 html/png/jpg/pdf/mp4/webm/pptx/docx/md/txt/json 等；不支持的二进制文件可直接给出路径' };
       const title = String(args?.title || path.basename(abs)).slice(0, 120);
       // 0.37.6：登记的同时让右栏真的显示出来。真机：AI 说「视频好了」、也调了 present_artifact，
       // 但只在消息底部留一个 chip，用户以为它没发过来。渲染层自己判断该不该抢当前右栏
@@ -1340,7 +1340,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
     // ---- AI 的眼睛（2026-11-18）：看图 / 截图。图片经 __images 带出，由 agent-service 作为多模态消息发给模型 ----
     view_image: async (args) => {
       const list = (Array.isArray(args?.paths) ? args.paths : [args?.path]).filter(Boolean).slice(0, 4);
-      if (!list.length) return { error: '缺少 path（要看的图片绝对路径；最多 4 张可用 paths 数组）' };
+      if (!list.length) return { error: '缺少 path（要看的图片绝对路径；最多 4 张可用 paths 数组）', hint: '传入本地图片绝对路径，或传 paths 数组（≤4 张）批量查看' };
       const room = VIEW_IMAGES_PER_TURN - viewImagesUsed;
       if (room <= 0) {
         return {
@@ -1355,7 +1355,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         const gate = assertArtifactPath(p, { policy });
         if (!gate.ok) return { error: gate.reason, path: gate.path };
         const ext = path.extname(gate.path).toLowerCase();
-        if (ext === '.svg') return { error: 'SVG 是矢量文本：用 capture_screenshot(target=该 svg 路径) 渲染成图再看' };
+        if (ext === '.svg') return { error: 'SVG 是矢量文本：用 capture_screenshot(target=该 svg 路径) 渲染成图再看', hint: '改调 capture_screenshot({ target: gate.path })，或用 read_file 读 SVG 源码' };
         try {
           const im = await loadImageForModel(gate.path);
           // 按内容 hash 去重：重抽帧/重新下载的同像素图不再重复附上（见 appendToolImages）。
@@ -1376,7 +1376,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
 
     capture_screenshot: async (args) => {
       const target = String(args?.target || args?.path || args?.url || '').trim();
-      if (!target) return { error: '缺少 target：本地文件路径（html/svg/pdf/pptx/docx/mp4/图片）或 http(s) 网址' };
+      if (!target) return { error: '缺少 target：本地文件路径（html/svg/pdf/pptx/docx/mp4/图片）或 http(s) 网址', hint: '传绝对路径或 http(s) URL；若要截当前内置浏览器交互页请改用 browser_screenshot' };
       const cap = await import('./capture.mjs');
       const headless = await import('./capture-headless.mjs');
       // 可用性判定（2026-11-20 改）：以前只认 Electron 主进程，纯 Node（sim / CLI / CI）下模型被告知
@@ -1453,7 +1453,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
               what = `${path.basename(abs)} @ ${t0}s / 共 ${dur}s`;
             }
           } else {
-            return { error: `不支持截图的类型：${ext}（支持 html/svg/pdf/pptx/docx/mp4/webm/mov/图片 与 http(s) 网址）` };
+            return { error: `不支持截图的类型：${ext}（支持 html/svg/pdf/pptx/docx/mp4/webm/mov/图片 与 http(s) 网址）`, hint: '纯文本/代码文件请用 read_file 查看，内置浏览器页面请用 browser_screenshot' };
           }
         }
       } catch (e) {
@@ -1472,7 +1472,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       // 否则下次审那个项目时它看不到，而当前项目的记忆里多了一条无关内容。
       // args.dir 可选：不传 = 当前会话绑定的项目（旧行为不变）。
       const targetDir = String(args?.dir || '').trim() || projectPath || '';
-      if (!targetDir) return { error: '缺少目标目录：请传 dir（要记住的那个项目根）或先绑定项目' };
+      if (!targetDir) return { error: '缺少目标目录：请传 dir（要记住的那个项目根）或先绑定项目', hint: '显式传入 dir 参数（项目根目录绝对路径）再重试 remember_project' };
       const resolvedDir = path.resolve(targetDir);
       if (policy) {
         const check = assertPathAllowed(policy, path.join(resolvedDir, 'AGENTS.md'), { write: true, tool: 'remember_project' });
@@ -1498,7 +1498,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       if (hasNodes) {
         const { compileNodes } = await import('./workflow-nodes.mjs');
         const c = compileNodes(rawNodes);
-        if ('error' in c) return { error: t('工作流节点有问题：{error}。改好 nodes 后重新调用 run_workflow。', { error: c.error }) };
+        if ('error' in c) return { error: t('工作流节点有问题：{error}。改好 nodes 后重新调用 run_workflow。', { error: c.error }), hint: '检查每个节点的 id（唯一）、name（4-10 字职位名）、depends_on（无环）及特殊节点必填字段' };
         const payload = c.mode === 'steps'
           ? { goal: args?.goal, steps: c.steps }
           : { goal: args?.goal, script: c.script, dag: c.dag };

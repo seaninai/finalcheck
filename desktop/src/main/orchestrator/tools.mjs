@@ -1,12 +1,13 @@
 // Super-Agent 专属工具：只给总控会话（toolsFor 判断）。
 // schema 形状照 agent-service 的 TOOLS_SCHEMA：{ type:'function', function:{ name, description, parameters } }。
 // handlers 直接挂到 createAgentTools 的返回对象上（ipc-agent 里 Object.assign）。
-import { overview, sessionDetail } from './state.mjs';
+import { overview, sessionDetail, liveOf } from './state.mjs';
 import { MAX_TASKS_PER_PLAN, MAX_INBOX_PER_PLAN } from './store.mjs';
 
 export const ORCHESTRATOR_TOOL_NAMES = [
   'session_overview', 'session_detail', 'plan_create', 'plan_status', 'finish_plan',
-  'dispatch_task', 'cancel_task', 'resolve_task', 'answer_question', 'decide_approval', 'set_project_state'
+  'dispatch_task', 'cancel_task', 'resolve_task', 'answer_question', 'decide_approval', 'set_project_state',
+  'steer_session', 'stop_session', 'create_session'
 ];
 
 const DECISIONS = ['allowed-once', 'always-session', 'rejected'];
@@ -169,6 +170,51 @@ export const TOOL_SCHEMAS = [
         required: ['projectId', 'state']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'steer_session',
+      description: '向正在运行中的目标会话注入中途纠偏指令（不中断进程、不丢失上下文，走与聊天栏 Steer 相同的通道）。目标会话未在运行时请改用 dispatch_task。禁止对总控自己调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: '正在运行中的目标会话 id（不能是总控自己的会话）' },
+          message: { type: 'string', description: '中途纠偏指令（非空，上限 4000 字）' }
+        },
+        required: ['sessionId', 'message']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'stop_session',
+      description: '强行中止某个运行中会话的当前轮次（释放运行占位，让该会话队列里排队的下一个任务自动接棒）。严禁未经用户明确同意擅自调用；禁止对总控自己调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: '正在运行中的目标会话 id（不能是总控自己的会话）' },
+          reason: { type: 'string', description: '可选：中止原因说明' }
+        },
+        required: ['sessionId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_session',
+      description: '在指定工作区新开一个干净会话，用于多路并行派活（返回新 sessionId，可紧接着配合 dispatch_task 使用）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '目标工作区（项目）id' },
+          title: { type: 'string', description: '可选：新会话标题（默认「新会话」，上限 60 字）' }
+        },
+        required: ['projectId']
+      }
+    }
   }
 ];
 
@@ -183,7 +229,7 @@ const err = (message) => ({ ok: false, error: message });
  * @param {() => (string|null)} o.getSelfSessionId  总控自己的会话 id（禁止派给自己）
  * @param {(projectId:string) => (string|null)} [o.projectOfSession]  会话 → 项目 id（dashboard 归类用）
  */
-export function createOrchestratorTools({ store, deps, dispatch, cancelTask, getSelfSessionId, projectOfSession = null, onMutated = null }) {
+export function createOrchestratorTools({ store, deps, dispatch, cancelTask, steerSession = null, stopSession = null, createSession = null, getSelfSessionId, projectOfSession = null, onMutated = null }) {
   const notify = () => { try { onMutated?.(); } catch { /* 通知失败不影响工具返回 */ } };
   const handlers = {
     async session_overview(args = {}) {
@@ -349,6 +395,107 @@ export function createOrchestratorTools({ store, deps, dispatch, cancelTask, get
         notify();
         return { ok: true, projectId, ...saved };
       } catch (e) { return err(String(e?.message || e)); }
+    },
+
+    async steer_session(args = {}) {
+      const sessionId = String(args?.sessionId || '').trim();
+      const message = String(args?.message || '').trim();
+      if (!sessionId) return err('缺少 sessionId');
+      if (!message) return err('缺少 message');
+      if (message.length > 4000) return err(`message 过长（上限 4000 字，当前 ${message.length}）`);
+      const self = typeof getSelfSessionId === 'function' ? getSelfSessionId() : null;
+      if (self && sessionId === String(self)) return err('不要对总控自己这个会话调用 steer_session');
+      const live = liveOf(deps, sessionId);
+      if (!live.running) {
+        if (typeof deps?.sessions?.loadSession === 'function') {
+          try {
+            const rec = await deps.sessions.loadSession(sessionId);
+            if (!rec) return err('会话不存在：' + sessionId);
+          } catch (e) {
+            return err('会话不存在或不可用：' + String(e?.message || e));
+          }
+        }
+        return {
+          ok: false,
+          error: '目标会话当前未在运行，无法中途纠偏',
+          hint: '请改用 dispatch_task 向该会话派发新任务。'
+        };
+      }
+      if (typeof steerSession !== 'function') return err('中途纠偏通道不可用');
+      let r = null;
+      try { r = await steerSession(sessionId, message); }
+      catch (e) { return err(String(e?.message || e)); }
+      if (!r || r.ok === false || r.error) {
+        if (r?.code === 'NOT_RUNNING') {
+          return {
+            ok: false,
+            error: String(r.error || '目标会话当前未在运行，无法中途纠偏'),
+            hint: '请改用 dispatch_task 向该会话派发新任务。'
+          };
+        }
+        return err(String(r?.error || '中途纠偏失败'));
+      }
+      notify();
+      return { ok: true, sessionId, queued: Number(r.queued) || 1 };
+    },
+
+    async stop_session(args = {}) {
+      const sessionId = String(args?.sessionId || '').trim();
+      if (!sessionId) return err('缺少 sessionId');
+      const self = typeof getSelfSessionId === 'function' ? getSelfSessionId() : null;
+      if (self && sessionId === String(self)) return err('不要对总控自己这个会话调用 stop_session');
+      const live = liveOf(deps, sessionId);
+      if (!live.running) {
+        return {
+          ok: false,
+          error: '目标会话当前未在运行，无需中止',
+          hint: '会话已处于空闲状态，如需继续执行任务请改用 dispatch_task。'
+        };
+      }
+      if (typeof stopSession !== 'function') return err('中止会话通道不可用');
+      const reason = String(args?.reason || '').trim().slice(0, 300);
+      let r = null;
+      try { r = await stopSession(sessionId, reason); }
+      catch (e) { return err(String(e?.message || e)); }
+      if (!r || r.ok === false || r.error) {
+        if (r?.code === 'NOT_RUNNING') {
+          return {
+            ok: false,
+            error: String(r.error || '目标会话当前未在运行，无需中止'),
+            hint: '会话已处于空闲状态，如需继续执行任务请改用 dispatch_task。'
+          };
+        }
+        return err(String(r?.error || '中止会话失败'));
+      }
+      notify();
+      return { ok: true, sessionId, stopped: true, ...(reason ? { reason } : {}) };
+    },
+
+    async create_session(args = {}) {
+      const projectId = String(args?.projectId || '').trim();
+      if (!projectId) return err('缺少 projectId');
+      let knownProjects = [];
+      if (typeof deps?.projects?.listProjects === 'function') {
+        try { knownProjects = (await deps.projects.listProjects()) || []; } catch { knownProjects = []; }
+      }
+      const project = knownProjects.find((p) => p && p.id === projectId);
+      if (!project) return err('未知工作区：' + projectId);
+      const rawTitle = typeof args?.title === 'string' ? args.title.trim() : '';
+      const title = (rawTitle || '新会话').slice(0, 60);
+      if (typeof createSession !== 'function') return err('新建会话通道不可用');
+      let created = null;
+      try { created = await createSession({ projectId, title, project }); }
+      catch (e) { return err('新建会话失败：' + String(e?.message || e)); }
+      if (!created || created.ok === false || !created.sessionId) {
+        return err(String(created?.error || '新建会话失败'));
+      }
+      notify();
+      return {
+        ok: true,
+        projectId: String(created.projectId || projectId),
+        sessionId: String(created.sessionId),
+        title: String(created.title || title)
+      };
     }
   };
 

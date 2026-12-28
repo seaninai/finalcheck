@@ -223,6 +223,12 @@ function toolMeta(e) {
       return { icon: 'shield', label: t('转达审批'), detail: oneLine(a.decision || '', 80) };
     case 'set_project_state':
       return { icon: 'edit', label: t('更新项目状态'), detail: oneLine(a.note || a.state || '', 100) };
+    case 'steer_session':
+      return { icon: 'edit', label: t('中途纠偏'), detail: oneLine(a.message || a.sessionId || '', 120) };
+    case 'stop_session':
+      return { icon: 'shield', label: t('中止会话'), detail: oneLine(a.reason || a.sessionId || '', 120) };
+    case 'create_session':
+      return { icon: 'edit', label: t('新建会话'), detail: oneLine(a.title || a.projectId || '', 120) };
     default:
       // 0.35.1 桌面 / 浏览器动作：有 action_summary 就显示它
       return a.action_summary

@@ -1160,12 +1160,11 @@ async function raceLoad(nav, contents, { maxMs = LOAD_MAX_MS, graceMs = LOAD_GRA
   let onDom = null;
   const domReady = new Promise((resolve) => { onDom = resolve; try { contents.once('did-navigate', onDom); } catch { /* 拿不到事件就只靠总上限 */ } });
   const ac = new AbortController();
+  const safeNav = Promise.resolve(nav).then((r) => r || { ok: true }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+  const safeGrace = domReady.then(() => setTimeout(graceMs, { ok: true, partial: true }, { signal: ac.signal })).catch(() => ({ ok: true, partial: true }));
+  const safeMax = setTimeout(maxMs, { timeout: true }, { signal: ac.signal }).catch(() => ({ timeout: true }));
   try {
-    return await Promise.race([
-      Promise.resolve(nav).then((r) => r || { ok: true }),
-      domReady.then(() => setTimeout(graceMs, { ok: true, partial: true }, { signal: ac.signal })),
-      setTimeout(maxMs, { timeout: true }, { signal: ac.signal })
-    ]);
+    return await Promise.race([safeNav, safeGrace, safeMax]);
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   } finally {

@@ -176,7 +176,7 @@ function GroupTitle({ children, count, onClick = null, expanded = false, action 
   );
 }
 
-export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession, fullWidth = false, hideTitle = false, embedded = false }) {
+function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession, fullWidth = false, hideTitle = false, embedded = false }) {
   useLanguage();
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false); // 最近完成默认折叠，不堆在右栏
@@ -341,3 +341,5 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
     </aside>
   );
 }
+
+export default React.memo(SuperAgentBoard);

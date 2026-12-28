@@ -788,8 +788,10 @@ async function sqliteLoadSession(id) {
   return out;
 }
 
-async function sqliteNewSession(title = t('新会话')) {
-  const { db } = await openDb(defaultDir());
+async function sqliteNewSession(title = t('新会话'), sessionsDir = defaultDir()) {
+  const dir = path.resolve(sessionsDir);
+  await mkdir(dir, { recursive: true });
+  const { db } = await openDb(dir);
   const now = Date.now();
   const id = randomUUID();
   const cleanTitle = String(title).slice(0, 60);
@@ -1435,7 +1437,6 @@ export async function sessionExistsInDir(id, sessionsDir) {
 }
 
 // ---- JSON 后端（保留给单测 / FINALCHECK_SESSION_STORE=json；生产不再走这里） ----
-async function ensureDir() { await mkdir(defaultDir(), { recursive: true }); }
 const fileOf = (id) => path.join(dirFor(id), `session-${id}.json`);
 
 // 终审 P2#8：同 id 并发 appendTurn 串行化（进程内 Promise 队列），防读改写丢更新
@@ -1466,11 +1467,12 @@ export function prettyTitle(text) {
   return s.slice(0, 40);
 }
 
-async function jsonNewSession(title = t('新会话')) {
-  await ensureDir();
+async function jsonNewSession(title = t('新会话'), sessionsDir = defaultDir()) {
+  const base = path.resolve(sessionsDir);
+  await mkdir(base, { recursive: true });
   const now = Date.now();
   const s = { id: randomUUID(), title: String(title).slice(0, 60), createdAt: now, updatedAt: now, messages: [] };
-  await writeFile(fileOf(s.id), JSON.stringify(s), 'utf8');
+  await writeFile(path.join(base, `session-${s.id}.json`), JSON.stringify(s), 'utf8');
   return s;
 }
 
@@ -1675,6 +1677,19 @@ async function jsonDeleteSession(id) {
  */
 export async function newSession(title = t('新会话')) {
   return useSqliteStore() ? sqliteNewSession(title) : jsonNewSession(title);
+}
+
+/**
+ * 在显式会话目录中新建会话（不读/不改 FINALCHECK_SESSIONS_DIR，也不碰当前项目）。
+ * 供 Super-Agent 等跨工作区并行派活使用；返回形状与 newSession() 完全一致。
+ * @param {string} sessionsDir
+ * @param {string} [title]
+ * @returns {Promise<SessionRecord>}
+ */
+export async function newSessionIn(sessionsDir, title = t('新会话')) {
+  if (typeof sessionsDir !== 'string' || !sessionsDir.trim()) throw new Error('非法会话目录');
+  const dir = path.resolve(sessionsDir.trim());
+  return useSqliteStore() ? sqliteNewSession(title, dir) : jsonNewSession(title, dir);
 }
 
 /**

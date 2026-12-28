@@ -4,16 +4,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
-import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat, summarizeAgentActivity } from '../lib/orchestrator-view.mjs';
+import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat, shouldHoldOnRunSettled, summarizeAgentActivity } from '../lib/orchestrator-view.mjs';
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs';
+import { IDLE as COMPACTION_IDLE, reduce as reduceCompaction } from '../lib/compaction.mjs';
 import { baseName } from '../lib/app-helpers.mjs';
 import {
   emptyRail, openRailTab, activateRailTab, closeRailTab, patchRailTab,
   ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher
 } from '../lib/rail-tabs.mjs';
 import Composer from '../components/Composer.jsx';
+import CompactionStatus from '../components/CompactionStatus.jsx';
 import SuperAgentBoard from '../components/SuperAgentBoard.jsx';
 import { SuperAgentBubble } from '../components/SuperAgentBubble.jsx';
 import SuperAgentAvatarMenu from '../components/SuperAgentAvatarMenu.jsx';
@@ -21,6 +23,13 @@ import { RightRail } from '../chat/RightRail.jsx';
 
 const REFRESH_MS = 15000;
 const SA_PROGRESS_TAB_KEY = 'sa-progress';
+
+function messagesSignature(list) {
+  if (!Array.isArray(list) || !list.length) return '0';
+  const last = list[list.length - 1];
+  const lastContent = typeof last?.content === 'string' ? last.content : '';
+  return `${list.length}|${last?.id || ''}|${last?.role || ''}|${lastContent.length}|${lastContent.slice(-64)}|${last?.trace?.length || 0}|${last?.error || ''}`;
+}
 
 /** 主进程 readAgentRunState 返回 { runId, seq, ... }（无 .running 字段），同时兼容 unwrapIpc / 测试假值 */
 function readRunSnapshot(rs) {
@@ -40,8 +49,10 @@ function isSessionRunningError(r) {
 }
 
 export default function SuperAgentPage({
+  hidden = false,
   y, superAgent = null, model, error = '', hasApi = false,
   onToggleListen, onOpenTaskSession, onRefresh = null, railSidebarWidth = 212,
+  approval = null, approvalSessionTitle = '', decideApproval = null,
   cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
   const language = useLanguage();
@@ -59,6 +70,10 @@ export default function SuperAgentPage({
   const [dragging, setDragging] = useState(false);
   const [queueItems, setQueueItems] = useState([]);
   const [pending, setPending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [steering, setSteering] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compaction, setCompaction] = useState(COMPACTION_IDLE);
   const [wakeBusy, setWakeBusy] = useState(false);
   const [wakeStream, setWakeStream] = useState(null);
   const [note, setNote] = useState('');
@@ -84,13 +99,18 @@ export default function SuperAgentPage({
   const saModelMenuRef = useRef(null);
   const aliveRef = useRef(true);
   const pendingRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const steeringRef = useRef(false);
+  const compactionRef = useRef(COMPACTION_IDLE);
   const wakeBusyRef = useRef(false);
   // 0.43.0：停止 / 报错收尾后把队列扣住，不再自动发下一条（和主对话同一规矩；以前点停止，排队的下一条立刻又起一轮）
   const heldRef = useRef(false);
   const messagesRef = useRef([]);
+  const lastMsgSigRef = useRef('');
   const queueRef = useRef([]);
   const sendNowRef = useRef(null);
   const ledRef = useRef(null);
+  const nearBottomRef = useRef(true);
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { queueRef.current = queueItems; }, [queueItems]);
@@ -115,12 +135,17 @@ export default function SuperAgentPage({
           : { providerId: mc.providerId || '', model: mc.model || '', effort: mc.effort || '' }));
       }
       const raw = Array.isArray(s?.messages) ? s.messages : [];
-      setMessages(raw.map((m) => ({
+      const mapped = raw.map((m) => ({
         role: m.role, id: m.id ?? null, content: m.content ?? '',
         error: m.error ?? null, interrupted: !!m.interrupted,
         trace: Array.isArray(m.trace) ? m.trace : [], workedMs: m.workedMs ?? null,
         reasoning: m.reasoning ?? '', source: m.source
-      })));
+      }));
+      const sig = messagesSignature(mapped);
+      if (!force && sig === lastMsgSigRef.current) return;
+      lastMsgSigRef.current = sig;
+      messagesRef.current = mapped;
+      setMessages(mapped);
     } catch { /* 读档失败：保留空态 */ }
   }, [y, sessionId]);
 
@@ -170,8 +195,14 @@ export default function SuperAgentPage({
     return () => { aliveRef.current = false; clearInterval(timer); };
   }, [load, y, sessionId]);
 
-  // 上下文用量统计：与普通会话共用 finalcheck:context:stats（含唤醒历史、总控提示词、11 个总控工具与网关实测）
+  // 从其他页面切回 Super-Agent 时刷新一次最新消息（空闲时）
   useEffect(() => {
+    if (!hidden && sessionId && !pendingRef.current && !wakeBusyRef.current) void load();
+  }, [hidden, sessionId, load]);
+
+  // 上下文用量统计：与普通会话共用 finalcheck:context:stats（含唤醒历史、总控提示词、总控工具与网关实测）
+  useEffect(() => {
+    if (hidden) return undefined;
     if (!y?.contextStats || !sessionId) { setCtxStats(null); return undefined; }
     let cancelled = false;
     const run = () => {
@@ -181,7 +212,7 @@ export default function SuperAgentPage({
     };
     const timer = setTimeout(run, 300);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [y, sessionId, messages, cfg, sessCfg]);
+  }, [hidden, y, sessionId, messages, cfg, sessCfg]);
   useEffect(() => {
     if (!wakeBusy || !sessionId || !y?.agentRunState) return undefined;
     const tmr = setInterval(() => {
@@ -243,6 +274,12 @@ export default function SuperAgentPage({
         setSaRail((cur) => openRailTab(cur, { kind: 'artifact', title: baseName(ev.path), payload: { path: ev.path } }).rail);
         return;
       }
+      if (ev.kind === 'compact-start' || ev.kind === 'compact-end') {
+        const next = reduceCompaction(compactionRef.current, ev);
+        compactionRef.current = next;
+        setCompaction(next);
+        return;
+      }
       if (ev.kind === 'run-started') {
         if (!pendingRef.current) {
           wakeBusyRef.current = true;
@@ -255,11 +292,21 @@ export default function SuperAgentPage({
         return;
       }
       if (ev.kind === 'run-settled') {
+        if (compactionRef.current.phase === 'running') {
+          const next = reduceCompaction(compactionRef.current, { kind: 'compact-end', scope: compactionRef.current.scope, cancelled: true });
+          compactionRef.current = next;
+          setCompaction(next);
+        }
         if (!pendingRef.current) {
+          const failed = shouldHoldOnRunSettled(ev);
           wakeBusyRef.current = false;
           setWakeBusy(false);
           setWakeStream(null);
-          void load().then(() => { onRefresh?.(); pumpQueue(); });
+          if (failed) {
+            heldRef.current = true;
+            setHeld(true);
+          }
+          void load({ force: true }).then(() => { onRefresh?.(); if (!failed) pumpQueue(); });
         }
         return;
       }
@@ -286,10 +333,14 @@ export default function SuperAgentPage({
   const sendNow = useCallback(async (payload) => {
     if (!payload?.finalText || !y?.agentChat || !sessionId) return;
     if (pendingRef.current || wakeBusyRef.current) {
-      setQueueItems((prev) => [...prev, payload]);
+      queueRef.current = [...queueRef.current, payload];
+      setQueueItems(queueRef.current);
       return;
     }
     setNote('');
+    heldRef.current = false;
+    setHeld(false);
+    nearBottomRef.current = true;
     const outcome = { held: false };
     pendingRef.current = true;
     setPending(true);
@@ -315,7 +366,8 @@ export default function SuperAgentPage({
           role: 'assistant', content: '', streaming: true, autoReport: true,
           events: [], startedAt: Date.now(), activityLabel: t(SA_TEXT.checkingResult)
         });
-        setQueueItems((prev) => [payload, ...prev]);
+        queueRef.current = [payload, ...queueRef.current];
+        setQueueItems(queueRef.current);
         return;
       }
       if (r?.error && !r.cancelled) setNote(String(r.error));
@@ -340,7 +392,7 @@ export default function SuperAgentPage({
       outcome.held = !!(r?.cancelled || r?.error);
       pendingRef.current = false;
       setPending(false);
-      await load();
+      await load({ force: true });
     } catch (e) {
       if (!aliveRef.current) return;
       outcome.held = true;
@@ -361,6 +413,7 @@ export default function SuperAgentPage({
       pendingRef.current = false;
       if (aliveRef.current) {
         setPending(false);
+        heldRef.current = outcome.held;
         setHeld(outcome.held);
         if (!outcome.held) setTimeout(() => pumpQueue(), 20);
       }
@@ -369,9 +422,44 @@ export default function SuperAgentPage({
 
   useEffect(() => { sendNowRef.current = sendNow; }, [sendNow]);
 
+  const runCompact = useCallback(async () => {
+    if (!y?.compactSession || !sessionId || pendingRef.current || wakeBusyRef.current || compacting) return;
+    const mark = (ev) => {
+      const next = reduceCompaction(compactionRef.current, { at: Date.now(), ...ev });
+      compactionRef.current = next;
+      setCompaction(next);
+    };
+    setCompacting(true);
+    mark({ kind: 'compact-start', scope: 'manual' });
+    try {
+      const r = await y.compactSession(sessionId);
+      if (!aliveRef.current) return;
+      if (r?.cancelled) mark({ kind: 'compact-end', scope: 'manual', cancelled: true });
+      else if (r?.error) mark({ kind: 'compact-end', scope: 'manual', error: r.reason || r.error });
+      else {
+        compactionRef.current = COMPACTION_IDLE;
+        setCompaction(COMPACTION_IDLE);
+        await load({ force: true });
+      }
+    } catch (e) {
+      if (aliveRef.current) mark({ kind: 'compact-end', scope: 'manual', error: e?.message || String(e) });
+    } finally {
+      if (aliveRef.current) {
+        setCompacting(false);
+        setMenu(null);
+      }
+    }
+  }, [y, sessionId, compacting, load]);
+
   const send = async () => {
     const typed = String(input || '').trim();
     const pasted = pastedBlocks.map((b) => String(b?.text || '')).filter((x) => x.trim());
+    if (!attachments.length && !pasted.length && /^\/compact$/i.test(typed)) {
+      setInput('');
+      setMenu(null);
+      await runCompact();
+      return;
+    }
     const text = [typed, ...pasted].filter((x) => String(x || '').trim()).join('\n\n');
     if (!hasSendableContent({ text, files: attachments }) || !y?.agentChat || !sessionId) return;
     const finalText = composeFinalText(text, attachments);
@@ -386,13 +474,29 @@ export default function SuperAgentPage({
     setAttachments([]);
     setPastedBlocks([]);
     if (pendingRef.current || wakeBusyRef.current) {
-      setQueueItems((prev) => [...prev, payload]);
+      queueRef.current = [...queueRef.current, payload];
+      setQueueItems(queueRef.current);
       return;
     }
     await sendNow(payload);
   };
 
-  const stop = async () => { try { await y?.cancelChat?.(sessionId); } catch { /* 忽略 */ } };
+  const stop = async () => {
+    if (!sessionId || stoppingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    try {
+      if (compactionRef.current.phase === 'running') {
+        const next = reduceCompaction(compactionRef.current, { kind: 'compact-end', scope: compactionRef.current.scope, cancelled: true });
+        compactionRef.current = next;
+        setCompaction(next);
+      }
+      await y?.cancelChat?.(sessionId);
+    } catch { /* 忽略 */ } finally {
+      stoppingRef.current = false;
+      if (aliveRef.current) setStopping(false);
+    }
+  };
 
   const chooseSlash = (item) => {
     if (!item) { setMenu(null); return; }
@@ -402,11 +506,15 @@ export default function SuperAgentPage({
     saInputRef.current?.focus?.();
   };
 
-  const removeQueueItem = (id) => setQueueItems((prev) => prev.filter((it) => it.id !== id));
+  const removeQueueItem = (id) => {
+    queueRef.current = queueRef.current.filter((it) => it.id !== id);
+    setQueueItems(queueRef.current);
+  };
   const moveQueueItemToInput = (id) => {
     const hit = queueRef.current.find((it) => it.id === id);
     if (!hit) return;
-    setQueueItems((prev) => prev.filter((it) => it.id !== id));
+    queueRef.current = queueRef.current.filter((it) => it.id !== id);
+    setQueueItems(queueRef.current);
     setInput((cur) => (cur ? `${cur}\n${hit.rawText || hit.text}` : (hit.rawText || hit.text)));
     if (hit.previews?.length) setAttachments((prev) => [...prev, ...hit.previews]);
   };
@@ -414,8 +522,38 @@ export default function SuperAgentPage({
     if (pendingRef.current || wakeBusyRef.current) return;
     const hit = queueRef.current.find((it) => it.id === id);
     if (!hit) return;
-    setQueueItems((prev) => prev.filter((it) => it.id !== id));
+    queueRef.current = queueRef.current.filter((it) => it.id !== id);
+    setQueueItems(queueRef.current);
     void sendNow(hit);
+  };
+  const steerQueueItem = async (item) => {
+    const targetId = typeof item === 'string' ? item : item?.id;
+    const hit = queueRef.current.find((it) => it.id === targetId);
+    if (!hit || !sessionId || steeringRef.current) return;
+    steeringRef.current = true;
+    setSteering(true);
+    queueRef.current = queueRef.current.filter((it) => it.id !== hit.id);
+    setQueueItems(queueRef.current);
+    try {
+      if (pendingRef.current || wakeBusyRef.current) {
+        await stop();
+        const deadline = Date.now() + 8000;
+        while (aliveRef.current && Date.now() < deadline && (pendingRef.current || wakeBusyRef.current)) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+      if (!aliveRef.current) return;
+      if (pendingRef.current || wakeBusyRef.current) {
+        queueRef.current = [hit, ...queueRef.current];
+        setQueueItems(queueRef.current);
+        setNote(t('旧回合没有及时停止，这条消息已保留在排队区；等它停下来后请手动重发'));
+        return;
+      }
+      await sendNow(hit);
+    } finally {
+      steeringRef.current = false;
+      if (aliveRef.current) setSteering(false);
+    }
   };
 
   // 独立的浏览器入口打开网页（归属 Super-Agent 会话时自动在它的右栏里开浏览器 Tab）
@@ -530,24 +668,29 @@ export default function SuperAgentPage({
   }, [displayMessages]);
   const topLiveStatus = useMemo(
     () => (activeStreamingMsg ? summarizeAgentActivity(activeStreamingMsg).workingLabel : ''),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeStreamingMsg, language]
   );
 
+  const handleChatScroll = useCallback(() => {
+    const el = ledRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
   useEffect(() => {
     const el = ledRef.current;
-    if (!el || typeof el.scrollTo !== 'function') return;
+    if (!el || typeof el.scrollTo !== 'function' || !nearBottomRef.current) return;
     el.scrollTo({ top: el.scrollHeight });
-  }, [displayMessages.length, pending]);
+  }, [displayMessages.length, pending, activeStreamingMsg?.content?.length]);
 
   const workspaces = model?.workspaceCount || 0;
   const enabled = superAgent?.enabled === true;
   const name = String(superAgent?.name || '').trim() || 'Super-Agent';
   const avatar = typeof superAgent?.avatarDataUrl === 'string' ? superAgent.avatarDataUrl : '';
-  const anyBusy = pending || wakeBusy;
+  const anyBusy = pending || wakeBusy || compacting;
 
   return (
-    <div data-testid="sa-page" className="relative flex-1 min-h-0 flex overflow-hidden">
+    <div data-testid="sa-page" aria-hidden={hidden || undefined} className={`relative flex-1 min-h-0 flex overflow-hidden${hidden ? ' hidden' : ''}`}>
       {!hasApi ? (
         <div className="flex-1 min-h-0 flex items-center justify-center px-6 text-center text-[12px] leading-relaxed text-mute/50">
           {t(SA_TEXT.dashboardUnavailable)}
@@ -583,13 +726,14 @@ export default function SuperAgentPage({
               </div>
             </header>
 
-            <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 pt-5 pb-6">
+            <div ref={ledRef} data-testid="sa-chat" onScroll={handleChatScroll} className="flex-1 min-h-0 overflow-y-auto px-5 pt-5 pb-6">
               <div className="max-w-[780px] mx-auto w-full space-y-5">
                 {displayMessages.length === 0 ? (
                   <div className="py-12 text-center text-[12px] leading-relaxed text-mute/50">
                     {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
                   </div>
                 ) : displayMessages.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} />)}
+                <CompactionStatus state={compaction} lang={language} />
               </div>
             </div>
 
@@ -613,18 +757,18 @@ export default function SuperAgentPage({
                 y={y} input={input} setInput={setInput} attachments={attachments} setAttachments={setAttachments}
                 comments={[]} onRemoveComment={null}
                 pastedBlocks={pastedBlocks} setPastedBlocks={setPastedBlocks}
-                editing={null} dragging={dragging} busy={anyBusy} stopping={false} steering={false} compacting={false}
+                editing={null} dragging={dragging} busy={anyBusy} stopping={stopping} steering={steering} compacting={compacting}
                 onToggleEditRestore={() => {}}
                 planMode={planMode} onTogglePlan={() => setPlanMode((v) => !v)}
-                approval={null} approvalSessionTitle="" queueItems={queueItems} menu={menu} providerMenu={providerMenu}
+                approval={approval} approvalSessionTitle={approvalSessionTitle} queueItems={queueItems} menu={menu} providerMenu={providerMenu}
                 permMode={permMode} ctxStats={ctxStats} skills={skills} cfg={cfg} sessCfg={sessCfg}
                 effortPos={effortPos} activeId={sessionId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
                 onNotice={(msg) => setNote(String(msg || ''))}
                 inputRef={saInputRef} modelMenuRef={saModelMenuRef}
                 setDragging={setDragging} setMenu={setMenu} setProviderMenu={setProviderMenu} setEffortPos={setEffortPos}
                 setSessCfg={setSessCfg} setCfg={setCfg || (() => {})} setPermMode={setPermMode || (() => {})}
-                cancelEdit={() => {}} chooseSlash={chooseSlash} decideApproval={() => {}}
-                moveQueueItemToInput={moveQueueItemToInput}
+                cancelEdit={() => {}} chooseSlash={chooseSlash} decideApproval={decideApproval || (() => {})}
+                steerQueueItem={steerQueueItem} moveQueueItemToInput={moveQueueItemToInput}
                 removeQueueItem={removeQueueItem} sendQueueItemNow={sendQueueItemNow}
                 queueHeld={queueItems.length > 0 && held}
                 send={() => void send()} stop={stop}
@@ -639,12 +783,12 @@ export default function SuperAgentPage({
               pinnedTab={pinnedProgressTab}
               defaultWidth={380}
               widthStorageKey="fc.saRailWidth"
-              collapsed={saRailCollapsed}
+              collapsed={saRailCollapsed || hidden}
               onToggleCollapsed={setSaRailCollapsed}
               sidebarWidth={railSidebarWidth}
               y={y}
               sessionId={sessionId}
-              isPanelOwner
+              isPanelOwner={!hidden}
               onActivate={activateSaRailTab}
               onBrowserTitle={updateSaBrowserTitle}
               onCloseTab={closeSaRailTab}

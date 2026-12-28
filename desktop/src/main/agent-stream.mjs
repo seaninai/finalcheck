@@ -108,6 +108,11 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
   const dec = new TextDecoder();
   let lineBuf = '';
   let aborted = false;
+  const onCtlAbort = () => { try { Promise.resolve(reader.cancel?.()).catch(() => {}); } catch { /* mock reader */ } };
+  if (ctl?.signal) {
+    if (ctl.signal.aborted) onCtlAbort();
+    else ctl.signal.addEventListener('abort', onCtlAbort, { once: true });
+  }
   // 当前数据块的「真实进度」：解析到 content / reasoning / tool_calls / usage 才置 true。
   let chunkProgress = false;
   const handleLine = (line) => {
@@ -172,8 +177,12 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
       lineBuf += chunk;
       const lines = lineBuf.split('\n');
       lineBuf = lines.pop();
-      for (const line of lines) handleLine(line);
+      for (const line of lines) {
+        handleLine(line);
+        if (loopAbort || longAbort) break;
+      }
       try { onChunk?.(chunkProgress); } catch { /* 观测回调失败不影响流 */ }
+      if (loopAbort || longAbort) break;
     }
   } catch (e) {
     if (loopAbort || longAbort) {
@@ -184,6 +193,9 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
     } else {
       throw e;
     }
+  } finally {
+    ctl?.signal?.removeEventListener('abort', onCtlAbort);
+    try { reader.releaseLock?.(); } catch { /* mock reader */ }
   }
   if (lineBuf) handleLine(lineBuf); // 末行没有换行（网关直接断流）时也要解析，否则 usage/内容丢
   // 收尾补检：节流节奏（每 400 字查一次）会漏掉流末尾不足 400 字的最后一段

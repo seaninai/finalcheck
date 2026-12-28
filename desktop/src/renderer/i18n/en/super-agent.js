@@ -155,5 +155,9 @@ export const EN_SUPER_AGENT = {
   '结案任务': 'Resolve task',
   '转达回答': 'Relay answer',
   '转达审批': 'Relay approval',
-  '更新项目状态': 'Update workspace state'
+  '更新项目状态': 'Update workspace state',
+  '中途纠偏': 'Steer session',
+  '中止会话': 'Stop session',
+  '新建会话': 'Create session',
+  '旧回合没有及时停止，这条消息已保留在排队区；等它停下来后请手动重发': 'Previous turn did not stop in time; this message stays in the queue — resend once it stops'
 };

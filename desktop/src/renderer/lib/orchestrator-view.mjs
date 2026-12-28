@@ -494,7 +494,10 @@ const ORCH_TOOL_LABEL = Object.freeze({
   resolve_task: '结案任务',
   answer_question: '转达回答',
   decide_approval: '转达审批',
-  set_project_state: '更新项目状态'
+  set_project_state: '更新项目状态',
+  steer_session: '中途纠偏',
+  stop_session: '中止会话',
+  create_session: '新建会话'
 });
 
 function parseToolArgsSafe(args) {
@@ -523,6 +526,9 @@ export function formatToolAction(e) {
       : name === 'session_detail' ? (a.sessionId || '')
       : name === 'answer_question' ? (a.answer || '')
       : name === 'decide_approval' ? (a.decision || '')
+      : name === 'steer_session' ? (a.message || a.sessionId || '')
+      : name === 'stop_session' ? (a.reason || a.sessionId || '')
+      : name === 'create_session' ? (a.title || a.projectId || '')
       : (a.note || a.state || a.taskId || a.planId || '');
     const detail = clampText(rawDetail, 56);
     return detail ? `${head} · ${detail}` : head;
@@ -902,4 +908,13 @@ export function buildSuperAgentRowSummary(model, { lastSeenReportAt = 0 } = {}) 
     return { subtitleKey: SA_TEXT.unreadNow, subtitleVars: { n: reports.length }, badgeCount: reports.length };
   }
   return { subtitleKey: SA_TEXT.idleNow, subtitleVars: {}, badgeCount: 0 };
+}
+
+/**
+ * Super-Agent 后台回合结束（run-settled）时，判断是否应该扣住队列不自动发：
+ * 只有明确带非 ok outcome（如 cancelled / error）时才扣住；正常 ok 或未带 outcome 时允许自动发下一条。
+ */
+export function shouldHoldOnRunSettled(ev) {
+  const outcome = ev && typeof ev === 'object' ? ev.outcome : null;
+  return typeof outcome === 'string' && outcome.length > 0 && outcome !== 'ok';
 }

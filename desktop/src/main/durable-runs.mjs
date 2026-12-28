@@ -11,6 +11,7 @@ const CHECKPOINT_BYTES = 4_096;
 const MAX_STEPS = 64;
 const MAX_UNVERIFIED = 512;
 const RESULT_BYTES = 16_384;
+const MAX_TERMINAL_RUNS = 200;
 
 function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0;
@@ -129,7 +130,17 @@ export async function createDurableRuns({ getDataRoot, now = Date.now }) {
   const serialize = createSerializer();
 
   async function save(nextRuns, nextCancelledTimers = cancelledTimers) {
-    const encoded = JSON.stringify({ version: VERSION, runs: nextRuns, cancelledTimers: [...nextCancelledTimers] });
+    let trimmed = nextRuns;
+    let terminalCount = 0;
+    for (const r of trimmed) if (TERMINAL.has(r.status)) terminalCount++;
+    if (terminalCount > MAX_TERMINAL_RUNS) {
+      let drop = terminalCount - MAX_TERMINAL_RUNS;
+      trimmed = trimmed.filter((r) => {
+        if (drop > 0 && TERMINAL.has(r.status)) { drop--; return false; }
+        return true;
+      });
+    }
+    const encoded = JSON.stringify({ version: VERSION, runs: trimmed, cancelledTimers: [...nextCancelledTimers] });
     const persisted = JSON.parse(encoded).runs;
     await writeSnapshot(file, encoded, () => {
       runs = persisted;
@@ -236,15 +247,17 @@ export async function createDurableRuns({ getDataRoot, now = Date.now }) {
         status, result: boundedResult(result), updatedAt,
         // 监听器事件（0.37.0）正常跑完之后不再需要原文：事件回合不能 resume，全文在会话记录里。
         // 这份快照每次 claim / finish 都整份重写，一条几十 KB 的正文一直留着，文件只会越长越大。
-        // 只在「真的跑完」时截：待核对的（模型没配好、会话被移走）原文可能根本没进会话记录，截了就真丢了。
-        ...(run.kind === 'listener' && status === 'done' && run.prompt.length > 300 ? { prompt: `${run.prompt.slice(0, 300)}\n…（原文见会话记录）` } : {})
+        // 只在「真的跑完（completed）」时截：待核对的原文可能根本没进会话记录，截了就真丢了。
+        ...(run.kind === 'listener' && status === 'completed' && run.prompt.length > 300 ? { prompt: `${run.prompt.slice(0, 300)}\n…（原文见会话记录）` } : {})
       }));
     },
 
-    retry(id, { notBefore, error, attempt }) {
+    retry(id, { notBefore, error, attempt, defer = false }) {
       if (!Number.isFinite(notBefore)) return Promise.reject(new TypeError('Invalid retry time'));
-      return updateRunning(id, attempt, (updatedAt) => ({
-        status: 'pending', notBefore, lastError: error == null ? undefined : String(error).slice(0, 2_048), updatedAt,
+      return updateRunning(id, attempt, (updatedAt, run) => ({
+        status: 'pending', notBefore,
+        ...(defer ? { attempts: Math.max(0, (run.attempts || 1) - 1) } : {}),
+        lastError: error == null ? undefined : String(error).slice(0, 2_048), updatedAt,
       }));
     },
 

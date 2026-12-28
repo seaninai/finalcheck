@@ -71,8 +71,10 @@ export function tick(at = Date.now()) {
   if (tickPending) return tickPending;
   tickPending = serialize(async () => {
     if (!running) return { fired: 0 };
+    let fired = 0;
     let errorMessage;
     for (const item of dueItems(items, at)) {
+      if (!running) break;
       try {
         // Repeated delivery after a crash uses the same occurrence key.
         await deliver({ ...item });
@@ -81,13 +83,13 @@ export function tick(at = Date.now()) {
           ? items.map((entry) => entry.id === item.id ? advanced : entry)
           : items.filter((entry) => entry.id !== item.id);
         await replaceItems(next);
-        return { fired: 1 };
+        fired += 1;
       } catch (error) {
         errorMessage = String(error?.message || error);
         console.warn('[wakeups] ' + errorMessage);
       }
     }
-    return { fired: 0, ...(errorMessage ? { error: errorMessage } : {}) };
+    return { fired, ...(errorMessage ? { error: errorMessage } : {}) };
   }).finally(() => { tickPending = null; });
   return tickPending;
 }

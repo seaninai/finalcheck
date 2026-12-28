@@ -1,5 +1,7 @@
 // Super-Agent（总控）主进程服务：存储 + 状态汇总 + 工具 + 唤醒策略 + IPC 接线。
 // 依赖全部注入（不直接 import electron / ipc-agent），可被 node:test 用假依赖直测。
+import { randomUUID } from 'node:crypto';
+import { createSerializer } from '../async-utils.mjs';
 import { createOrchestratorStore, MAX_WAKES_PER_PLAN } from './store.mjs';
 import { overview, sessionDetail, liveOf, activeRuntimeSessions } from './state.mjs';
 import { createOrchestratorTools } from './tools.mjs';
@@ -116,6 +118,18 @@ export async function createOrchestrator(deps = {}) {
         if (typeof deps.cancelTask !== 'function') return null;
         return deps.cancelTask(taskId);
       },
+      steerSession: async (sessionId, message) => {
+        if (typeof deps.steerSession !== 'function') return { ok: false, error: '中途纠偏通道不可用' };
+        return deps.steerSession(sessionId, message);
+      },
+      stopSession: async (sessionId, reason) => {
+        if (typeof deps.stopSession !== 'function') return { ok: false, error: '中止会话通道不可用' };
+        return deps.stopSession(sessionId, reason);
+      },
+      createSession: async (input) => {
+        if (typeof deps.createSession !== 'function') return { ok: false, error: '新建会话通道不可用' };
+        return deps.createSession(input);
+      },
       getSelfSessionId: selfSessionId,
       // 优先用 backend 给的「会话 → 项目」解析（异步）；拿不到就回落到任务记录里的缓存
       projectOfSession: async (sessionId) => {
@@ -169,7 +183,12 @@ export async function createOrchestrator(deps = {}) {
     return true;
   }
 
-  async function handleBatch(events = []) {
+  const serializeWake = createSerializer();
+  function handleBatch(events = []) {
+    return serializeWake(() => handleBatchLocked(events));
+  }
+
+  async function handleBatchLocked(events = []) {
     const settings = store.getState();
     if (!settings.enabled || !settings.sessionId) return;
     if (typeof deps.enqueueWake !== 'function') {
@@ -454,12 +473,25 @@ export async function createOrchestrator(deps = {}) {
       for (const t of tasks) {
         if (!t.sessionId) continue;
         const prompt = `用户已批准继续。先核对当前进度（会话历史与当前文件状态），再执行未完成的步骤；避免重复有副作用的操作。\n原任务：${String(t.prompt || '').slice(0, 6000)}`;
+        const prevRunId = t.runId ?? null;
+        const prevSummary = t.resultSummary || '';
+        const preRunId = 'long-' + randomUUID();
         try {
-          const sent = await deps.dispatch({ sessionId: t.sessionId, prompt, label: t.label, planId: pid, taskId: t.id });
-          const runId = sent?.id ?? sent?.row?.id ?? sent?.item?.id ?? null;
-          await store.updateTask(t.id, { status: 'dispatched', runId, resultSummary: '' }).catch(() => {});
+          // 先落库 preRunId，再入队派活，避免任务极快结束触发 onDurableFinished 时查不到 runId 导致终态丢失
+          await store.updateTask(t.id, { status: 'dispatched', runId: preRunId, resultSummary: '' }).catch(() => {});
+          const sent = await deps.dispatch({ id: preRunId, sessionId: t.sessionId, prompt, label: t.label, planId: pid, taskId: t.id });
+          const actualRunId = sent?.id ?? sent?.row?.id ?? sent?.item?.id ?? preRunId;
+          if (actualRunId && actualRunId !== preRunId) {
+            const cur = store.getState().tasks.find((x) => x.id === t.id);
+            if (cur && cur.status === 'dispatched') {
+              await store.updateTask(t.id, { runId: actualRunId }).catch(() => {});
+            }
+          }
           count += 1;
-        } catch (e) { log('[super-agent] approveTask 派活失败：' + (e?.message || e)); }
+        } catch (e) {
+          await store.updateTask(t.id, { status: 'needs-review', runId: prevRunId, resultSummary: prevSummary }).catch(() => {});
+          log('[super-agent] approveTask 派活失败：' + (e?.message || e));
+        }
       }
       if (!count) return { ok: false, error: '重新派活失败（通道不可用或会话不存在）' };
       await store.addInbox(pid, { kind: 'approve', text: `用户重新派发核对：${count} 个待核对任务已重新派发`, at: nowMs() }).catch(() => {});

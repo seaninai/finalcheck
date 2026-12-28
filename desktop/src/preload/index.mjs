@@ -73,7 +73,8 @@ contextBridge.exposeInMainWorld('finalcheck', {
     move: (id, targetProjectId) => ipcRenderer.invoke('finalcheck:sessions:move', id, targetProjectId),
     // 排队消息存档：重启后恢复为「待发送」（不静默丢失）
     queueGet: (id) => ipcRenderer.invoke('finalcheck:sessions:queue-get', id),
-    queueSave: (id, items) => ipcRenderer.invoke('finalcheck:sessions:queue-save', id, items)
+    queueSave: (id, items) => ipcRenderer.invoke('finalcheck:sessions:queue-save', id, items),
+    onChanged: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('finalcheck:sessions:changed', h); return () => ipcRenderer.removeListener('finalcheck:sessions:changed', h); }
   },
   projects: {
     list: () => ipcRenderer.invoke('finalcheck:projects:list'),
