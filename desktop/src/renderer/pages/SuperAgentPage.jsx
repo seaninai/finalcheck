@@ -94,6 +94,12 @@ export default function SuperAgentPage({
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { queueRef.current = queueItems; }, [queueItems]);
   useEffect(() => { heldRef.current = held; }, [held]);
+  // 轻提示（如「已改名 / 头像已更新 / 已标为完成」）3 秒后自动消散，不常驻在输入框上方
+  useEffect(() => {
+    if (!note) return undefined;
+    const tmr = setTimeout(() => setNote(''), 3000);
+    return () => clearTimeout(tmr);
+  }, [note]);
 
   const load = useCallback(async ({ force = false } = {}) => {
     if (!y?.sessions?.open || !sessionId) { setMessages([]); return; }
