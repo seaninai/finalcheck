@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
-import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat } from '../lib/orchestrator-view.mjs';
+import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoChat, summarizeAgentActivity } from '../lib/orchestrator-view.mjs';
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs';
@@ -44,7 +44,7 @@ export default function SuperAgentPage({
   onToggleListen, onOpenTaskSession, onRefresh = null, railSidebarWidth = 212,
   cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
-  useLanguage();
+  const language = useLanguage();
   const sessionId = String(superAgent?.sessionId || '');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -64,6 +64,7 @@ export default function SuperAgentPage({
   const [note, setNote] = useState('');
   const [held, setHeld] = useState(false); // 队列被扣住（停止 / 报错后不自动发）
   const [approvingId, setApprovingId] = useState('');
+  const [ctxStats, setCtxStats] = useState(null);
   // 手机网页：对话全屏，任务看板按需从右侧拉出（0.43.0；以前两栏并排把对话挤成一条）
   const [boardOpen, setBoardOpen] = useState(false);
   const phone = typeof window !== 'undefined' && !!window.__FC_MOBILE__;
@@ -169,7 +170,18 @@ export default function SuperAgentPage({
     return () => { aliveRef.current = false; clearInterval(timer); };
   }, [load, y, sessionId]);
 
-  // 兜底检查 wakeBusy 结束，避免漏收 run-settled 导致排队卡住
+  // 上下文用量统计：与普通会话共用 finalcheck:context:stats（含唤醒历史、总控提示词、11 个总控工具与网关实测）
+  useEffect(() => {
+    if (!y?.contextStats || !sessionId) { setCtxStats(null); return undefined; }
+    let cancelled = false;
+    const run = () => {
+      y.contextStats({ messages: messages.filter((m) => !m.steer), sessionId })
+        .then((s) => { if (!cancelled && s && typeof s === 'object') setCtxStats(s); })
+        .catch(() => {});
+    };
+    const timer = setTimeout(run, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [y, sessionId, messages, cfg, sessCfg]);
   useEffect(() => {
     if (!wakeBusy || !sessionId || !y?.agentRunState) return undefined;
     const tmr = setInterval(() => {
@@ -512,6 +524,15 @@ export default function SuperAgentPage({
     () => (wakeStream && !pending ? mergeLiveStreamIntoChat(shown, wakeStream) : shown),
     [shown, wakeStream, pending]
   );
+  const activeStreamingMsg = useMemo(() => {
+    const last = displayMessages[displayMessages.length - 1];
+    return last && last.role === 'assistant' && last.streaming ? last : null;
+  }, [displayMessages]);
+  const topLiveStatus = useMemo(
+    () => (activeStreamingMsg ? summarizeAgentActivity(activeStreamingMsg).workingLabel : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeStreamingMsg, language]
+  );
 
   useEffect(() => {
     const el = ledRef.current;
@@ -534,13 +555,13 @@ export default function SuperAgentPage({
       ) : (
         <>
           <section className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-            {/* 仿 Muse 极简顶栏：左侧极淡工作区数，正中悬浮圆形头像 + 名字，右侧自动监听开关 */}
-            <header className="shrink-0 relative min-h-[64px] flex items-center justify-between px-5 py-2 border-b border-edge/35">
+            {/* 仿 Muse 极简顶栏：左侧极淡工作区数，正中悬浮圆形头像 + 名字 + 实时动作，右侧自动监听开关 */}
+            <header className="shrink-0 relative min-h-[72px] flex items-center justify-between px-5 py-2 border-b border-edge/35">
               <div className="min-w-0 text-[11px] text-mute/45 truncate">
                 {t(SA_TEXT.workspaces, { n: workspaces })}
               </div>
 
-              <SuperAgentAvatarMenu y={y} name={name} avatar={avatar} onNotice={setNote} />
+              <SuperAgentAvatarMenu y={y} name={name} avatar={avatar} liveStatus={topLiveStatus} onNotice={setNote} />
 
               <div className="shrink-0 flex items-center gap-2.5">
                 {phone ? (
@@ -596,7 +617,7 @@ export default function SuperAgentPage({
                 onToggleEditRestore={() => {}}
                 planMode={planMode} onTogglePlan={() => setPlanMode((v) => !v)}
                 approval={null} approvalSessionTitle="" queueItems={queueItems} menu={menu} providerMenu={providerMenu}
-                permMode={permMode} ctxStats={null} skills={skills} cfg={cfg} sessCfg={sessCfg}
+                permMode={permMode} ctxStats={ctxStats} skills={skills} cfg={cfg} sessCfg={sessCfg}
                 effortPos={effortPos} activeId={sessionId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
                 onNotice={(msg) => setNote(String(msg || ''))}
                 inputRef={saInputRef} modelMenuRef={saModelMenuRef}

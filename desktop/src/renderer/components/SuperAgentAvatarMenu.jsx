@@ -60,7 +60,7 @@ function IconUserCircle({ size = 14 }) {
   );
 }
 
-export default function SuperAgentAvatarMenu({ y, name = DEFAULT_NAME, avatar = '', onNotice = null }) {
+export default function SuperAgentAvatarMenu({ y, name = DEFAULT_NAME, avatar = '', liveStatus = '', onNotice = null }) {
   useLanguage();
   const [mode, setMode] = useState('closed'); // 'closed' | 'menu' | 'rename'
   const [draft, setDraft] = useState('');
@@ -152,8 +152,8 @@ export default function SuperAgentAvatarMenu({ y, name = DEFAULT_NAME, avatar = 
       >
         <span className="relative inline-flex">
           {avatar
-            ? <img src={avatar} alt="" className="w-9 h-9 rounded-full object-cover ring-1 ring-lift/[0.14] shadow-sm transition-transform duration-150 group-hover:scale-[1.03]" />
-            : <span aria-hidden="true" className="w-9 h-9 rounded-full flex items-center justify-center bg-gold/[0.14] text-[14px] text-goldSoft ring-1 ring-gold/25">◎</span>}
+            ? <img src={avatar} alt="" className={`w-9 h-9 rounded-full object-cover shadow-sm transition-all duration-200 group-hover:scale-[1.03] ${liveStatus ? 'ring-2 ring-gold/50' : 'ring-1 ring-lift/[0.14]'}`} />
+            : <span aria-hidden="true" className={`w-9 h-9 rounded-full flex items-center justify-center bg-gold/[0.14] text-[14px] text-goldSoft transition-all duration-200 ${liveStatus ? 'ring-2 ring-gold/55' : 'ring-1 ring-gold/25'}`}>◎</span>}
           {canEdit ? (
             <span className={`absolute -right-0.5 -bottom-0.5 w-4 h-4 rounded-full bg-panel border border-lift/[0.18] shadow flex items-center justify-center text-ink/85 transition-opacity duration-150 ${
               open ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}`}>
@@ -164,6 +164,13 @@ export default function SuperAgentAvatarMenu({ y, name = DEFAULT_NAME, avatar = 
         <span className="mt-0.5 max-w-[160px] truncate text-[11.5px] font-medium leading-tight text-ink/85 group-hover:text-ink transition-colors">
           {name}
         </span>
+        {liveStatus ? (
+          <span data-testid="sa-top-live-status" title={liveStatus}
+            className="mt-0.5 inline-flex items-center gap-1 max-w-[260px] text-[10.5px] leading-tight text-goldSoft/85">
+            <span aria-hidden="true" className="w-1.5 h-1.5 shrink-0 rounded-full bg-goldSoft animate-pulse" />
+            <span className="truncate">{liveStatus}</span>
+          </span>
+        ) : null}
       </button>
 
       <input ref={fileRef} data-testid="super-agent-avatar-file" type="file" accept="image/*"

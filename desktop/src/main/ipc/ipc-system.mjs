@@ -58,13 +58,25 @@ export function registerSystemIpc({ ipcMain, getWin, engineUrl, store, getHooksC
       if (m?.role === 'system') metaTokens += contentTokens(m);
       else messagesTokens += contentTokens(m);
     }
+    const orch = typeof getOrchestrator === 'function' ? getOrchestrator() : null;
+    const isOrch = Boolean(payload.sessionId && orch?.isOrchestratorSession?.(payload.sessionId));
+    let orchToolsTokens = 0;
+    let orchPromptTokens = 0;
+    if (isOrch) {
+      const orchTools = orch.toolsFor?.(payload.sessionId);
+      if (orchTools?.schemas) orchToolsTokens = estTokens(JSON.stringify(orchTools.schemas));
+      try {
+        const { SUPER_AGENT_PROMPT } = await import(engineUrl('desktop/src/main/orchestrator/prompt.mjs'));
+        orchPromptTokens = estTokens(SUPER_AGENT_PROMPT);
+      } catch { /* 忽略 */ }
+    }
     const breakdown = {
       messages: messagesTokens,
-      systemTools: estTokens(JSON.stringify(TOOLS_SCHEMA)),
+      systemTools: estTokens(JSON.stringify(TOOLS_SCHEMA)) + orchToolsTokens,
       mcpTools: mcpSchemas ? estTokens(JSON.stringify(mcpSchemas())) : 0,
       metaContext: metaTokens,
       skills: estTokens(parts.skills),
-      systemPrompt: estTokens(parts.base)
+      systemPrompt: estTokens(parts.base) + orchPromptTokens
     };
     const used = Object.values(breakdown).reduce((a, b) => a + b, 0);
     // 实测/缓存命中只认这个会话自己的记录；内存没有就回退到会话 JSON 持久化的 usage
