@@ -130,7 +130,7 @@ export function isReadOnlyAllowedCommand(command) {
   return parts.length > 0 && parts.every((part) => /^cd\s+\S+$/i.test(part) || isReadOnlyGitPart(part));
 }
 const READ_ONLY_TOOLS = new Set([
-  'read_file', 'list_dir', 'grep_code', 'glob_files', 'view_image', 'review_diff', 'web_search', 'web_fetch', 'run_command', 'ask_user'
+  'read_file', 'list_dir', 'grep_code', 'glob_files', 'view_image', 'review_diff', 'list_playbooks', 'read_playbook', 'web_search', 'web_fetch', 'run_command', 'ask_user'
 ]);
 // 只读回合的拒绝文案必须写出依据（被判只读的那句原话）。只说「用户要求本回合只读」时，
 // 模型会以为是平台故障——真机上它就这么连续试了 3 次、整轮写「我做不到」。

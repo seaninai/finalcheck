@@ -365,3 +365,43 @@ test('只读回合中 ask_user 回答「先不要动」→ 仍然只读，edit_f
   assert.equal(edited?.deniedBy, 'user-intent', '用户没同意动手，仍要只读：' + JSON.stringify(edited));
   assert.equal(await readFile(target, 'utf8'), 'old', '文件不该被改');
 });
+
+/* ---------------- ⑤：真机 0.44 回归：只读名词定语 + 靶场派活 + 只读回合放行手册工具 ---------------- */
+
+test('「只读」作技术名词定语（只读接口/只读权限/只读模式/只读闸）不触发只读闸', () => {
+  for (const s of [
+    '测一下这个只读接口有没有越权',
+    '检查一下只读权限和管理员权限的边界',
+    '刚才那个回合被客户端误判成只读闸了，立刻重打靶场',
+    '把数据库切换成只读副本测试一下'
+  ]) {
+    assert.equal(analyzeTurnIntent([u(s)]).readOnly, false, s);
+  }
+});
+
+test('先只读手册再打靶/重打/跑脚本等主动实测指令不被「只读」误判', () => {
+  for (const s of [
+    '先只读 21/22/25/26 这几本手册，再照着手册把靶场打一遍',
+    '只读这两本指南，然后立刻重打并跑脚本验证并发竞态',
+    '先只读一遍接口清单，再测一下越权和超卖漏洞'
+  ]) {
+    assert.equal(analyzeTurnIntent([u(s)]).readOnly, false, s);
+  }
+});
+
+test('只读回合：list_playbooks 与 read_playbook 属于纯只读工具，必须放行', async () => {
+  permissions.resetLedger();
+  const h = harness();
+  const session = await sessions.newSession('readonly playbooks');
+  let ctx = null;
+  globalThis.__fcReadOnlyEngine = async (turn) => {
+    ctx = turn;
+    return { answer: '查完手册了', trace: [] };
+  };
+  await h.call('agent-chat', [u('只看一下，不要改')], [], session.id);
+  const names = schemaNames(ctx);
+  assert.ok(names.includes('list_playbooks'), '只读回合必须保留 list_playbooks');
+  assert.ok(names.includes('read_playbook'), '只读回合必须保留 read_playbook');
+  const listed = await ctx.tools.list_playbooks({});
+  assert.notEqual(listed?.deniedBy, 'user-intent', 'list_playbooks 不该被只读闸拦截');
+});

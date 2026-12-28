@@ -6,6 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.44.0] - 2026-12-28
+
+### Added
+
+- Enhanced Super-Agent scheduling controls: alongside safe default queuing, Super-Agent can now steer running sessions mid-turn, open fresh sessions in any workspace for parallel work (with live sidebar refresh), and stop stuck sessions after explicit user approval so queued tasks take over automatically.
+- Dedicated Super-Agent right rail and centered top avatar header: click the avatar to rename or swap the portrait, view live tool and thinking activity directly beneath the avatar, and use context usage stats, `/compact`, approval bars, and real queue steering.
+- Automatic web security playbook loading: normal sessions running pentests, target ranges, or CTF challenges automatically receive the full 01–40 web vulnerability playbook catalog and methodology guidance without triggering repository audit tiers.
+
+### Fixed
+
+- Fixed prompts containing technical read-only terms or read-playbook-then-test instructions from falsely locking sessions into read-only mode, and allowed read-only playbook lookup tools during read-only turns.
+- Fixed switching away from Super-Agent and back dropping queued messages, input drafts, and right-rail tabs, and ensured background runs automatically pump queued messages once settled cleanly.
+- Fixed the built-in browser view floating over Super-Agent on page switches, along with multiple stream abort, scheduled wakeup, durable queue, and concurrent batch race conditions.
+
+### Improved
+
+- Improved streaming and background dashboard rendering performance with frame-batched token updates, lighter off-page polling, and smart auto-scroll for smoother typing and session switching.
+- Cleaned up conflicting system instructions, clarified tool selection boundaries, and added actionable recovery hints to frequent tool error responses.
+
 ## [0.43.2] - 2026-12-26
 
 ### Fixed
