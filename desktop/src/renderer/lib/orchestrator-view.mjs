@@ -125,6 +125,8 @@ export const SA_TEXT = Object.freeze({
   nameLabel: '名字',
   save: '保存',
   pickAvatar: '选头像…',
+  changeAvatar: '更换头像',
+  editName: '编辑名称',
   avatarLimit: '图片 ≤ {k}KB',
   avatarTooBig: '图片太大：请选 {k}KB 以内的图片',
   avatarReadFailed: '读取图片失败',

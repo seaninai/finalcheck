@@ -16,6 +16,7 @@ import {
 import Composer from '../components/Composer.jsx';
 import SuperAgentBoard from '../components/SuperAgentBoard.jsx';
 import { SuperAgentBubble } from '../components/SuperAgentBubble.jsx';
+import SuperAgentAvatarMenu from '../components/SuperAgentAvatarMenu.jsx';
 import { RightRail } from '../chat/RightRail.jsx';
 
 const REFRESH_MS = 15000;
@@ -533,12 +534,7 @@ export default function SuperAgentPage({
                 {t(SA_TEXT.workspaces, { n: workspaces })}
               </div>
 
-              <div data-testid="sa-top-avatar" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none select-none">
-                {avatar
-                  ? <img src={avatar} alt="" className="w-9 h-9 rounded-full object-cover ring-1 ring-lift/[0.14] shadow-sm" />
-                  : <span aria-hidden="true" className="w-9 h-9 rounded-full flex items-center justify-center bg-gold/[0.14] text-[14px] text-goldSoft ring-1 ring-gold/25">◎</span>}
-                <span className="mt-0.5 max-w-[160px] truncate text-[11.5px] font-medium leading-tight text-ink/85">{name}</span>
-              </div>
+              <SuperAgentAvatarMenu y={y} name={name} avatar={avatar} onNotice={setNote} />
 
               <div className="shrink-0 flex items-center gap-2.5">
                 {phone ? (

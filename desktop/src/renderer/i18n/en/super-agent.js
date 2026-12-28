@@ -93,6 +93,8 @@ export const EN_SUPER_AGENT = {
   '名字': 'Name',
   '保存': 'Save',
   '选头像…': 'Choose avatar…',
+  '更换头像': 'Change avatar',
+  '编辑名称': 'Edit name',
   '图片 ≤ {k}KB': 'Image ≤ {k}KB',
   '图片太大：请选 {k}KB 以内的图片': 'Image too large: choose one under {k}KB',
   '读取图片失败': 'Could not read image',
