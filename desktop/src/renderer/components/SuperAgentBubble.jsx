@@ -57,8 +57,8 @@ function SuperAgentAttachments({ y, files }) {
   );
 }
 
-/** 对话里的一个气泡（user 右、assistant 左） */
-export function SuperAgentBubble({ y, message, avatar = '' }) {
+/** 对话里的一个气泡（user 右、assistant 居中宽栏无左侧重复头像，仿 Muse 极简布局） */
+export function SuperAgentBubble({ y, message }) {
   const language = useLanguage();
   const [stepsOpen, setStepsOpen] = useState(false);
   const fallbackStartRef = useRef(0);
@@ -86,11 +86,8 @@ export function SuperAgentBubble({ y, message, avatar = '' }) {
   const startedAt = message.startedAt || fallbackStartRef.current;
 
   return (
-    <div data-testid="sa-chat-assistant" className="group relative flex items-start gap-2.5">
-      {avatar
-        ? <img data-testid="sa-chat-avatar" src={avatar} alt="" className="mt-0.5 w-6 h-6 shrink-0 rounded-full object-cover" />
-        : <span aria-hidden="true" className="mt-0.5 w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[11px] text-goldSoft">◎</span>}
-      <div className="min-w-0 flex-1 text-[13.5px] leading-relaxed text-ink/85">
+    <div data-testid="sa-chat-assistant" className="group relative min-w-0">
+      <div className="min-w-0 text-[13.5px] leading-relaxed text-ink/85">
         {/* 完成态：顶部极淡单行折叠触发器（默认收起）；自动汇报带轻标签 */}
         {!message.streaming && ((act.visible && act.label) || message.autoReport) ? (
           <div data-testid="sa-activity-fold" className="mb-1.5 flex items-center gap-1.5">

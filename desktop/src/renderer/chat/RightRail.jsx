@@ -86,11 +86,17 @@ export function RightRail({
   // 原生网页画面同一时刻只能挂在一栏上：不是当前画面所属栏 → 显示「切到这一栏」占位，而不是一块空白
   isPanelOwner = true, onClaimPanel = null,
   // 点这一栏（任何位置）→ 告诉 App「现在在操作这一栏」，两条右栏抢空间时优先给它
-  onFocusPane = null
+  onFocusPane = null,
+  // 0.43.2：可选固定首标签（用于 Super-Agent 独立页把「任务进度」作为原生右栏默认 Tab，与内置浏览器共用右栏）
+  pinnedTab = null,
+  defaultWidth = 620,
+  widthStorageKey = 'fc.railWidth'
 }) {
   const [localWidth, setLocalWidth] = useState(() => {
-    const v = Number(localStorage.getItem('fc.railWidth'));
-    return Number.isFinite(v) && v >= 300 ? v : 620;
+    try {
+      const v = Number(localStorage.getItem(widthStorageKey));
+      return Number.isFinite(v) && v >= 300 ? v : defaultWidth;
+    } catch { return defaultWidth; }
   });
   // 受控（App 传了 width）就用 App 的；没传（旧用法/测试）仍按自己的期望值
   const controlled = typeof width === 'number' && Number.isFinite(width);
@@ -108,7 +114,12 @@ export function RightRail({
     const capped = controlled && Number(desired) > panelW + 1;
     const move = (ev) => {
       const raw = Math.max(0, startW + (startX - ev.clientX));
-      if (shouldClosePanel(raw)) { cleanup(); onClose?.(); return; }
+      if (shouldClosePanel(raw)) {
+        cleanup();
+        if (pinnedTab) onToggleCollapsed?.(true);
+        else onClose?.();
+        return;
+      }
       const next = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.round(raw)));
       if (capped && next > panelW) return; // 已经封顶：右拖不动，也不记账
       if (onDesiredWidth) onDesiredWidth(next);
@@ -120,7 +131,7 @@ export function RightRail({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-    const up = () => { cleanup(); if (!onDesiredWidth) { try { localStorage.setItem('fc.railWidth', String(widthRef.current)); } catch { /* 隐私模式 */ } } };
+    const up = () => { cleanup(); if (!onDesiredWidth) { try { localStorage.setItem(widthStorageKey, String(widthRef.current)); } catch { /* 隐私模式 */ } } };
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     window.addEventListener('mousemove', move);
@@ -128,6 +139,7 @@ export function RightRail({
   };
 
   const active = rail?.tabs?.find((x) => x.key === rail.activeKey) || null;
+  const isPinnedActive = Boolean(pinnedTab && (!active || rail?.activeKey === pinnedTab.key));
   const hasBrowser = rail?.tabs?.some((tab) => tab.kind === 'browser');
   // 0.41.3：PDF 翻页 → 把页码写回该产物 tab 的 payload（稳定回调，避免 PdfPager 的 effect 每渲染重跑）
   const activeKey = active?.key || '';
@@ -183,7 +195,7 @@ export function RightRail({
       data-rail-animating={animating ? '1' : '0'}
       className="shrink-0 border-l border-edge bg-panel flex flex-col min-h-0 relative overflow-hidden"
     >
-      <div onMouseDown={collapsed ? undefined : startDrag} onDoubleClick={collapsed ? undefined : () => (onDesiredWidth ? onDesiredWidth(620) : setLocalWidth(620))}
+      <div onMouseDown={collapsed ? undefined : startDrag} onDoubleClick={collapsed ? undefined : () => (onDesiredWidth ? onDesiredWidth(defaultWidth) : setLocalWidth(defaultWidth))}
         title={collapsed ? '' : t('拖动调整宽度（拖到头关闭，双击复位）')}
         className={`group absolute left-0 top-0 h-full w-2 -ml-1 z-10 ${collapsed ? 'hidden' : 'cursor-col-resize'}`}>
         <div className="w-px h-full mx-auto bg-edge/70 group-hover:bg-gold/60 transition-colors" />
@@ -203,6 +215,18 @@ export function RightRail({
           <IconRailToggle collapsed />
         </button>
         <div className="w-5 h-px bg-edge/60 mt-0.5 mb-1" />
+        {pinnedTab ? (
+          <button key={pinnedTab.key}
+            onClick={() => { onToggleCollapsed?.(false); onActivate?.(pinnedTab.key); }}
+            title={pinnedTab.label}
+            className={`relative w-8 h-8 rounded-md flex items-center justify-center text-[13px] hover:bg-lift/[0.08] ${
+              isPinnedActive ? 'bg-lift/[0.08] text-goldSoft' : 'text-mute/60'}`}>
+            <span>{pinnedTab.icon || '◎'}</span>
+            {Number(pinnedTab.badge) > 0 ? (
+              <span aria-hidden="true" className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-gold" />
+            ) : null}
+          </button>
+        ) : null}
         {(rail?.tabs || []).map((tab) => (
           <button key={tab.key}
             onClick={() => { onToggleCollapsed?.(false); onActivate?.(tab.key); }}
@@ -222,6 +246,22 @@ export function RightRail({
 
       {/* tab 条 */}
       <div className="fc-tab-scroll shrink-0 flex items-stretch gap-0.5 px-1.5 h-9 border-b border-edge/70 overflow-x-auto">
+        {pinnedTab ? (
+          <div key={pinnedTab.key}
+            data-rail-tab
+            data-rail-kind="pinned"
+            data-rail-active={isPinnedActive ? '1' : '0'}
+            onClick={() => onActivate?.(pinnedTab.key)}
+            title={pinnedTab.label}
+            className={`fc-rail-tab group inline-flex items-center gap-1.5 max-w-[190px] shrink-0 cursor-pointer px-2.5 text-[11px] ${
+              isPinnedActive ? 'bg-lift/[0.09] text-goldSoft font-medium' : 'text-mute/75 hover:bg-lift/[0.05] hover:text-ink/90'}`}>
+            <span className="shrink-0 text-[10px] opacity-85">{pinnedTab.icon || '◎'}</span>
+            <span className="truncate">{pinnedTab.label}</span>
+            {Number(pinnedTab.badge) > 0 ? (
+              <span className="shrink-0 rounded-full bg-gold/20 px-1.5 py-0 text-[10px] leading-4 text-goldSoft tabular-nums">{pinnedTab.badge}</span>
+            ) : null}
+          </div>
+        ) : null}
         {(rail?.tabs || []).map((tab) => (
           <div key={tab.key}
             data-rail-tab
@@ -245,7 +285,7 @@ export function RightRail({
             +
           </button>
         ) : null}
-        {(!rail || rail.tabs.length === 0) && (
+        {!pinnedTab && (!rail || rail.tabs.length === 0) && (
           <span className="self-center px-2 text-[11px] text-mute/40">{t('没有打开的面板')}</span>
         )}
         {/* 两个不同操作，各自独立、用分隔线隔开（避免误点）：
@@ -258,21 +298,24 @@ export function RightRail({
             className="w-6 h-6 rounded flex items-center justify-center text-mute/70 hover:bg-lift/[0.08] hover:text-goldSoft">
             <IconRailToggle collapsed={false} />
           </button>
-          <button onClick={() => onClose?.()} title={t('关闭右栏（清空所有标签）')}
-            aria-label={t('关闭右栏')}
-            className="w-6 h-6 rounded flex items-center justify-center text-[11px] text-mute/35 hover:bg-lift/[0.08] hover:text-red-400">
-            ✕
-          </button>
+          {(!pinnedTab || (rail?.tabs?.length || 0) > 0) ? (
+            <button onClick={() => onClose?.()} title={t('关闭右栏（清空所有标签）')}
+              aria-label={t('关闭右栏')}
+              className="w-6 h-6 rounded flex items-center justify-center text-[11px] text-mute/35 hover:bg-lift/[0.08] hover:text-red-400">
+              ✕
+            </button>
+          ) : null}
         </div>
       </div>
 
       {/* 内容区 */}
-      <div className="fc-scroll-pane flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={active?.kind || ''}>
+      <div className="fc-scroll-pane flex-1 min-h-0 flex flex-col" data-rail-body data-rail-active-kind={isPinnedActive ? pinnedTab.key : (active?.kind || '')}>
         {hasBrowser && (
           <BrowserPane key={sessionId} y={y} sessionId={sessionId} visible={browserVisible}
             onPageTitle={onBrowserTitle} onComment={onComment}
             isPanelOwner={isPanelOwner} onClaimPanel={onClaimPanel} />
         )}
+        {isPinnedActive ? pinnedTab.render?.() : null}
         {active?.kind === 'artifact' && (
           <RailArtifactPreview key={JSON.stringify([sessionId, active.key])}
             y={y} path={active.payload.path} sidebarWidth={sidebarWidth} onComment={onComment}

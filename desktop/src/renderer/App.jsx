@@ -1444,19 +1444,30 @@ export default function App() {
   // 都会留下「画面在另一栏」的占位而没人重新认领——用户看着一个活着的浏览器 tab，页面却不见了。
   // 规则：现有归属还有效就保持；否则交给聚焦的那一栏；一栏都不显示浏览器 → 释放。
   useEffect(() => {
-    if (page !== 'chat') return;
+    if (page === 'superagent') {
+      const saSid = superAgent?.sessionId ? String(superAgent.sessionId) : null;
+      if (panelOwner !== saSid) setPanelOwner(saSid);
+      void y?.browserPanelSession?.(saSid);
+      return;
+    }
+    if (page !== 'chat') {
+      if (panelOwner != null) setPanelOwner(null);
+      void y?.browserPanelSession?.(null);
+      return;
+    }
     const showing = [];
     if (mainBrowserShowing) showing.push({ key: 'main', sid: activeId });
     if (splitBrowserShowing) showing.push({ key: 'split', sid: splitId });
     if (!showing.length) {
       if (panelOwner != null) setPanelOwner(null);
+      void y?.browserPanelSession?.(null);
       return;
     }
     const owner = showing.find((s) => String(s.sid) === String(panelOwner))
       || showing.find((s) => (s.key === 'main') === (focusedPane === 'main'))
       || showing[0];
     if (String(panelOwner) !== String(owner.sid)) claimPanel(owner.sid);
-  }, [page, mainBrowserShowing, splitBrowserShowing, activeId, splitId, focusedPane, panelOwner, claimPanel]);
+  }, [page, superAgent?.sessionId, mainBrowserShowing, splitBrowserShowing, activeId, splitId, focusedPane, panelOwner, claimPanel, y]);
 
   // 浏览器首次使用提示（0.38.4）：默认内置浏览器 + 长期保留登录（会写盘）。
   // 这里只做一次告知（不是提问、不打断回合），共享电脑想不写盘可去设置改成一次性。
@@ -2702,6 +2713,7 @@ export default function App() {
             onToggleListen={toggleSuperAgentListen}
             onOpenTaskSession={openTaskSession}
             onRefresh={superAgentModel.refresh}
+            railSidebarWidth={sidebarPx}
             cfg={cfg} setCfg={setCfg} permMode={permMode} setPermMode={setPermMode} skills={skills}
             onGoSettings={() => setPage('settings')}
           />

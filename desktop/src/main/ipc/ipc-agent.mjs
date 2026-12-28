@@ -516,9 +516,14 @@ export function registerAgentIpc({
   const browserUnavailable = { ok: false, error: '浏览器未就绪' };
 
   ipcMain.handle('finalcheck:browser-panel-session', (_e, sessionId = null) => {
-    if (panelSession !== sessionId) {
-      viewHostProvider(panelSession)?.setVisible(false);
-      panelSession = sessionId;
+    const next = sessionId == null || sessionId === '' ? null : String(sessionId);
+    if (panelSession !== next) {
+      panelSession = next;
+      // 切会话 / 切进 Super-Agent / 切进设置页时，强制隐藏其他全部会话的原生 WebContentsView，
+      // 彻底避免旧会话的内置浏览器按旧坐标浮在新页面或 Super-Agent 上方。
+      viewHostModule?.hideAllHosts?.(next == null ? undefined : next);
+    } else if (next == null) {
+      viewHostModule?.hideAllHosts?.();
     }
     return { ok: true };
   });
@@ -537,9 +542,12 @@ export function registerAgentIpc({
 
   ipcMain.handle('finalcheck:rail-visible', async (_e, visible = false, sessionId) => {
     const owner = resolvePanelSession(sessionId);
-    const host = (await loadViewHost())?.hostForSession(owner);
+    const mod = await loadViewHost();
+    const host = mod?.hostForSession(owner);
     if (!host) return browserUnavailable;
-    return host.setVisible(visible === true && owner === panelSession);
+    const show = visible === true && owner === panelSession;
+    if (show) mod?.hideAllHosts?.(owner);
+    return host.setVisible(show);
   });
 
   // 0.37.1：全屏遮罩开关（图片大图 / 重命名 / 确认 / 恢复文件）。

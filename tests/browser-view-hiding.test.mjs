@@ -51,4 +51,8 @@ test('宿主: rect 无效 / 不可见时宁可不显示（避免画到错位置�
   // 0.37.1：加了全屏遮罩条件——遮罩期间原生视图必须藏起来（DOM 遮罩盖不住它）
   assert.match(hostSrc, /const shouldShow = host\.visible && !overlayOpen && Boolean\(host\.rect\) && id === active;/,
     '四者同时成立才显示：面板想显示 + 没有全屏遮罩 + rect + 是活动标签');
+  // 0.43.2：切会话 / 切进 Super-Agent / 切进设置页时，必须强制隐藏其它全部会话的原生 WebContentsView
+  assert.match(hostSrc, /export function hideAllHosts\(/, 'browser-view-host 必须导出 hideAllHosts');
+  assert.match(appSrc, /if \(page === 'superagent'\)/,
+    'App 切到 Super-Agent 页时要把 browserPanelSession 切到总控会话（隐藏旧会话原生浏览器）');
 });

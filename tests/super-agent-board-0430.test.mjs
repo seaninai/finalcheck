@@ -74,7 +74,7 @@ test('mobile: Super-Agent 页在手机网页上对话全屏，按钮拉出看板
   const page = read('desktop/src/renderer/pages/SuperAgentPage.jsx');
   assert.match(page, /const phone = typeof window !== 'undefined' && !!window\.__FC_MOBILE__;/);
   assert.match(page, /\{phone \? \(\s*<button type="button" data-testid="sa-mobile-board-open"/, '手机上顶栏有看板按钮');
-  assert.match(page, /\{!phone \? \(\s*<SuperAgentBoard/, '电脑上仍是右栏');
+  assert.match(page, /\{!phone \? \(\s*<RightRail\b[\s\S]*?pinnedTab=\{pinnedProgressTab\}/, '电脑上走原生右栏（任务进度为固定首 Tab）');
   assert.match(page, /phone && boardOpen \? \(\s*<div data-testid="sa-mobile-board" className="absolute inset-0 z-30/, '手机上按需全屏覆盖');
   assert.match(page, /data-testid="sa-mobile-board-close"/);
   assert.match(page, /<SuperAgentBoard\s+fullWidth hideTitle/, '覆盖层里的看板占满');

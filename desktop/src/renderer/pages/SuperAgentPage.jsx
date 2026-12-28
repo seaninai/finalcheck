@@ -1,6 +1,6 @@
 // Super-Agent 独立整页（page === 'superagent'）：
-//   左列 = 和 Super-Agent 的对话（流式保护 + 单行工具折叠条 + 图片附件 + 自动排队）+ 可展开自动汇报行 + Composer
-//   右列 = SuperAgentBoard（任务进度 + 实时运行会话）
+//   左列 = 仿 Muse 顶中悬浮头像 + 居中宽栏对话（无每条消息左侧重复头像）+ Composer
+//   右列 = 原生 RightRail（「任务进度」作为固定默认 Tab，与内置浏览器 / 产物 / 文件共用，可拖宽可收起，零原生视图穿透）
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n/core.mjs';
 import { useLanguage } from '../i18n/index.jsx';
@@ -8,11 +8,18 @@ import { SA_TEXT, filterSuperAgentChat, isAutoWakeMessage, mergeLiveStreamIntoCh
 import { buildSendHistory } from '../lib/interrupted-digest.mjs';
 import { composeFinalText, hasSendableContent } from '../lib/send-gate.mjs';
 import { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs';
+import { baseName } from '../lib/app-helpers.mjs';
+import {
+  emptyRail, openRailTab, activateRailTab, closeRailTab, patchRailTab,
+  ensureBrowserRailTab, browserRailOpen, openLauncherTab, chooseFromLauncher
+} from '../lib/rail-tabs.mjs';
 import Composer from '../components/Composer.jsx';
 import SuperAgentBoard from '../components/SuperAgentBoard.jsx';
 import { SuperAgentBubble } from '../components/SuperAgentBubble.jsx';
+import { RightRail } from '../chat/RightRail.jsx';
 
 const REFRESH_MS = 15000;
+const SA_PROGRESS_TAB_KEY = 'sa-progress';
 
 /** 主进程 readAgentRunState 返回 { runId, seq, ... }（无 .running 字段），同时兼容 unwrapIpc / 测试假值 */
 function readRunSnapshot(rs) {
@@ -33,7 +40,7 @@ function isSessionRunningError(r) {
 
 export default function SuperAgentPage({
   y, superAgent = null, model, error = '', hasApi = false,
-  onToggleListen, onOpenTaskSession, onRefresh = null,
+  onToggleListen, onOpenTaskSession, onRefresh = null, railSidebarWidth = 212,
   cfg = null, setCfg = null, permMode = 'ask', setPermMode = null, skills = [], onGoSettings = null
 }) {
   useLanguage();
@@ -59,6 +66,17 @@ export default function SuperAgentPage({
   // 手机网页：对话全屏，任务看板按需从右侧拉出（0.43.0；以前两栏并排把对话挤成一条）
   const [boardOpen, setBoardOpen] = useState(false);
   const phone = typeof window !== 'undefined' && !!window.__FC_MOBILE__;
+  const [saRail, setSaRail] = useState(() => ({ ...emptyRail(), activeKey: SA_PROGRESS_TAB_KEY }));
+  const [saRailCollapsed, setSaRailCollapsed] = useState(() => {
+    try { return localStorage.getItem('fc.saRailCollapsed') === '1'; } catch { return false; }
+  });
+  const saRailRef = useRef(saRail);
+  saRailRef.current = saRail;
+  const saRailCollapsedRef = useRef(saRailCollapsed);
+  saRailCollapsedRef.current = saRailCollapsed;
+  useEffect(() => {
+    try { localStorage.setItem('fc.saRailCollapsed', saRailCollapsed ? '1' : '0'); } catch { /* 忽略 */ }
+  }, [saRailCollapsed]);
 
   const saInputRef = useRef(null);
   const saModelMenuRef = useRef(null);
@@ -189,13 +207,23 @@ export default function SuperAgentPage({
     });
   }, [y, sessionId]);
 
-  // 实时事件流（思考 / 工具调用 / 后台唤醒起止：后台唤醒同样展示「正在查看结果」实时动态）
+  // 实时事件流（思考 / 工具调用 / 后台唤醒起止 / Super-Agent 自己打开内置浏览器或产物）
   useEffect(() => {
     if (!y?.onAgentEvent || !sessionId) return undefined;
     return y.onAgentEvent((p) => {
       const sid = p && typeof p === 'object' ? p.sessionId : null;
       const ev = p && typeof p === 'object' ? p.ev : p;
       if (!sid || sid !== sessionId || !ev?.kind) return;
+      if (ev.kind === 'browser-rail-open') {
+        if (browserRailOpen(saRailRef.current, { collapsed: saRailCollapsedRef.current }).expand) setSaRailCollapsed(false);
+        setSaRail((cur) => ensureBrowserRailTab(cur, { tabId: ev.tabId || '', url: ev.url || '' }));
+        return;
+      }
+      if (ev.kind === 'artifact-present' && ev.path) {
+        setSaRailCollapsed(false);
+        setSaRail((cur) => openRailTab(cur, { kind: 'artifact', title: baseName(ev.path), payload: { path: ev.path } }).rail);
+        return;
+      }
       if (ev.kind === 'run-started') {
         if (!pendingRef.current) {
           wakeBusyRef.current = true;
@@ -371,7 +399,17 @@ export default function SuperAgentPage({
     void sendNow(hit);
   };
 
-  const approve = async (card) => {
+  // 独立的浏览器入口打开网页（归属 Super-Agent 会话时自动在它的右栏里开浏览器 Tab）
+  useEffect(() => {
+    if (!y?.onBrowserRailOpen || !sessionId) return undefined;
+    return y.onBrowserRailOpen((p) => {
+      if ((p?.sessionId ?? null) !== sessionId) return;
+      if (browserRailOpen(saRailRef.current, { collapsed: saRailCollapsedRef.current }).expand) setSaRailCollapsed(false);
+      setSaRail((cur) => ensureBrowserRailTab(cur, { tabId: p?.tabId || '', url: p?.url || '' }));
+    });
+  }, [y, sessionId]);
+
+  const approve = useCallback(async (card) => {
     const planId = card?.planId || card?.id || '';
     if (!planId || !y?.superAgent?.approve || approvingId) return;
     setNote('');
@@ -390,9 +428,9 @@ export default function SuperAgentPage({
     } finally {
       if (aliveRef.current) setApprovingId('');
     }
-  };
+  }, [y, approvingId, onRefresh]);
 
-  const complete = async (card) => {
+  const complete = useCallback(async (card) => {
     const planId = card?.planId || card?.id || '';
     if (!planId || !y?.superAgent?.complete || approvingId) return;
     setNote('');
@@ -411,7 +449,56 @@ export default function SuperAgentPage({
     } finally {
       if (aliveRef.current) setApprovingId('');
     }
-  };
+  }, [y, approvingId, onRefresh]);
+
+  const openSaArtifact = useCallback((filePath) => {
+    if (!filePath) return;
+    setSaRailCollapsed(false);
+    setSaRail((cur) => openRailTab(cur, { kind: 'artifact', title: baseName(filePath), payload: { path: filePath } }).rail);
+  }, []);
+
+  const activateSaRailTab = useCallback((key) => {
+    if (key === SA_PROGRESS_TAB_KEY) {
+      setSaRail((cur) => (cur.activeKey === SA_PROGRESS_TAB_KEY ? cur : { ...cur, activeKey: SA_PROGRESS_TAB_KEY }));
+      return;
+    }
+    setSaRail((cur) => activateRailTab(cur, key).rail);
+  }, []);
+
+  const closeSaRailTab = useCallback((key) => {
+    if (key == null) {
+      setSaRail({ ...emptyRail(), activeKey: SA_PROGRESS_TAB_KEY });
+      return;
+    }
+    setSaRail((cur) => {
+      const next = closeRailTab(cur, key).rail;
+      return next.activeKey ? next : { ...next, activeKey: SA_PROGRESS_TAB_KEY };
+    });
+  }, []);
+
+  const updateSaBrowserTitle = useCallback((pageTitle, ownerSessionId = null) => {
+    if (ownerSessionId && ownerSessionId !== sessionId) return;
+    setSaRail((cur) => patchRailTab(cur, 'browser', { payload: { pageTitle } }).rail);
+  }, [sessionId]);
+
+  const handleSaArtifactPage = useCallback((key, n) => {
+    setSaRail((cur) => patchRailTab(cur, key, { payload: { pdfPage: n } }).rail);
+  }, []);
+
+  const saPendingBadge = (model?.counts?.approval || 0) + (model?.counts?.review || 0);
+  const pinnedProgressTab = useMemo(() => ({
+    key: SA_PROGRESS_TAB_KEY,
+    icon: '◎',
+    label: t(SA_TEXT.progressTitle),
+    badge: saPendingBadge,
+    render: () => (
+      <SuperAgentBoard
+        embedded
+        model={model} error={error} approvingId={approvingId}
+        onApprove={approve} onComplete={complete} onOpenTaskSession={onOpenTaskSession}
+      />
+    )
+  }), [model, error, approvingId, approve, complete, onOpenTaskSession, saPendingBadge]);
 
   const shown = useMemo(() => filterSuperAgentChat(messages), [messages]);
   const displayMessages = useMemo(
@@ -432,89 +519,120 @@ export default function SuperAgentPage({
   const anyBusy = pending || wakeBusy;
 
   return (
-    <div data-testid="sa-page" className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-      <div className="shrink-0 flex items-center gap-2.5 px-5 h-14 border-b border-edge/60">
-        {avatar
-          ? <img src={avatar} alt="" className="w-8 h-8 shrink-0 rounded-full object-cover" />
-          : <span aria-hidden="true" className="w-8 h-8 shrink-0 rounded-full flex items-center justify-center bg-gold/[0.14] text-[13px] text-goldSoft">◎</span>}
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[14px] font-medium text-ink/90">{name}</div>
-          <div className="mt-0.5 truncate text-[11px] text-mute/55">
-            {t(SA_TEXT.workspaces, { n: workspaces })}
-          </div>
-        </div>
-        {phone ? (
-          <button type="button" data-testid="sa-mobile-board-open" onClick={() => setBoardOpen(true)}
-            title={t(SA_TEXT.progressTitle)}
-            className="shrink-0 rounded-lg border border-lift/[0.1] px-2.5 py-1.5 text-[11.5px] text-mute/75 hover:text-ink/90 hover:border-lift/[0.18] transition-colors">
-            ☰ {t(SA_TEXT.progressTitle)}
-          </button>
-        ) : null}
-        <label className="shrink-0 flex items-center gap-2 text-[12px] text-mute/70">
-          <span>{t(SA_TEXT.autoWatch)}</span>
-          <button type="button" role="switch" aria-checked={enabled}
-            data-testid="sa-page-switch" onClick={() => onToggleListen?.(!enabled)}
-            title={enabled ? t(SA_TEXT.turnOff) : t(SA_TEXT.turnOn)}
-            className={`relative w-8 h-4 rounded-full transition-colors ${enabled ? 'bg-gold/70' : 'bg-lift/[0.12]'}`}>
-            <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-ink/90 transition-all ${enabled ? 'left-[18px]' : 'left-0.5'}`} />
-          </button>
-        </label>
-      </div>
-
+    <div data-testid="sa-page" className="relative flex-1 min-h-0 flex overflow-hidden">
       {!hasApi ? (
         <div className="flex-1 min-h-0 flex items-center justify-center px-6 text-center text-[12px] leading-relaxed text-mute/50">
           {t(SA_TEXT.dashboardUnavailable)}
         </div>
       ) : (
-        <div className="relative flex-1 min-h-0 flex">
-          <section className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-edge/60">
-            <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 space-y-5">
-              {displayMessages.length === 0 ? (
-                <div className="py-10 text-center text-[12px] leading-relaxed text-mute/50">
-                  {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
-                </div>
-              ) : displayMessages.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} avatar={avatar} />)}
+        <>
+          <section className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+            {/* 仿 Muse 极简顶栏：左侧极淡工作区数，正中悬浮圆形头像 + 名字，右侧自动监听开关 */}
+            <header className="shrink-0 relative min-h-[64px] flex items-center justify-between px-5 py-2 border-b border-edge/35">
+              <div className="min-w-0 text-[11px] text-mute/45 truncate">
+                {t(SA_TEXT.workspaces, { n: workspaces })}
+              </div>
+
+              <div data-testid="sa-top-avatar" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none select-none">
+                {avatar
+                  ? <img src={avatar} alt="" className="w-9 h-9 rounded-full object-cover ring-1 ring-lift/[0.14] shadow-sm" />
+                  : <span aria-hidden="true" className="w-9 h-9 rounded-full flex items-center justify-center bg-gold/[0.14] text-[14px] text-goldSoft ring-1 ring-gold/25">◎</span>}
+                <span className="mt-0.5 max-w-[160px] truncate text-[11.5px] font-medium leading-tight text-ink/85">{name}</span>
+              </div>
+
+              <div className="shrink-0 flex items-center gap-2.5">
+                {phone ? (
+                  <button type="button" data-testid="sa-mobile-board-open" onClick={() => setBoardOpen(true)}
+                    title={t(SA_TEXT.progressTitle)}
+                    className="shrink-0 rounded-lg border border-lift/[0.1] px-2.5 py-1.5 text-[11.5px] text-mute/75 hover:text-ink/90 hover:border-lift/[0.18] transition-colors">
+                    ☰ {t(SA_TEXT.progressTitle)}
+                  </button>
+                ) : null}
+                <label className="shrink-0 flex items-center gap-2 text-[11.5px] text-mute/65 cursor-pointer">
+                  <span>{t(SA_TEXT.autoWatch)}</span>
+                  <button type="button" role="switch" aria-checked={enabled}
+                    data-testid="sa-page-switch" onClick={() => onToggleListen?.(!enabled)}
+                    title={enabled ? t(SA_TEXT.turnOff) : t(SA_TEXT.turnOn)}
+                    className={`relative w-8 h-4 rounded-full transition-colors ${enabled ? 'bg-gold/70' : 'bg-lift/[0.12]'}`}>
+                    <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-ink/90 transition-all ${enabled ? 'left-[18px]' : 'left-0.5'}`} />
+                  </button>
+                </label>
+              </div>
+            </header>
+
+            <div ref={ledRef} data-testid="sa-chat" className="flex-1 min-h-0 overflow-y-auto px-5 pt-5 pb-6">
+              <div className="max-w-[780px] mx-auto w-full space-y-5">
+                {displayMessages.length === 0 ? (
+                  <div className="py-12 text-center text-[12px] leading-relaxed text-mute/50">
+                    {sessionId ? t(SA_TEXT.emptyChat) : t(SA_TEXT.noSessionHint)}
+                  </div>
+                ) : displayMessages.map((m, i) => <SuperAgentBubble key={`${m.id || m.role}-${i}`} y={y} message={m} />)}
+              </div>
             </div>
 
             {wakeBusy && !pending && wakeStream?.autoReport ? (
-              <div data-testid="sa-wake-busy" className="shrink-0 px-5 pb-1 flex items-center gap-1.5 text-[11px] text-goldSoft/80">
-                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-pulse" />
-                <span>{t(SA_TEXT.wakeBusyHint)}</span>
+              <div data-testid="sa-wake-busy" className="shrink-0 px-5 pb-1">
+                <div className="max-w-[780px] mx-auto flex items-center gap-1.5 text-[11px] text-goldSoft/80">
+                  <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-goldSoft animate-pulse" />
+                  <span>{t(SA_TEXT.wakeBusyHint)}</span>
+                </div>
               </div>
             ) : null}
 
-            {note ? <div role="status" className="shrink-0 px-5 pb-1 text-[11px] text-goldSoft">{note}</div> : null}
+            {note ? (
+              <div role="status" className="shrink-0 px-5 pb-1">
+                <div className="max-w-[780px] mx-auto text-[11px] text-goldSoft">{note}</div>
+              </div>
+            ) : null}
 
-            <Composer
-              y={y} input={input} setInput={setInput} attachments={attachments} setAttachments={setAttachments}
-              comments={[]} onRemoveComment={null}
-              pastedBlocks={pastedBlocks} setPastedBlocks={setPastedBlocks}
-              editing={null} dragging={dragging} busy={anyBusy} stopping={false} steering={false} compacting={false}
-              onToggleEditRestore={() => {}}
-              planMode={planMode} onTogglePlan={() => setPlanMode((v) => !v)}
-              approval={null} approvalSessionTitle="" queueItems={queueItems} menu={menu} providerMenu={providerMenu}
-              permMode={permMode} ctxStats={null} skills={skills} cfg={cfg} sessCfg={sessCfg}
-              effortPos={effortPos} activeId={sessionId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
-              onNotice={(msg) => setNote(String(msg || ''))}
-              inputRef={saInputRef} modelMenuRef={saModelMenuRef}
-              setDragging={setDragging} setMenu={setMenu} setProviderMenu={setProviderMenu} setEffortPos={setEffortPos}
-              setSessCfg={setSessCfg} setCfg={setCfg || (() => {})} setPermMode={setPermMode || (() => {})}
-              cancelEdit={() => {}} chooseSlash={chooseSlash} decideApproval={() => {}}
-              moveQueueItemToInput={moveQueueItemToInput}
-              removeQueueItem={removeQueueItem} sendQueueItemNow={sendQueueItemNow}
-              queueHeld={queueItems.length > 0 && held}
-              send={() => void send()} stop={stop}
-              onGoSettings={onGoSettings || (() => {})}
-            />
+            <div className="shrink-0 max-w-[820px] mx-auto w-full">
+              <Composer
+                y={y} input={input} setInput={setInput} attachments={attachments} setAttachments={setAttachments}
+                comments={[]} onRemoveComment={null}
+                pastedBlocks={pastedBlocks} setPastedBlocks={setPastedBlocks}
+                editing={null} dragging={dragging} busy={anyBusy} stopping={false} steering={false} compacting={false}
+                onToggleEditRestore={() => {}}
+                planMode={planMode} onTogglePlan={() => setPlanMode((v) => !v)}
+                approval={null} approvalSessionTitle="" queueItems={queueItems} menu={menu} providerMenu={providerMenu}
+                permMode={permMode} ctxStats={null} skills={skills} cfg={cfg} sessCfg={sessCfg}
+                effortPos={effortPos} activeId={sessionId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
+                onNotice={(msg) => setNote(String(msg || ''))}
+                inputRef={saInputRef} modelMenuRef={saModelMenuRef}
+                setDragging={setDragging} setMenu={setMenu} setProviderMenu={setProviderMenu} setEffortPos={setEffortPos}
+                setSessCfg={setSessCfg} setCfg={setCfg || (() => {})} setPermMode={setPermMode || (() => {})}
+                cancelEdit={() => {}} chooseSlash={chooseSlash} decideApproval={() => {}}
+                moveQueueItemToInput={moveQueueItemToInput}
+                removeQueueItem={removeQueueItem} sendQueueItemNow={sendQueueItemNow}
+                queueHeld={queueItems.length > 0 && held}
+                send={() => void send()} stop={stop}
+                onGoSettings={onGoSettings || (() => {})}
+              />
+            </div>
           </section>
 
           {!phone ? (
-            <SuperAgentBoard
-              model={model} error={error} approvingId={approvingId}
-              onApprove={approve} onComplete={complete} onOpenTaskSession={onOpenTaskSession}
+            <RightRail
+              rail={saRail}
+              pinnedTab={pinnedProgressTab}
+              defaultWidth={380}
+              widthStorageKey="fc.saRailWidth"
+              collapsed={saRailCollapsed}
+              onToggleCollapsed={setSaRailCollapsed}
+              sidebarWidth={railSidebarWidth}
+              y={y}
+              sessionId={sessionId}
+              isPanelOwner
+              onActivate={activateSaRailTab}
+              onBrowserTitle={updateSaBrowserTitle}
+              onCloseTab={closeSaRailTab}
+              onClose={() => closeSaRailTab(null)}
+              onNewTab={() => setSaRail((cur) => openLauncherTab(cur))}
+              onChooseLaunch={(kind) => setSaRail((cur) => chooseFromLauncher(cur, { kind }))}
+              onOpenFile={openSaArtifact}
+              onArtifactPage={handleSaArtifactPage}
             />
           ) : null}
-        </div>
+        </>
       )}
 
       {/* 手机：看板按需盖住**整页**（含顶栏）。以前只盖正文区，顶栏还露在上面，

@@ -176,7 +176,7 @@ function GroupTitle({ children, count, onClick = null, expanded = false, action 
   );
 }
 
-export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession, fullWidth = false, hideTitle = false }) {
+export default function SuperAgentBoard({ model, error = '', approvingId = '', onApprove, onComplete, onOpenTaskSession, fullWidth = false, hideTitle = false, embedded = false }) {
   useLanguage();
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false); // 最近完成默认折叠，不堆在右栏
@@ -202,15 +202,8 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
     setCompletedOpen(false);
   };
 
-  return (
-    <aside className={`${fullWidth ? 'w-full' : 'w-[340px] shrink-0'} flex flex-col min-h-0`}>
-      {hideTitle ? null : (
-        <div className="shrink-0 flex items-center gap-2 px-4 pt-4 pb-2">
-          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</h3>
-        </div>
-      )}
-
-      <div data-testid="sa-progress" className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
+  const body = (
+    <div data-testid="sa-progress" className={`flex-1 min-h-0 overflow-y-auto px-4 pb-4 ${embedded ? 'pt-3' : ''}`}>
         {error ? (
           <div role="alert" className="mb-2 rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-300">
             {t(SA_TEXT.dashboardLoadFailed, { msg: error })}
@@ -333,6 +326,18 @@ export default function SuperAgentBoard({ model, error = '', approvingId = '', o
           </>
         )}
       </div>
+  );
+
+  if (embedded) return <div className="flex-1 min-h-0 flex flex-col">{body}</div>;
+
+  return (
+    <aside className={`${fullWidth ? 'w-full' : 'w-[340px] shrink-0'} flex flex-col min-h-0`}>
+      {hideTitle ? null : (
+        <div className="shrink-0 flex items-center gap-2 px-4 pt-4 pb-2">
+          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink/90">{t(SA_TEXT.progressTitle)}</h3>
+        </div>
+      )}
+      {body}
     </aside>
   );
 }

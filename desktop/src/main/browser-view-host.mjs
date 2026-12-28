@@ -66,6 +66,15 @@ export function clearAllTabs() {
   for (const host of hosts.values()) host.clearTabs();
 }
 
+/** 隐藏除 exceptSessionId 外的所有原生浏览器宿主（未传或传 null 时全藏），防止旧会话视图浮在其它页面上方 */
+export function hideAllHosts(exceptSessionId = undefined) {
+  const keep = exceptSessionId === undefined ? undefined : (exceptSessionId == null ? null : String(exceptSessionId));
+  for (const [key, host] of hosts) {
+    if (keep !== undefined && key === keep) continue;
+    host.setVisible(false);
+  }
+}
+
 /**
  * 0.37.1：全屏 DOM 遮罩开关。打开时把内嵌浏览器全部藏起来（原生视图盖在渲染层上面，遮罩挡不住它）；
  * 关闭时按各宿主原来的「想不想显示」恢复。幂等：标志没变也重算一次（代价只是一次可见性比较）。
