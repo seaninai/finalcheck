@@ -484,14 +484,17 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
     scale: rect.width / width,
     windowSource: level,
     windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    targetHwnd: target.hwnd,
+    targetProcess: target.process ?? null,
+    targetTitle: target.title ?? '',
     region: null,
     source: { id: windowSourceId(target.hwnd), name: target.title ?? '' },
     foreground: brief(foreground),
     virtualScreen: after.virtualScreen ?? null,
-    note: `已用窗口自身捕获（${level === 'winapp' ? 'winapp CLI' : 'WGC 窗口 thumbnail'}）看清全貌；` +
+    note: `已用窗口自身捕获（${level === 'winapp' ? 'winapp CLI' : 'WGC 窗口 thumbnail'}）看清全貌（目标窗口 hwnd=${target.hwnd}，${target.process ?? ''}「${target.title ?? ''}」）；` +
       (canAct
         ? '被遮挡时：UIA 富应用可用无障碍接口直接点中（不依赖像素可见性），其它应用仍拒绝并点名遮挡窗。'
-        : '动手前需将目标切到前台。被遮挡时：UIA 富应用可用无障碍接口直接点中，其它应用仍会被拒绝并点名遮挡窗。')
+        : `目标窗口当前不在前台，请直接调用 computer_action { action: "focus", hwnd: ${target.hwnd} } 切到前台（不要再用 run_command 查进程或句柄）。被遮挡时：UIA 富应用可用无障碍接口直接点中，其它应用仍会被拒绝并点名遮挡窗。`)
   };
 }
 
@@ -531,6 +534,8 @@ function foregroundGuard(foreground) {
   return { hwnd: foreground.hwnd, pid: foreground.pid, title: foreground.title, windowBounds: foreground.bounds };
 }
 
+const isSelfProcess = (fg) => Boolean(fg && Number(fg.pid) > 0 && Number(fg.pid) === process.pid);
+
 async function performFocus(params, foreground) {
   const hwnd = Number(params.hwnd);
   if (!Number.isSafeInteger(hwnd) || hwnd <= 0) return { ok: false, error: 'focus 需要有效的目标窗口句柄。' };
@@ -541,14 +546,28 @@ async function performFocus(params, foreground) {
   const blocked = checkPolicy(target, 'focus');
   if (blocked) return blocked;
   if (target.tier === 'read') return deny('tier', '当前目标窗口属于只读级别。', target);
-  const currentBlocked = checkPolicy(foreground, 'focus');
-  if (currentBlocked) return currentBlocked;
+  // 当前前台如果是 FinalCheck 自身（用户刚在 FinalCheck 里发出操作指令），离开自身切向已授权目标不需要再让用户给 FinalCheck 授权；
+  // 当前前台若是其它第三方应用，仍按原策略要求前台授权，防止越权抢走其它窗口。
+  if (!isSelfProcess(foreground)) {
+    const currentBlocked = checkPolicy(foreground, 'focus');
+    if (currentBlocked) return currentBlocked;
+  }
 
   latestScreenshot = null;
-  const result = await input.focusWindow(hwnd, { target, guard: foregroundGuard(foreground) });
+  let result = await input.focusWindow(hwnd, { target, guard: foregroundGuard(foreground) }) || { ok: false, becameForeground: false };
+  // Windows 跨进程前台锁：后台 helper 进程裸调 SetForegroundWindow 常被系统拦截返回 false。
+  // 前台与目标都已通过授权校验后，复检目标窗口未被替换，再走跨进程交接路径（ShowWindow(SW_RESTORE) + AttachThreadInput + SetForegroundWindow）。
+  if (!result.ok || !result.becameForeground) {
+    const recheck = await input.windowInfo(hwnd).catch(() => null);
+    if (recheck && sameWindow(recheck, target)) {
+      result = await input.focusWindow(hwnd, { target, guard: null }) || { ok: false, becameForeground: false };
+    }
+  }
   if (!result.ok || !result.becameForeground) {
     return { ok: false, deniedBy: 'foreground-mismatch', error: 'Windows 未能将目标窗口切到前台。请手动切换后重新截图。' };
   }
+  // 切窗成功立即进入 CU 模式（主窗迷你化让路 + 预热实时帧流），后续动作直接享受高速回看
+  setCuMode(true);
   return actionResult('focus', target);
 }
 
@@ -620,9 +639,10 @@ async function runAction(action, params) {
   if (!state.ok) return { ok: false, error: state.reason };
   let foreground = state.foreground;
   if (!foreground) return deny('foreground-mismatch', '无法确认前台窗口。请重新截图。');
+  // focus 在 performFocus 内同时校验目标窗口与（非 FinalCheck 自身时的）当前前台，避免「从 FinalCheck 切去微信还要给 FinalCheck 授权」
+  if (action === 'focus') return performFocus(params, foreground);
   const blocked = checkPolicy(foreground, action);
   if (blocked) return blocked;
-  if (action === 'focus') return performFocus(params, foreground);
 
   if (!matchesProcess(foreground.process, params.expectProcess)) {
     return deny('foreground-mismatch', `前台进程是「${foreground.process}」，与指定进程「${params.expectProcess}」不匹配。`, foreground);

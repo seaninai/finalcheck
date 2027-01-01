@@ -103,6 +103,7 @@ export function registerComputerUseTools({
       region: r.region ?? null,
       windowRect: r.windowRect ?? null,
       windowSource: r.windowSource ?? null,
+      ...(r.targetHwnd ? { hwnd: r.targetHwnd } : {}),
       screenshot_id: canAct ? r.screenshotId : null,
       canAct,
       observationOnlyReason: r.observationOnlyReason,

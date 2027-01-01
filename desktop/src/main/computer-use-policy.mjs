@@ -90,14 +90,38 @@ function tierReason(tier, what) {
  * 逐应用授权台账（CC 的 request_access 等价物）。
  * 内存态即可：FC 的进程生命周期内有效，重启要重新授权（CC 也是每会话重新请求）。
  */
+const APP_ALIAS_GROUPS = [
+  ['微信', 'weixin', 'wechat'],
+  ['企业微信', 'wxwork'],
+  ['钉钉', 'dingtalk'],
+  ['飞书', 'feishu', 'lark'],
+  ['记事本', 'notepad'],
+  ['计算器', 'calc', 'calculator', 'calculatorapp'],
+  ['word', 'winword'],
+  ['powerpoint', 'ppt', 'powerpnt']
+];
+const APP_ALIAS_MAP = new Map();
+for (const group of APP_ALIAS_GROUPS) {
+  for (const name of group) APP_ALIAS_MAP.set(name, group);
+}
+const stripExe = (name) => String(name || '').toLowerCase().trim().replace(/\.exe$/i, '');
+
 export class AccessLedger {
   constructor() {
     this.granted = new Set(); // 小写进程名
   }
   isGranted(processName) {
-    const p = String(processName || '').toLowerCase().trim();
-    if (!p) return false;
-    return this.granted.has(p);
+    const raw = String(processName || '').toLowerCase().trim();
+    const base = stripExe(raw);
+    if (!base) return false;
+    if (this.granted.has(raw) || this.granted.has(base) || this.granted.has(`${base}.exe`)) return true;
+    const aliases = APP_ALIAS_MAP.get(base);
+    if (aliases) {
+      for (const a of aliases) {
+        if (this.granted.has(a) || this.granted.has(`${a}.exe`)) return true;
+      }
+    }
+    return false;
   }
   grant(processNames) {
     const names = Array.isArray(processNames) ? processNames : [processNames];

@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.1] - 2027-01-02
+
+### Fixed
+
+- Fixed switching focus from FinalCheck to a background desktop app (such as WeChat) being blocked by the Windows foreground lock or unnecessarily asking to authorize FinalCheck itself.
+- Fixed window screenshots omitting the target window handle so the agent can now focus background windows directly without extra process lookup commands and immediately activate the live vision stream.
+- Fixed localized app grants (such as Chinese app names or `.exe` suffixes) failing to match the underlying Windows process name during desktop automation.
+
 ## [0.45.0] - 2027-01-02
 
 ### Added
