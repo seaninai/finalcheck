@@ -148,11 +148,11 @@ export function isExecutionProgressReply(message, reply) {
   return answer.length <= 420 && !COMPLETE_OR_WAITING.test(answer) && (PROGRESS_ONLY.test(answer) || announcesNext || planTail);
 }
 
-const DESKTOP_TARGET = /操控(?:电脑|桌面)|(?:电脑|桌面)(?:的)?(?:软件|应用|程序|客户端|窗口)|(?:桌面|电脑)(?:上|屏幕)|(?:桌面|电脑)本身|(?:电脑|桌面|整个)屏幕|(?:鼠标|键盘|任务栏|开始菜单)|(?:微信|企业微信|钉钉|飞书|记事本|计算器|资源管理器|文件管理器|剪映|远程桌面)|\b(?:word|excel|wps|powerpoint|notepad|calculator|photoshop|outlook|wechat|qq|desktop|mouse|keyboard|taskbar)\b/i;
-const DESKTOP_ACTION = /操控|操作|控制|打开|启动|切换|点击|点(?:一下|开|选)|拖动|输入|键入|截(?:个)?屏|(?:发送|发个?|回复)消息|加粗|关闭|最小化|\b(?:open|launch|click|type|press|control|use|screenshot|close|focus)\b/i;
+const DESKTOP_TARGET = /操控(?:电脑|桌面)|(?:电脑|桌面)(?:的)?(?:软件|应用|程序|客户端|窗口)|(?:桌面|电脑)(?:上|屏幕)|(?:桌面|电脑)本身|(?:电脑|桌面|整个)屏幕|(?:鼠标|键盘|任务栏|开始菜单)|(?:微信|企业微信|钉钉|飞书|记事本|计算器|画图|资源管理器|文件管理器|剪映|远程桌面)|\b(?:word|excel|wps|powerpoint|notepad|calculator|mspaint|paint|photoshop|outlook|wechat|qq|desktop|mouse|keyboard|taskbar)\b/i;
+const DESKTOP_ACTION = /操控|操作|控制|打开|启动|切换|点击|点(?:一下|开|选)|拖动|画(?:个|一|图|画)?|输入|键入|截(?:个)?屏|(?:发送|发个?|回复)消息|加粗|关闭|最小化|\b(?:open|launch|click|type|press|control|use|draw|paint|screenshot|close|focus)\b/i;
 const DESKTOP_DENIAL = /(?:别|不要|无需|不用|不需要|禁止|停止|取消)(?:实际|再|去|使用)?(?:操控|操作|控制|截屏|截图|点击|打开|启动|关闭|最小化|打字|输入|拖动|发消息)|\b(?:do not|don't|stop|no)\s+(?:using|use|control|operate|click|touch|open|launch|type|close|press|focus|screenshot)\b/i;
 const DESKTOP_REFERENCE = /(?:浏览器|网页|网页版|文档|公式|语法|格式|示例|Markdown|代码|\b(?:browser|page|formula|syntax|example)\b)/i;
-const CONTINUE_DESKTOP = /^(?:请|那就|好[,， ]*)?(?:继续(?:吧|操作|操控|上一步)?|接着(?:操作|做)|continue|go ahead)[。！!. ]*$/i;
+const CONTINUE_DESKTOP = /^(?:请|那就|好[,， ]*|你现在)?(?:继续(?:吧|操作|操控|上一步)?|接着(?:操作|做)|再试一次|重试(?:一下)?|再来一次|再点一次|continue|go ahead|try again|retry)/i;
 
 function directlyRequestsDesktop(message) {
   if (!message || message.source) return '';

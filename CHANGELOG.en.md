@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.2] - 2027-01-02
+
+### Improved
+
+- Enabled unrestricted desktop automation by default in the desktop app, removing app permission popups, read/click tier blocks, strict keyword intent denials (such as retry prompts), and screenshot quota caps.
+- Routed foreground window screenshots through the persistent 1:1 native-resolution fast capture path (~40 ms instead of ~1.5 s cold window capture) for crisper UI targets and faster turns.
+
+### Fixed
+
+- Fixed AI-sent `Escape` keypresses (for dismissing popups or snipping overlays) being intercepted by FinalCheck's global Escape stop shortcut; manual user `ESC` still stops automation immediately.
+
 ## [0.45.1] - 2027-01-02
 
 ### Fixed

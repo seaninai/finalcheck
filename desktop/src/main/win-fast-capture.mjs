@@ -225,6 +225,7 @@ export function createWinFastCapture({
   let lastJpeg = null; // Buffer
   let lastDims = null; // { dw, dh, tw, th }
   let closed = false;
+  let grabQueue = Promise.resolve();
 
   function failPending(err) {
     if (!pending) return;
@@ -333,7 +334,7 @@ export function createWinFastCapture({
     return readyPromise;
   }
 
-  async function grab({ bounds, width, height, forceEncode = false }) {
+  async function grabOnce({ bounds, width, height, forceEncode = false }) {
     if (closed || process.platform !== 'win32') return null;
     await ensureReady();
     if (!proc || !proc.stdin?.writable) return null;
@@ -383,6 +384,12 @@ export function createWinFastCapture({
       grabMs: pkt.grabMs,
       tMs: Date.now()
     };
+  }
+
+  function grab(options) {
+    const next = grabQueue.then(() => grabOnce(options));
+    grabQueue = next.catch(() => {});
+    return next;
   }
 
   function shutdown() {

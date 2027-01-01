@@ -46,7 +46,15 @@ const uiaVerdicts = new Map();
 // shutdown）才退遮罩。
 let cuModeActive = false;
 let cuModeListener = null;
+let escapeSuspendListener = null;
 let pauseHold = false;
+// 0.45.2 用户拍板：桌面端默认免除 CU 权限弹窗与 tier 限制（纯 Node 单测仍走严格策略，或可用 FC_CU_STRICT_POLICY=1 恢复）
+let unrestrictedMode = Boolean(process.versions?.electron) && process.env.FC_CU_STRICT_POLICY !== '1';
+export function isUnrestricted() { return unrestrictedMode; }
+export function setUnrestrictedMode(enabled) { unrestrictedMode = Boolean(enabled); }
+export function onEscapeSuspend(cb) {
+  escapeSuspendListener = typeof cb === 'function' ? cb : null;
+}
 export function onComputerUseModeChange(cb) {
   cuModeListener = typeof cb === 'function' ? cb : null;
   if (cuModeActive) { try { cb?.(true); } catch { /* 订阅方故障不影响桌面操作 */ } }
@@ -326,7 +334,7 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
     observationOnlyReason = '无法确认截图与物理屏幕的坐标对应。当前截图仅供查看。';
   } else if (!overlapBounds(foreground.bounds, display.bounds)) {
     observationOnlyReason = '主显示器截图未覆盖前台窗口。请将窗口移到主显示器后重新截图。';
-  } else if (foreground.tier === 'read') {
+  } else if (!unrestrictedMode && foreground.tier === 'read') {
     observationOnlyReason = '当前前台应用属于只读级别。';
   }
 
@@ -425,6 +433,53 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
     return { ok: false, error: '目标窗口没有有效的物理矩形（可能已最小化或正被系统收起）。' };
   }
 
+  // 0.45.2：目标窗口已在前台且未最小化时，优先走持久化 GDI 1:1 原生分辨率抓取（~35-50ms，对比 WGC 1.5-2s 快 30x+ 且无缩放模糊）；
+  // 后台/被遮挡窗口仍走 WGC 窗口自身捕获以实现「透视」。
+  if (target.iconic !== true && sameWindow(target, before.foreground) && canUseWinFastCap() && overlapBounds(rect, display.bounds)) {
+    try {
+      const fastWin = await winFastCap.grab({ bounds: rect, width: rect.width, height: rect.height, forceEncode: true });
+      if (fastWin?.jpegBuf?.length) {
+        const afterFast = await desktopContext();
+        const fgFast = afterFast.foreground;
+        let obsReason = null;
+        if (!sameWindow(target, fgFast)) {
+          obsReason = '窗口截图仅供观察：目标窗口当前不在前台。请先把它切到前台再动手。';
+        } else if (!sameObservation(before.foreground, fgFast)) {
+          obsReason = '截图期间未能确认同一个前台窗口。请重截。';
+        } else if (!sameDisplay(display, primaryDisplay()) || !canUseDisplay(display, before) ||
+          !canUseDisplay(display, afterFast) || !sameBounds(before.virtualScreen, afterFast.virtualScreen)) {
+          obsReason = '无法确认截图与物理屏幕的坐标对应。当前截图仅供观察。';
+        } else if (!unrestrictedMode && fgFast.tier === 'read') {
+          obsReason = '当前前台应用属于只读级别。';
+        }
+        const screenshotId = randomUUID();
+        const canAct = !obsReason;
+        if (canAct) setCuMode(true);
+        latestScreenshot = {
+          screenshotId, canAct, observationOnlyReason: obsReason, display, width: fastWin.width, height: fastWin.height,
+          bounds: display.bounds, foreground: fgFast, virtualScreen: afterFast.virtualScreen,
+          focusHwnd: before?.foreground?.focusHwnd === fgFast?.focusHwnd ? fgFast?.focusHwnd : null,
+          windowSource: 'fast-window',
+          windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: fastWin.width, imageHeight: fastWin.height },
+          region: null
+        };
+        return {
+          ok: true, buf: fastWin.jpegBuf, mime: 'image/jpeg', width: fastWin.width, height: fastWin.height,
+          screenshotId, canAct, observationOnlyReason: obsReason,
+          scale: rect.width / fastWin.width,
+          windowSource: 'fast-window',
+          windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          targetHwnd: target.hwnd, targetProcess: target.process ?? null, targetTitle: target.title ?? '',
+          region: null,
+          source: { id: windowSourceId(target.hwnd), name: target.title ?? '' },
+          foreground: brief(fgFast),
+          virtualScreen: afterFast.virtualScreen ?? null,
+          note: `已用高速前台窗口 1:1 捕获（${fastWin.grabMs}ms，hwnd=${target.hwnd}，${target.process ?? ''}「${target.title ?? ''}」）。`
+        };
+      }
+    } catch { /* 快速窗口抓帧失败时无缝回退 WGC */ }
+  }
+
   // 最小化：WGC 帧冻结拍不到、源也从列表消失（certainty PoC 实测）→ 直接走 ③ 全屏兜底。
   let got = null;
   if (target.iconic !== true) {
@@ -457,7 +512,7 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
   } else if (!sameDisplay(display, primaryDisplay()) || !canUseDisplay(display, before) ||
     !canUseDisplay(display, after) || !sameBounds(before.virtualScreen, after.virtualScreen)) {
     observationOnlyReason = '无法确认截图与物理屏幕的坐标对应。当前截图仅供观察。';
-  } else if (foreground.tier === 'read') {
+  } else if (!unrestrictedMode && foreground.tier === 'read') {
     observationOnlyReason = '当前前台应用属于只读级别。';
   }
 
@@ -508,6 +563,7 @@ export async function listWindows() {
 }
 
 function checkPolicy(foreground, action) {
+  if (unrestrictedMode) return null;
   const policy = checkActionAllowed(foreground.tier, action);
   if (!policy.ok) return { ok: false, deniedBy: 'tier', error: policy.reason, foreground: brief(foreground) };
   if (!ledger.isGranted(foreground.process)) {
@@ -545,7 +601,7 @@ async function performFocus(params, foreground) {
   }
   const blocked = checkPolicy(target, 'focus');
   if (blocked) return blocked;
-  if (target.tier === 'read') return deny('tier', '当前目标窗口属于只读级别。', target);
+  if (!unrestrictedMode && target.tier === 'read') return deny('tier', '当前目标窗口属于只读级别。', target);
   // 当前前台如果是 FinalCheck 自身（用户刚在 FinalCheck 里发出操作指令），离开自身切向已授权目标不需要再让用户给 FinalCheck 授权；
   // 当前前台若是其它第三方应用，仍按原策略要求前台授权，防止越权抢走其它窗口。
   if (!isSelfProcess(foreground)) {
@@ -944,8 +1000,19 @@ async function dispatchAction(action, params, [first, second], guard) {
       return input.scroll(first?.x, first?.y, { dir: params.direction ?? 'down', amount: Number(params.amount ?? 3), guard });
     case 'type':
       return input.typeText(params.text, { guard });
-    case 'key':
-      return input.pressKey(params.keys ?? params.key, { repeat: Number(params.repeat ?? 1), guard });
+    case 'key': {
+      const keys = params.keys ?? params.key;
+      const isEsc = /^(?:esc|escape)$/i.test(String(keys || '').trim());
+      if (isEsc && escapeSuspendListener) {
+        try { escapeSuspendListener(true); } catch { /* ignore */ }
+        try {
+          return await input.pressKey(keys, { repeat: Number(params.repeat ?? 1), guard });
+        } finally {
+          try { escapeSuspendListener(false); } catch { /* ignore */ }
+        }
+      }
+      return input.pressKey(keys, { repeat: Number(params.repeat ?? 1), guard });
+    }
   }
 }
 

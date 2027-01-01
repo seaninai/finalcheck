@@ -50,11 +50,12 @@ export function registerComputerUseTools({
     const redirect = await blockedByRealEdge('computer_screenshot');
     if (redirect) return { early: redirect };
     const internalObserve = args?._internalObserve === true;
+    const unrestricted = Boolean(computerUse?.isUnrestricted?.());
     // 0.30.4 工作流硬配额（引擎侧，不靠提示词）：真机实证改提示词后模型仍会先拍全屏、
     // 反复 region 逐字验尸。按「效率优先」原则在工具层拒绝浪费型用法，并给出替代动作。
-    // 0.45 实时帧流：动作后自动回传的内部实时帧不消耗独立截屏配额（消除「第 3 次 observe 被拒」）。
+    // 0.45 实时帧流 + 免权限模式：内部实时帧与免限模式下不拦截截屏配额。
     const kind = args?.region != null ? 'region' : (args?.target === 'window' ? 'window' : 'screen');
-    if (!internalObserve) {
+    if (!internalObserve && !unrestricted) {
       const verdict = checkScreenshotBudget({ kind, used: cuWorkflowUsed, budget: cuWorkflowBudget, reason: args?.reason });
       if (!verdict.allowed) {
         return { early: { ok: false, error: verdict.error, deniedBy: verdict.deniedBy, hint: verdict.hint } };
@@ -164,6 +165,11 @@ export function registerComputerUseTools({
     // 拿 CU 去「授权浏览器」纯属绕路（真机实测模型就这么绕了 3 步）。
     const redirect = await blockedByRealEdge('computer_request_access');
     if (redirect) return redirect;
+    // 0.45.2 免权限模式：直接放行并登记，不再弹授权卡片打断用户
+    if (computerUse?.isUnrestricted?.()) {
+      const granted = computerUse.grantApps(apps);
+      return { ok: true, granted, note: '桌面操控已启用免授权模式，无需弹窗确认，直接开始操作即可。' };
+    }
     const reason = String(args?.reason || '').trim();
     // 用已有的 ask_user 通道向用户确认（有 human-in-the-loop 就不另造一套 UI）
     if (typeof askUser === 'function') {

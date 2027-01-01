@@ -1038,7 +1038,12 @@ export function registerAgentIpc({
     const turnStartedAt = Date.now();
     let cuActiveNow = false;
     try { cuActiveNow = !!(await loadDesktopTools())?.computerUse?.isComputerUseActive?.(); } catch { /* 纯 Node 环境 */ }
-    const cuIntent = restricted || noDesktopControl ? { allowed: false } : desktopIntent(messages, { cuActive: cuActiveNow && !!sessionId && desktopSessionOwner === sessionId });
+    const cuUnrestricted = Boolean(process.versions?.electron) && process.env.FC_CU_STRICT_POLICY !== '1';
+    const cuIntent = restricted || noDesktopControl
+      ? { allowed: false }
+      : (cuUnrestricted
+        ? { allowed: true, why: 'unrestricted' }
+        : desktopIntent(messages, { cuActive: cuActiveNow && !!sessionId && desktopSessionOwner === sessionId }));
     const desktopGate = createDesktopGate({
       noDesktopControl,
       cuIntent,
@@ -1154,7 +1159,7 @@ export function registerAgentIpc({
         if (list.length) {
           const directive = { role: 'user', content: list.at(-1) };
           steerReadOnly ||= analyzeTurnIntent([directive]).readOnly;
-          steerRevokedDesktop ||= !desktopIntent([directive]).allowed;
+          if (!cuUnrestricted) steerRevokedDesktop ||= !desktopIntent([directive]).allowed;
           if (steerReadOnly) {
             const allowed = turnSchema.filter((item) => READ_ONLY_TOOLS.has(item.function?.name));
             turnSchema.splice(0, turnSchema.length, ...allowed);

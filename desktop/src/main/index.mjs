@@ -262,6 +262,14 @@ function injectCuBanner() {
   })()`).catch(() => { /* 渲染层未就绪：cuModeOn 期间 did-finish-load 会重注入 */ });
 }
 
+function registerCuEscapeShortcut() {
+  try {
+    globalShortcut.register('Escape', () => {
+      try { win?.webContents.executeJavaScript('window.finalcheck&&window.finalcheck.cuStop&&window.finalcheck.cuStop()').catch(() => {}); } catch { /* ignore */ }
+    });
+  } catch { /* 注册失败不影响 CU 本体 */ }
+}
+
 function enterCuMode() {
   try {
     if (process.env.FINALCHECK_WINDOW_BG === '1') return; // 后台驱动模式：不建遮罩、不动窗口
@@ -306,11 +314,8 @@ function enterCuMode() {
     injectCuBanner();
     // 用户拍板：ESC = 全局退出操控（等同点「停止」）。仅在 CU 模式期间注册，退出即注销。
     // 代价：CU 期间你在任何应用里按 ESC 都会停止操控——这是明确的取舍。
-    try {
-      globalShortcut.register('Escape', () => {
-        try { win?.webContents.executeJavaScript('window.finalcheck&&window.finalcheck.cuStop&&window.finalcheck.cuStop()').catch(() => {}); } catch { /* ignore */ }
-      });
-    } catch { /* 注册失败不影响 CU 本体 */ }
+    // AI 自己发送 Escape（如关闭微信截图工具/弹窗）期间会短暂摘下热键，发完立刻恢复。
+    registerCuEscapeShortcut();
   } catch { /* 遮罩/迷你化失败不影响 CU 本体动作 */ }
 }
 
@@ -589,8 +594,14 @@ app.whenReady().then(async () => {
   // 和 backend.mjs:56 同款模式）——静态 import 的绑定会被摇树删除（0.29.5 及之前打包版遮罩不显示的根因）。
   void (async () => {
     try {
-      const { onComputerUseModeChange } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
+      const { onComputerUseModeChange, onEscapeSuspend } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
       onComputerUseModeChange((active) => { try { active ? enterCuMode() : exitCuMode(); } catch { /* 遮罩故障不影响 CU 本体 */ } });
+      onEscapeSuspend?.((suspended) => {
+        try {
+          if (suspended) globalShortcut.unregister('Escape');
+          else setTimeout(() => { if (cuModeOn) registerCuEscapeShortcut(); }, 80);
+        } catch { /* ignore */ }
+      });
     } catch { /* 模块加载失败不影响 CU 本体（工具走 loadDesktopTools 自己的实例） */ }
   })();
   updater.ensureUpdater(); // dev 下内部直接返回 null（不 import、不联网）
