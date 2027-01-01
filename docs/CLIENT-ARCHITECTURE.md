@@ -451,6 +451,37 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 - **看自己装的是哪一版**：设置页或安装目录 `resources/app/package.json` 的 `version`。修复只有更新后才生效（例如 0.40.1 的修复，停在 0.40.0 就用不上）。
 - **遇到怪事最有用的材料**：截图 + 会话名 + 大概时间。项目目录下 `.finalcheck/finalcheck.db` 里有完整的工具调用记录，能精确还原 AI 每一步做了什么、哪一步失败。
 
+---
+
+### 4.6 实时 CU 与 0.45.x 真机踩坑档案（Windows 桌面操控 + 巨石重构）
+
+这一批全是 0.45.0–0.45.2 真机跑微信、计算器、画图以及全库拆巨石时实打实踩出来的坑，以后动 CU 或大重构前先对照：
+
+1. **Electron `desktopCapturer.getSources()` 不能拿来当持续实时流源（单次冷耗时 ~1,013 ms）**
+   - 现象：第一版实时帧环拿 `desktopCapturer.getSources()` 在后台循环抓屏，单次耗 968–1,013 ms，超过 450 ms 新鲜度阈值且和前台抢 WGC，导致缓存命中率 `0/10`、耗时反而从 1.07s 涨到 1.50s。
+   - 根因：`getSources()` 在 Windows 上每次都会冷启并销毁 WGC 会话；此外缩略图若再对屏幕 DC 调一次 `StretchBlt`，会多吃一次 ~45 ms 显存回读。
+   - 解法：独立常驻 Windows GDI `StretchBlt` 宿主（`win-fast-capture.mjs`，~45–60 ms/帧，与键鼠输入进程隔离）；缩略图直接从内存位图缩放；前台窗口截图也走 1:1 原生分辨率高速路径（~40 ms 替代 1.5–2s WGC）；并用 `grabQueue` 串行化后台流与前台单窗抓取，避免并发冲突回退慢路径。
+2. **静态画面跳过入环时，忘了刷新「已核验时间戳」导致假过期 miss**
+   - 现象：`ChangeGate` 发现画面没变、跳过 `ring.push` 后，`ring.newest().tMs` 仍停留在几百毫秒前，超过 `maxFrameAgeMs` 被误判过期而回退冷截图。
+   - 解法：跳过入环时更新 `newest.verifiedAt = tMs`；新鲜度与动作后防旧帧闸门均以 `Math.max(entry.tMs, entry.verifiedAt)` 为准。
+3. **只快了截图不算提速：「传呼机式循环」才是 E2E 真正的大头**
+   - 现象：截图压到 70 ms 后，如果 `computer_action` 仍默认不附带操作后画面，模型每点一下还要再等一轮 ~10 秒 LLM 往返去补调 `computer_screenshot`；而且旧 `screenShots: 2` 配额还会把 `observe: true` 误杀。
+   - 解法：实时帧流运行期间，动作后自动 `waitForSettled` 并把落定新帧 + 顶层 `screenshot_id` + 变化区域坐标直接带回，内部回传帧免计截屏配额。真机 E2E 从「90.7 秒卡死失败」提升到「28.9 秒一次通关」。
+4. **E2E 测试盲区：目标窗已在前台 → 漏掉「从 FinalCheck 切后台微信」三连坑**
+   - 教训：第一轮 E2E 脚本开跑前把目标窗先 `focus()` 到了前台，于是完全没测到用户真实起点（FinalCheck 占着前台，要去切后台微信）。后来补了跨进程真机 E2E（`scripts/e2e-cu-bg-handoff.mjs`）才锁死下面三个真坑：
+     - **窗口截图丢了 `hwnd`**：`captureWindowFrame` 没把被拍窗口的 `targetHwnd` 透传到工具返回体，模型被迫跑 `powershell Get-Process` 查句柄。
+     - **跨进程 Windows 前台锁**：`performFocus` 走的 `GuardedFocus` 只有裸 `SetForegroundWindow`，同进程测试窗能过、**真跨进程（`FinalCheck.exe` → `Weixin.exe`）必被 Windows 拒绝**。复检目标窗口身份一致后走 `ShowWindow(SW_RESTORE) + AttachThreadInput + SetForegroundWindow` 交接路径即解决。
+     - **离开 FinalCheck 还要给 FinalCheck 授权 + 中文名不匹配**：前台是 FinalCheck 自身（`pid === process.pid`）时不该再索要 FinalCheck 授权；用户点同意中文「微信」时，新版微信进程名是 `Weixin`，`AccessLedger` 精确比对必失败，必须做中英文别名与 `.exe` 归一。
+5. **AI 按 `Esc` 关弹窗，却把自己杀停了（全局 `Escape` 热键冲突）**
+   - 现象：操作微信误点截图剪刀图标弹出截图浮层，AI 调 `computer_action key("Escape")` 想关掉浮层，结果被主进程 `globalShortcut.register('Escape')` 截胡并触发 `cuStop()`（`cu-stopped`），微信根本没收到 `Esc`。
+   - 解法：AI 发送 `Escape` 前经 `onEscapeSuspend(true)` 短暂 `unregister('Escape')`，发送完成后在主进程 `index.mjs` 延时 80 ms 再重新注册（延时放在 `index.mjs` 而非 `dispatchAction`，保持动作派发函数无固定 sleep）。
+6. **过度严格的 CU 门禁导致日常对话频频报错（0.45.2 用户拍板全部放开）**
+   - 现象：用户说「再试一次」被 `cu-intent` 1 ms 拒掉；开计算器弹 `ApplicationFrameHost` 授权框；正常补截屏被 `screenShots: 2` / `regions: 2` 1 ms 拒掉。
+   - 决策：桌面端（`process.versions.electron`）默认开启免授权模式（`unrestrictedMode`），关闭应用弹窗、层级限制、关键词意图拦截与截屏次数配额（仅保留后台/定时唤醒不抢键鼠、用户按 ESC 秒停）；纯 Node 单元策略测试仍走严格模式保留回归覆盖。
+7. **全库巨石文件「保壳拆核」的静态契约陷阱**
+   - 现象：全库 9 个 1,500+ 行文件拆到 1,500 行以下时，大量 `tests/*.test.mjs` 会用 `readFileSync` 对主壳源码做正则匹配（例如 `App.jsx` 的 `persistTheme` / `filter((it) => !it?.bgAuto)`、`ipc-agent.mjs` / `browser-use.mjs` 的契约锚点）。
+   - 规则：拆子模块前先 `grep` 全库 `tests/` 对目标文件的静态断言；把真实活跃回调留在主壳、绝不改原有测试绕过；拆完用脚本校对主壳导出符号 100% 零增减（本次 9 文件 258/258 完全一致）。
+
 ## 5. 设计取舍一览
 
 | 问题 | 选择 | 没选 | 理由 |
@@ -497,6 +528,7 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 | `desktop/src/main/ipc/` | 会话 / agent / 工作区 / 移动端 IPC |
 | `desktop/src/main/browser-view-host.mjs` | `WebContentsView` 宿主：按会话隔离、bounds、可见性、遮罩 |
 | `desktop/src/main/capture.mjs` | AI 的眼睛：截图、视频帧、共享状态 |
+| `desktop/src/main/computer-use.mjs` / `win-fast-capture.mjs` / `cu-frame-ring.mjs` / `cu-frame-bridge.mjs` | 桌面操控：Windows 持久化 60ms 抓帧流、环形帧缓冲、变化门控、动作后自动落定回传与跨进程切窗 |
 | `desktop/src/renderer/App.jsx` | 渲染层状态中心 |
 | `desktop/src/renderer/chat/` | 消息流 / 右栏 / 产物 / 浏览器面板 / 点评 |
 | `desktop/src/renderer/components/Composer.jsx` | 输入框、附件、排队、点评 chip |
