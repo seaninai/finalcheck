@@ -506,7 +506,8 @@ export class CuFrameStream {
     gate = new ChangeGate(),
     ring = new FrameRing(),
     onFrame = null,
-    onError = null
+    onError = null,
+    unref = false
   } = {}) {
     if (typeof grabFn !== 'function') {
       throw new TypeError('CuFrameStream: grabFn must be a function');
@@ -520,6 +521,7 @@ export class CuFrameStream {
     this.ring = ring;
     this._onFrame = typeof onFrame === 'function' ? onFrame : null;
     this._onError = typeof onError === 'function' ? onError : null;
+    this._unref = unref === true;
 
     this._running = false;
     this._inFlight = false;
@@ -604,6 +606,9 @@ export class CuFrameStream {
       this._timer = null;
       void this._tick();
     }, Math.max(0, delayMs));
+    if (this._unref && typeof this._timer?.unref === 'function') {
+      this._timer.unref();
+    }
   }
 
   _reportError(err) {
@@ -646,6 +651,7 @@ export class CuFrameStream {
           const entry = this.ring.push({
             ...raw,
             tMs,
+            verifiedAt: tMs,
             changed: verdict.changed,
             score: verdict.score,
             changedRect: verdict.changedRect
@@ -659,6 +665,10 @@ export class CuFrameStream {
           }
         } else {
           this._stats.skipped += 1;
+          const newest = this.ring.newest();
+          if (newest) {
+            newest.verifiedAt = tMs;
+          }
         }
       }
     } catch (err) {

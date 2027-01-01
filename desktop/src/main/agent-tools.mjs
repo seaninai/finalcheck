@@ -1099,6 +1099,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         canAct,
         observationOnlyReason: r.observationOnlyReason,
         foreground: r.foreground,
+        ...(r.frameStream ? { frameStream: r.frameStream } : {}),
         note: notes,
         path: (await saveToolShotAsync(r.buf, r.mime, 'desktop')) || undefined,
         __images: [{ mime: r.mime, base64: r.buf.toString('base64'), label: `桌面截图 ${r.source?.name || ''}`.trim() }]
@@ -1146,7 +1147,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       } else if (waitFor != null) {
         result.waitError = { error: '当前环境不支持等待条件' };
       }
-      if (observe !== true) return result;
+      if (observe !== true && !(cuTools.isLiveStreamRunning(computerUse) && observe !== false)) return result;
       return cuTools.attachObserveAfterAction(computerUse, result);
     });
     tools.computer_sequence = cuTools.computer_sequence;

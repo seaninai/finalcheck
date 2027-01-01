@@ -49,12 +49,16 @@ export function registerComputerUseTools({
     // 0.31.1：真 Edge 已连接 → 不许用 CU 截图，redirect 到 browser_screenshot
     const redirect = await blockedByRealEdge('computer_screenshot');
     if (redirect) return { early: redirect };
+    const internalObserve = args?._internalObserve === true;
     // 0.30.4 工作流硬配额（引擎侧，不靠提示词）：真机实证改提示词后模型仍会先拍全屏、
     // 反复 region 逐字验尸。按「效率优先」原则在工具层拒绝浪费型用法，并给出替代动作。
+    // 0.45 实时帧流：动作后自动回传的内部实时帧不消耗独立截屏配额（消除「第 3 次 observe 被拒」）。
     const kind = args?.region != null ? 'region' : (args?.target === 'window' ? 'window' : 'screen');
-    const verdict = checkScreenshotBudget({ kind, used: cuWorkflowUsed, budget: cuWorkflowBudget, reason: args?.reason });
-    if (!verdict.allowed) {
-      return { early: { ok: false, error: verdict.error, deniedBy: verdict.deniedBy, hint: verdict.hint } };
+    if (!internalObserve) {
+      const verdict = checkScreenshotBudget({ kind, used: cuWorkflowUsed, budget: cuWorkflowBudget, reason: args?.reason });
+      if (!verdict.allowed) {
+        return { early: { ok: false, error: verdict.error, deniedBy: verdict.deniedBy, hint: verdict.hint } };
+      }
     }
     // region/hwnd 只在传了的时候才进 options：不带参数的调用保持与 0.29.3 一致的转发形状。
     const options = {
@@ -63,11 +67,14 @@ export function registerComputerUseTools({
     };
     if (args?.region != null) options.region = args.region;
     if (args?.hwnd != null) options.hwnd = args.hwnd;
+    if (args?.waitForSettle === true) options.waitForSettle = true;
     const r = await computerUse.captureScreen(options);
     if (!r.ok) return { early: { ...r, error: r.error || '截图失败' } };
-    // 配额只在成功截图后计数（失败不占额度，允许重试）
-    if (kind === 'region') cuWorkflowUsed.regions += 1;
-    else if (kind === 'screen') cuWorkflowUsed.screenShots += 1;
+    // 配额只在独立成功截图后计数（失败不占额度，内部实时回传帧不占额度）
+    if (!internalObserve) {
+      if (kind === 'region') cuWorkflowUsed.regions += 1;
+      else if (kind === 'screen') cuWorkflowUsed.screenShots += 1;
+    }
     const fg = r.foreground
       ? `当前前台：${r.foreground.process}「${r.foreground.title}」· 权限 ${r.foreground.tierLabel}` +
         (r.foreground.granted ? '（已授权）' : '（未授权，动手前先 computer_request_access）')
@@ -100,6 +107,7 @@ export function registerComputerUseTools({
       canAct,
       observationOnlyReason: r.observationOnlyReason,
       foreground: r.foreground,
+      ...(r.frameStream ? { frameStream: r.frameStream } : {}),
       note: notes,
       path: (await saveToolShotAsync(r.buf, r.mime, 'desktop')) || undefined,
       __images: [{ mime: r.mime, base64: r.buf.toString('base64'), label: `桌面截图 ${r.source?.name || ''}`.trim() }]
@@ -110,11 +118,35 @@ export function registerComputerUseTools({
     ? captureScreenshotImpl
     : defaultCaptureComputerScreenshot;
 
+  const isLiveStreamRunning = (computerUse) => Boolean(computerUse?.getFrameStreamStats?.()?.running);
+
+  const formatFrameDeltaNote = (observation) => {
+    const fsInfo = observation?.frameStream;
+    if (!fsInfo) return '动作已执行，已附上操作后的全屏截图。';
+    const settleTag = fsInfo.settled ? `，${fsInfo.waitedMs}ms 后落定` : '';
+    const rectTag = Array.isArray(fsInfo.changedRect) ? `（变化区域 [${fsInfo.changedRect.join(',')}]）` : '';
+    const diffTag = fsInfo.changed
+      ? `实时帧已同步：界面已变化${rectTag}${settleTag}。`
+      : `实时帧已同步：未检测到明显像素变化${settleTag}（若预期界面应变化，请核对坐标或焦点）。`;
+    const idTag = observation.canAct && observation.screenshot_id
+      ? `已附最新 screenshot_id=${observation.screenshot_id}，可直接继续下一步动作，无需单独补调 computer_screenshot。`
+      : '';
+    return `${diffTag}${idTag}`.trim();
+  };
+
   const attachObserveAfterAction = async (computerUse, result) => {
+    const live = isLiveStreamRunning(computerUse);
     try {
-      const { __images, ...observation } = await captureComputerScreenshot(computerUse);
+      const obsArgs = live ? { waitForSettle: true, _internalObserve: true } : undefined;
+      const { __images, ...observation } = await captureComputerScreenshot(computerUse, obsArgs);
       if (observation.ok) {
-        return { ...result, note: '动作已执行，已附上操作后的全屏截图。', observation, __images };
+        return {
+          ...result,
+          ...(observation.canAct && observation.screenshot_id ? { screenshot_id: observation.screenshot_id } : {}),
+          note: formatFrameDeltaNote(observation),
+          observation,
+          __images
+        };
       }
       return { ...result, note: '动作已执行，操作后截图失败。', observationError: observation };
     } catch (e) {
@@ -184,7 +216,7 @@ export function registerComputerUseTools({
     } else if (waitFor != null) {
       result.waitError = { error: '当前环境不支持等待条件' };
     }
-    if (observe !== true) return result;
+    if (observe !== true && !(isLiveStreamRunning(computerUse) && observe !== false)) return result;
     return attachObserveAfterAction(computerUse, result);
   });
 
@@ -241,7 +273,8 @@ export function registerComputerUseTools({
       return { ...base, note: summarizeSequenceResult({ steps, completed: completedResults.length, failed: null, lastObservation: null }) };
     }
     try {
-      const { __images, ...observation } = await captureComputerScreenshot(computerUse);
+      const obsArgs = isLiveStreamRunning(computerUse) ? { waitForSettle: true, _internalObserve: true } : undefined;
+      const { __images, ...observation } = await captureComputerScreenshot(computerUse, obsArgs);
       const canAct = observation.ok && observation.canAct === true;
       const lastObservation = {
         canAct,
@@ -276,6 +309,7 @@ export function registerComputerUseTools({
     captureComputerScreenshotRaw,
     captureComputerScreenshot,
     attachObserveAfterAction,
+    isLiveStreamRunning,
     computer_screenshot: computerScreenshot,
     computer_request_access: computerRequestAccess,
     computer_action: computerAction,

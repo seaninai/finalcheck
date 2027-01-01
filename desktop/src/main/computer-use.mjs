@@ -18,6 +18,8 @@ import {
 } from './uia-adapter.mjs';
 import { hasChordModifiers, postDeliveryDecision, postDeliveryResult } from './post-delivery.mjs';
 import { makeFailFast, normalizeTimeout, waitForCondition } from './wait-for.mjs';
+import { createCuFrameBridge } from './cu-frame-bridge.mjs';
+import { createWinFastCapture } from './win-fast-capture.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -55,6 +57,9 @@ function setCuMode(active) {
   pauseHold = false;
   if (cuModeActive === active) return;
   cuModeActive = active;
+  if (active && isLiveStreamEnvEnabled() && canUseWinFastCap() && !frameBridge.isRunning()) {
+    try { startFrameStream(); } catch { /* 预热失败不影响主路径 */ }
+  }
   try { cuModeListener?.(active); } catch { /* UI 故障不影响桌面操作 */ }
 }
 /** 0.33.4：桌面操控会话是否在进行（含 paused 让位等「继续」）——用户说「继续」时 computer_* 照常可用 */
@@ -67,6 +72,7 @@ export function resumeCuMode() {
 export function endComputerUseSession() {
   latestScreenshot = null;
   if (pauseHold) { pauseHold = false; return; } // 0.30.0：paused 让位后的续期——遮罩留着，下一回合收尾再退
+  frameBridge.stop();
   setCuMode(false);
 }
 
@@ -80,6 +86,7 @@ export function grantedApps() { return ledger.list(); }
 export function grantApps(names) { return ledger.grant(names); }
 export function revokeApps() {
   latestScreenshot = null;
+  frameBridge.stop();
   setCuMode(false);
   return ledger.revokeAll();
 }
@@ -143,22 +150,89 @@ export function captureScreen(options = {}) {
   });
 }
 
+// 实时纯视觉帧环桥接（借鉴 Skydive / Freefall 后台抓帧环 + ChangeGate 差分缓存）：
+// Windows 真机优先走持久化 GDI StretchBlt（~50ms/帧，对比 Electron desktopCapturer 每次 ~1000ms 快 20x）；
+// 任何平台不支持/异常/未就绪自动回退原冷截图路径。
+const winFastCap = createWinFastCapture();
+const canUseWinFastCap = () => process.platform === 'win32' && typeof nativeImage?.createFromBuffer === 'function';
+
+async function grabRawScreenForStream({ displayId, bounds, requestedSize }) {
+  if (canUseWinFastCap() && bounds) {
+    try {
+      const fast = await winFastCap.grab({
+        bounds,
+        width: requestedSize.width,
+        height: requestedSize.height
+      });
+      if (fast) {
+        return {
+          bgra: fast.bgra,
+          gateWidth: fast.gateWidth,
+          gateHeight: fast.gateHeight,
+          width: fast.width,
+          height: fast.height,
+          jpegBuf: fast.jpegBuf,
+          displayId,
+          tMs: fast.tMs,
+          source: { id: `screen:${displayId}:0`, name: 'Primary Screen (FastStream)' },
+          sourceCount: 1
+        };
+      }
+    } catch { /* 快速宿主失败时静默退回 desktopCapturer */ }
+  }
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: requestedSize,
+    fetchWindowIcons: false
+  });
+  const { source, error } = selectCaptureSource(sources, { target: 'screen', displayId });
+  if (error || !source?.thumbnail || source.thumbnail.isEmpty()) return null;
+  let image = source.thumbnail;
+  const original = image.getSize();
+  if (original.width > requestedSize.width) {
+    image = image.resize({ width: requestedSize.width, quality: 'best' });
+  }
+  if (typeof image.toBitmap !== 'function') return null;
+  const { width, height } = image.getSize();
+  const bgra = image.toBitmap();
+  if (!bgra || bgra.length < width * height * 4) return null;
+  return {
+    image, bgra, width, height, displayId, tMs: Date.now(),
+    source: { id: source.id, name: source.name }, sourceCount: sources.length
+  };
+}
+
+const frameBridge = createCuFrameBridge({ grabScreenFrame: grabRawScreenForStream, fps: 8, idleFps: 2, maxFrameAgeMs: 450 });
+
+export function startFrameStream(options = {}) {
+  const display = primaryDisplay();
+  const requestedSize = thumbnailSize(display.bounds, options.maxWidth ?? 1560);
+  return frameBridge.ensureStream({ displayId: display.id, bounds: display.bounds, requestedSize }, options);
+}
+export function stopFrameStream() {
+  frameBridge.stop();
+  winFastCap.shutdown();
+}
+export function getFrameStreamStats() { return frameBridge.getStats(); }
+
 // 0.29.4：region 截图（两段式：全屏导航 → 区域读字）。
 // region = {x,y,width,height} 物理像素整数（主显示器左上角为原点）：
 // 按屏幕原生物理尺寸取帧（绕过 thumbnailSize 的 0.609 缩放帽），nativeImage.crop 零重采样裁剪，
 // 输出图像尺寸 == region 尺寸，坐标 1:1 映射回屏幕（mapScreenshotPoint 的 region 分支）。
 // ⚠️ shot.bounds 必须保持全屏物理 bounds（原生层 captureBounds.Matches(PrimaryBounds()) 断言依赖它），
 // region 只存独立字段，绝不写进 bounds。0.29.7-beta 起窗口 rect 同样只存独立字段 windowRect。
-async function capture({ target = 'screen', windowTitle = '', maxWidth = 1560, region = null, hwnd = null } = {}) {
+async function capture({ target = 'screen', windowTitle = '', maxWidth = 1560, region = null, hwnd = null, useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false } = {}) {
   if (target === 'window') {
     if (region) return { ok: false, error: 'region 只支持全屏截图（target 用默认的 screen）。' };
     return captureWindowFrame({ windowTitle, hwnd });
   }
-  return captureScreenFrame({ maxWidth, region });
+  return captureScreenFrame({ maxWidth, region, useFrameStream, waitForSettle });
 }
 
 // ③ 现行 screen 捕获（screen 永远兜底：窗口模式的 ①② 不可用时也落到这里）。
-async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote = '' } = {}) {
+const isLiveStreamEnvEnabled = () => process.env.FC_CU_LIVE_STREAM !== '0';
+
+async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote = '', useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false } = {}) {
   const display = primaryDisplay();
   if (region) {
     const checked = normalizeRegion(region, display.bounds);
@@ -169,29 +243,79 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
   const requestedSize = region
     ? { width: display.bounds.width, height: display.bounds.height }
     : thumbnailSize(display.bounds, maxWidth);
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: requestedSize,
-    fetchWindowIcons: false
-  });
-  const { source, error } = selectCaptureSource(sources, { target: 'screen', displayId: display.id });
-  if (error) return { ok: false, error };
 
-  let image = source.thumbnail;
-  if (!image || image.isEmpty()) return { ok: false, error: '截图为空（窗口可能最小化或内容受到保护）。' };
+  let image = null;
+  let buf = null;
+  let width = 0;
+  let height = 0;
+  let sourceMeta = null;
+  let sourceCount = 0;
+  let frameStreamInfo = null;
+
+  if (!region && useFrameStream !== false && frameBridge.isRunning()) {
+    const hit = await frameBridge.readFreshFrame({ displayId: display.id, requestedSize, waitForSettle });
+    if (hit) {
+      image = hit.image;
+      buf = hit.buf;
+      width = hit.width;
+      height = hit.height;
+      sourceMeta = hit.source;
+      sourceCount = hit.sourceCount;
+      frameStreamInfo = {
+        hit: true,
+        changed: hit.changed,
+        score: hit.score,
+        changedRect: hit.changedRect,
+        ageMs: hit.ageMs,
+        jpegCached: hit.jpegCached,
+        settled: hit.settled,
+        waitedMs: hit.waitedMs
+      };
+    }
+  }
+
+  if (!buf) {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: requestedSize,
+      fetchWindowIcons: false
+    });
+    const { source, error } = selectCaptureSource(sources, { target: 'screen', displayId: display.id });
+    if (error) return { ok: false, error };
+
+    image = source.thumbnail;
+    if (!image || image.isEmpty()) return { ok: false, error: '截图为空（窗口可能最小化或内容受到保护）。' };
+    const original = image.getSize();
+    if (region) {
+      // 取不到原生分辨率的帧就放弃裁剪：任何重采样都会破坏 1:1 坐标映射，宁可报错也不给错图。
+      if (original.width !== requestedSize.width || original.height !== requestedSize.height) {
+        return { ok: false, error: `无法按原生分辨率取帧（得到 ${original.width}x${original.height}，需要 ${requestedSize.width}x${requestedSize.height}）。请改用不带 region 的全屏截图。` };
+      }
+      image = image.crop({ x: region.x, y: region.y, width: region.width, height: region.height });
+    } else if (original.width > requestedSize.width) {
+      image = image.resize({ width: requestedSize.width, quality: 'best' });
+    }
+    const sz = image.getSize();
+    width = sz.width;
+    height = sz.height;
+    buf = image.toJPEG(92);
+    if (!buf.length) return { ok: false, error: '截图编码失败。' };
+    sourceMeta = { id: source.id, name: source.name };
+    sourceCount = sources.length;
+    if (!region && useFrameStream !== false && typeof image.toBitmap === 'function') {
+      if (canUseWinFastCap()) {
+        // Windows 真机：直接启动高速 StretchBlt 流（不用 1560x878 全尺寸 bgra 混入 320x180 缩略图 ChangeGate）
+        frameBridge.ensureStream({ displayId: display.id, bounds: display.bounds, requestedSize });
+      } else {
+        frameBridge.seedFromColdCapture({
+          displayId: display.id, requestedSize, image, buf, source: sourceMeta, sourceCount, width, height
+        });
+      }
+    }
+  }
+
   const after = await desktopContext();
   const foreground = after.foreground;
-  const original = image.getSize();
-  if (region) {
-    // 取不到原生分辨率的帧就放弃裁剪：任何重采样都会破坏 1:1 坐标映射，宁可报错也不给错图。
-    if (original.width !== requestedSize.width || original.height !== requestedSize.height) {
-      return { ok: false, error: `无法按原生分辨率取帧（得到 ${original.width}x${original.height}，需要 ${requestedSize.width}x${requestedSize.height}）。请改用不带 region 的全屏截图。` };
-    }
-    image = image.crop({ x: region.x, y: region.y, width: region.width, height: region.height });
-  } else if (original.width > requestedSize.width) {
-    image = image.resize({ width: requestedSize.width, quality: 'best' });
-  }
-  const { width, height } = image.getSize();
 
   let observationOnlyReason = null;
   if (!sameObservation(before.foreground, foreground)) {
@@ -208,8 +332,6 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
 
   const screenshotId = randomUUID();
   const canAct = !observationOnlyReason;
-  const buf = image.toJPEG(92);
-  if (!buf.length) return { ok: false, error: '截图编码失败。' };
   if (canAct) setCuMode(true);
 
   latestScreenshot = {
@@ -228,11 +350,12 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
     windowSource: 'screen',
     windowRect: null,
     region: region ?? null,
-    source: { id: source.id, name: source.name },
-    sourceCount: sources.length,
+    source: sourceMeta,
+    sourceCount,
     foreground: brief(foreground),
     virtualScreen: after.virtualScreen ?? null,
-    note: fallbackNote || null
+    note: fallbackNote || null,
+    ...(frameStreamInfo ? { frameStream: frameStreamInfo } : {})
   };
 }
 
@@ -620,7 +743,9 @@ async function runAction(action, params) {
             : `应用「${foreground.process}」不在后台消息投递白名单（只对实测验证过的经典 Win32 程序启用，如记事本）。微信/Electron/Chromium 类必须用 SendInput（不传 delivery:"post"）。`,
         foreground);
     }
+    frameBridge.notifyActionStart();
     const delivered = await dispatchPostType(foreground, params.text);
+    frameBridge.notifyActionDone();
     if (!delivered.ok) {
       // 投递前就失败（窗口关闭/pid 变化/宿主错误）：不静默回退 SendInput——回退会把「后台」变成
       // 「抢前台」，与用户意图相反。
@@ -686,6 +811,7 @@ async function runAction(action, params) {
   }
   if (uiaAttempted?.ok) {
     // UIA 已点中：等价于动作成功（不返回给调用方看内部细节，但带 uia 标记便于排查）
+    frameBridge.notifyActionDone();
     setCuMode(true);
     return { ...actionResult(action, foreground), uia: uiaAttempted.summary };
   }
@@ -695,11 +821,14 @@ async function runAction(action, params) {
   // （hwnd+pid+title+bounds）核对，注入层 AssertForeground/AssertPoint 再复核一次，漂移/遮挡当场拒。
   // 提交/保存/删除类动作由提示词纪律要求重新截图复查（AUTOMATION_GUIDANCE + actionResult note）。
   // 回滚点：在 dispatchAction 之前恢复「指针动作成功后立即作废截图」的旧行为，即回到每动作强制重截。
+  frameBridge.notifyActionStart();
   try {
     await dispatchAction(action, params, points, guard);
   } catch (error) {
     latestScreenshot = null;
     throw error;
+  } finally {
+    frameBridge.notifyActionDone();
   }
   setCuMode(true);
   return actionResult(action, foreground);
@@ -802,6 +931,8 @@ async function dispatchAction(action, params, [first, second], guard) {
 
 export function shutdown() {
   latestScreenshot = null;
+  frameBridge.stop();
+  winFastCap.shutdown();
   setCuMode(false);
   try { shutdownUia(); } catch { /* UIA 宿主可能未启动 */ }
   input.shutdownInput();

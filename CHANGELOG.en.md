@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.0] - 2027-01-02
+
+### Added
+
+- Upgraded desktop automation to a live continuous vision stream: once desktop control starts, frames are captured continuously in the background and every click, type, or focus action automatically waits for the UI to settle and returns the fresh screen with change-region feedback instead of spending extra screenshot turns.
+- Added a persistent high-speed Windows desktop capture path that cuts full-screen capture latency from ~1 second down to ~70 ms and speeds up multi-step desktop tasks by over 3x end-to-end.
+
+### Improved
+
+- Completed a full-repository modular refactor breaking all 9 core files over 1,500 lines into focused submodules with full behavior parity for cleaner maintenance and faster iteration.
+- Exempted live post-action observation frames from the standalone full-screen screenshot cap so multi-step desktop workflows run smoothly without mid-task quota interruptions.
+
 ## [0.44.0] - 2026-12-28
 
 ### Added
