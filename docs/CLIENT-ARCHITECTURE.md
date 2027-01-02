@@ -484,6 +484,15 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 8. **窗口坐标系跳变 + Python PIL 量坐标死循环 + 连招禁 drag（0.45.3 真机画图 19 分钟 → 85 秒）**
    - 现象：真机画图会话（`finalcheck.db`）耗时 1,155.7 s、调用 136 次工具，其中 47 次是模型拿到 `finalcheck-shots/desktop-*.jpg` 后写 Python PIL/numpy/scipy 裁图画网格量坐标、22 次 `view_image` 撞 24 张上限、23 次因动作后自动回传切回 `obs:screen (1560×878)` 破坏 `fast-window (1683×1032)` 坐标系而被迫重拍窗，加上 `computer_sequence` 禁 `drag` 导致画图必须逐笔往返。
    - 根治：① `cu-tools.mjs` 的 `buildObserveArgs` 记住最近截图的 `window + hwnd + grid` 上下文，动作后自动回传严格保持 `fast-window`（叠加 `frameBridge.waitForSettleOnly()` 落定等待）；② `win-fast-capture.mjs` 内置 C# GDI 原生 `DrawCoordGrid`（`<5ms` 叠加坐标标尺，且不污染 ChangeGate 干净缓冲）；③ `cu-sequence.mjs` 放开 `drag` 并提上限至 12 步；④ `desktop-bypass.mjs` 直接拦截对 `finalcheck-shots` 桌面截图的脚本分析，引导走 `computer_screenshot(grid:true)`。真机 MS Paint E2E 验证：136 次 → 3 次调用、0 次 Python 脚本、0 次坐标系跳变、19 分钟 → 84.7 秒（提速 13.6×）。
+9. **多步工具调用速度飙升的核心：同回合 `reasoning_content` 回传 + 前缀缓存保活 + 思考强度全链路透传（0.45.5–0.45.10）**
+   - 以前慢的根因：即使上下文编排与一次性压缩已经很干净，此前在**同一用户回合的多步工具调用循环**（思考 → 调工具 → 拿结果 → 继续思考）里，发下一轮请求前把上一步 `assistant` 的 `reasoning_content` 丢掉了。对 DeepSeek 等推理模型来说，丢掉同回合思考草稿会同时带来两个代价：① 模型拿到工具结果后「失忆重推」，每一步重新推导思路、拉长思考 token 并容易多调冗余工具；② 发往网关的 token 序列与模型刚生成的推理前缀断开，削弱 KV Cache 连续命中。
+   - 关键改造（commit `1020bbb`、`f9859d4`、`aef6a09`、`0634ddf`）：
+     - **同回合回传、跨回合剥离**：`agent-service.mjs` 在当前回合工具循环中把 `reasoning` 挂回 `assistantMsg.reasoning_content`；而跨用户回合时由 `withoutMessageSource()` 自动剥离旧回合的 `reasoning_content`（既保住当前回合连贯推理与 KV Cache，又不让历史思考草稿膨胀后续上下文）。
+     - **严格第三方网关无感降级**：`agent-convo-safety.mjs` 新增 `hasReasoningContent` / `stripReasoningContent` / `isReasoningContentRejectReason`；若遇到不认该字段的网关返回 400/422，自动剥离并原地重试，且优先于关闭 `stream_options`，避免误伤用量与缓存统计。
+     - **多协议缓存命中统一口径**：`agent/turn-helpers.mjs` 统一提取 DeepSeek `prompt_cache_hit_tokens`、OpenAI `prompt_tokens_details.cached_tokens` 与 Anthropic `cache_read_input_tokens`，并确保 `sanitizeConvo` 同步清洗 `reasoning_content` 非法字符。
+     - **思考强度全链路透传**：`effortParam(liveConfig.reasoningEffort)` 在主循环、`finalize-turn.mjs` 与 `turn-compaction.mjs` 全部透传（如选 `Low` 档可立竿见影压缩每步思考长度）。
+     - **真实整轮平均 `tok/s` 度量（0.45.10）**：`agent-service.mjs` 从每次 `fetch` 发起记录 `requestStartAt`，`agent-stream.mjs` + `token-speed.mjs` 按整回合累计 `总输出 tokens ÷ 总模型耗时`（不含工具执行时间），彻底消除中转网关攒包导致的瞬时虚高，同时 `token-speed` 事件旁路更新底栏不触发 `MessageList` 重渲染。
+   - 铁律（防以后回退）：① 同回合工具循环内**绝不要**把 `assistantMsg.reasoning_content` 删掉；② 跨回合持久化/发送前**必须**剥离历史 `reasoning_content`；③ 内部自愈清洗（如 `sanitizeConvo`）只能走 `internal: true` 静默日志，保持前缀字节不变、不破坏缓存。
 
 ## 5. 设计取舍一览
 
