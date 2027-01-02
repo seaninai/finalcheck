@@ -592,6 +592,9 @@ function enterCuMode() {
       width: miniW,
       height: Math.min(560, wa.height - 80)
     });
+    // CU 期间让主迷你窗对截屏隐身（Windows WDA_EXCLUDEFROMCAPTURE）：人眼照常可见可点停止，
+    // 但 AI 截屏 / 实时帧环完全看不到 FinalCheck 自己，避免挡画面或干扰视觉判断。
+    try { win.setContentProtection(true); } catch { /* ignore */ }
     injectCuBanner();
     // 用户拍板：ESC = 全局退出操控（等同点「停止」）。仅在 CU 模式期间注册，退出即注销。
     // 代价：CU 期间你在任何应用里按 ESC 都会停止操控——这是明确的取舍。
@@ -608,6 +611,7 @@ function exitCuMode() {
     if (cuOverlay && !cuOverlay.isDestroyed()) cuOverlay.destroy();
     cuOverlay = null;
     if (win && !win.isDestroyed()) {
+      try { win.setContentProtection(false); } catch { /* ignore */ }
       win.setAlwaysOnTop(false);
       win.webContents.executeJavaScript(`(function(){const b=document.getElementById('fc-cu-stop');if(b)b.remove();document.body.classList.remove('fc-cu-mini');})()`).catch(() => {});
       // 顺序：先放宽尺寸下限（进 CU 时被降过）→ 再还原 bounds → 最后按需最大化

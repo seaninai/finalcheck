@@ -147,19 +147,25 @@ function toolsOf(engines = {}, { sessionMode = '' } = {}) {
   });
 }
 
-test('工具层: browser_navigate 默认走 local，mode:real 走真 Edge 并且未连接时明确报错', async () => {
+test('工具层: browser_navigate 默认走 local，mode:real 直接连真 Edge 导航且不走离屏', async () => {
   const localCalls = [];
+  const realCalls = [];
   const tools = toolsOf({
     browserUse: {
       async navigate(url, options) { localCalls.push({ url, ...options }); return { ok: true, url, title: 'local' }; }
     },
-    browserReal: { realIsConnected: () => false, PLATFORM_PLAYBOOKS }
+    browserReal: {
+      realIsConnected: () => false,
+      PLATFORM_PLAYBOOKS,
+      async connectReal(o) { realCalls.push(['connectReal', o]); return { ok: true, started: true, port: 9224 }; },
+      async navigateReal(url, o) { realCalls.push(['navigateReal', url, o]); return { ok: true, url, title: 'real' }; }
+    }
   });
   assert.deepEqual(await tools.browser_navigate({ url: 'https://a.test/' }), { ok: true, url: 'https://a.test/', title: 'local' });
   assert.equal(localCalls.length, 1, '默认必须走离屏引擎');
   const realAttempt = await tools.browser_navigate({ url: 'https://a.test/', mode: 'real' });
-  assert.equal(realAttempt.ok, false);
-  assert.match(realAttempt.error, /browser_connect_real/);
+  assert.equal(realAttempt.ok, true);
+  assert.deepEqual(realCalls.map((c) => c[0]), ['connectReal', 'navigateReal']);
   assert.equal(localCalls.length, 1, 'mode:real 不应触发离屏导航');
 });
 

@@ -64,6 +64,7 @@ public class FcCu {
     public Bounds windowBounds { get; set; }
     public Bounds virtualScreen { get; set; }
     public Bounds captureBounds { get; set; }
+    public bool allowAnyWindow { get; set; }
   }
 
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetCursorPos(int x, int y);
@@ -222,8 +223,16 @@ public class FcCu {
       throw new InvalidOperationException("foreground-mismatch: Another window may be receiving mouse input.");
     }
     IntPtr window = WindowFromPoint(new POINT { X = x, Y = y });
-    if (window == IntPtr.Zero || GetAncestor(window, GA_ROOT).ToInt64() != guard.hwnd) {
+    if (window == IntPtr.Zero) {
       throw new InvalidOperationException("foreground-mismatch: The point is outside the observed foreground window.");
+    }
+    if (GetAncestor(window, GA_ROOT).ToInt64() != guard.hwnd) {
+      IntPtr root = GetAncestor(window, GA_ROOT);
+      uint rootPid;
+      bool sameProcess = GetWindowThreadProcessId(root, out rootPid) != 0 && rootPid == guard.pid;
+      if (!sameProcess && !guard.allowAnyWindow) {
+        throw new InvalidOperationException("foreground-mismatch: The point is outside the observed foreground window.");
+      }
     }
   }
 
@@ -457,8 +466,12 @@ public class FcCu {
     if (GetWindowThreadProcessId(target, out pid) == 0 || pid != expectedPid || WindowTitle(target) != expectedTitle) {
       throw new InvalidOperationException("foreground-mismatch: The selected focus window changed.");
     }
+    if (IsIconic(target)) {
+      ShowWindow(target, 9);
+      System.Threading.Thread.Sleep(30);
+    }
     if (GetForegroundWindow() != target) SetForegroundWindow(target);
-    return GetForegroundWindow() == target;
+    return GetForegroundWindow() == target && !IsIconic(target);
   }
 
   // ---- 0.30.0（特性 2）：PostMessage 后台键盘 ----
@@ -560,6 +573,7 @@ function ReadGuard($value) {
   $guard.windowBounds = ReadBounds $value.windowBounds
   $guard.virtualScreen = ReadBounds $value.virtualScreen
   $guard.captureBounds = ReadBounds $value.captureBounds
+  $guard.allowAnyWindow = [bool]$value.allowAnyWindow
   return $guard
 }
 

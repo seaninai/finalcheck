@@ -12,6 +12,23 @@ function sameSize(a, b, tolerance = 2) {
     && Math.abs((a.height | 0) - (b.height | 0)) <= tolerance;
 }
 
+function scaleRectToOutput(rect, entry) {
+  if (!Array.isArray(rect) || rect.length !== 4 || !entry) return rect ?? null;
+  const outW = entry.outputWidth ?? entry.width;
+  const outH = entry.outputHeight ?? entry.height;
+  if (entry.width > 0 && entry.height > 0 && (outW !== entry.width || outH !== entry.height)) {
+    const sx = outW / entry.width;
+    const sy = outH / entry.height;
+    return [
+      Math.round(rect[0] * sx),
+      Math.round(rect[1] * sy),
+      Math.max(1, Math.round(rect[2] * sx)),
+      Math.max(1, Math.round(rect[3] * sy))
+    ];
+  }
+  return rect;
+}
+
 export function createCuFrameBridge({
   grabScreenFrame,
   fps = 5,
@@ -234,18 +251,7 @@ export function createCuFrameBridge({
       return null;
     }
 
-    // 把缩略图坐标系下的 changedRect 映射回输出截图坐标系
-    let scaledRect = entry.changedRect ?? null;
-    if (Array.isArray(scaledRect) && scaledRect.length === 4 && entry.width > 0 && entry.height > 0 && (outW !== entry.width || outH !== entry.height)) {
-      const sx = outW / entry.width;
-      const sy = outH / entry.height;
-      scaledRect = [
-        Math.round(scaledRect[0] * sx),
-        Math.round(scaledRect[1] * sy),
-        Math.max(1, Math.round(scaledRect[2] * sx)),
-        Math.max(1, Math.round(scaledRect[3] * sy))
-      ];
-    }
+    const scaledRect = scaleRectToOutput(entry.changedRect, entry);
 
     metrics.hits += 1;
     pendingActionSeq = null;
@@ -260,6 +266,9 @@ export function createCuFrameBridge({
       changed: Boolean(entry.changed),
       score: entry.score ?? 0,
       changedRect: scaledRect,
+      frameSeq: entry.seq,
+      capturedAt: entry.tMs,
+      elapsedSinceActionMs: lastActionAt > 0 ? Math.max(0, entry.tMs - lastActionAt) : null,
       ageMs,
       jpegCached,
       settled,
@@ -269,7 +278,15 @@ export function createCuFrameBridge({
 
   async function waitForSettleOnly() {
     if (!stream || !stream.isRunning() || pendingActionSeq === null) {
-      return { settled: false, waitedMs: 0, changed: false, changedRect: null };
+      return {
+        settled: false,
+        waitedMs: 0,
+        changed: false,
+        changedRect: null,
+        frameSeq: null,
+        capturedAt: null,
+        elapsedSinceActionMs: null
+      };
     }
     const seq = pendingActionSeq;
     pendingActionSeq = null;
@@ -283,7 +300,10 @@ export function createCuFrameBridge({
       settled: Boolean(res?.settled),
       waitedMs,
       changed: Boolean(frame?.changed),
-      changedRect: frame?.changedRect ?? null
+      changedRect: frame ? scaleRectToOutput(frame.changedRect, frame) : null,
+      frameSeq: frame?.seq ?? null,
+      capturedAt: frame?.tMs ?? null,
+      elapsedSinceActionMs: (frame && lastActionAt > 0) ? Math.max(0, frame.tMs - lastActionAt) : null
     };
   }
 

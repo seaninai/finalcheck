@@ -216,6 +216,12 @@ test('源码契约校验：v3 默认折叠、实时限高视口、思考自动�
   assert.match(tl, /a\.action_summary/);
   assert.match(tl, /describeToolActivity/);
 
+  // 5b. 不再渲染多余的分页导航条（全量交给阶段分组与实时限高视口）
+  assert.doesNotMatch(tl, /过程记录分页/);
+  assert.doesNotMatch(tl, /最早记录/);
+  assert.doesNotMatch(tl, /更早记录/);
+  assert.doesNotMatch(tl, /planTimelineWindow/);
+
   // 6. 单工具既有译文不被覆盖，且新增译文齐全
   assert.equal(EN_CHAT['操作桌面'], 'Desktop action');
   assert.equal(EN_CHAT['修改文件'], 'Edit file');

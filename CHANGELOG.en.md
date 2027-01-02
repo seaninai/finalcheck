@@ -6,6 +6,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.8] - 2027-01-02
+
+### Fixed
+
+- Fixed desktop Computer Use falsely rejecting clicks on same-process popups and dropdowns (such as WeChat search results and app context menus) by allowing same-process popup windows in the native point check.
+- Fixed `focus` failing to restore minimized windows (such as tray-minimized WeChat) and fixed full-screen clicks on Windows taskbar icons being blocked as occluded by `explorer` in unrestricted mode.
+- Removed the redundant "Use my own Edge / built-in browser" confirmation prompt: the built-in browser remains the silent default, and explicitly requested real Edge connections proceed directly without interrupting.
+
+### Improved
+
+- Automatically excluded the FinalCheck CU mini-window from screen captures during desktop automation (`setContentProtection(true)` while active, restored on exit) so it stays visible to you while remaining invisible to AI screenshots.
+- Removed the redundant `First entries / Earlier entries` pagination bar from the auto-collapsing process timeline so all entries flow directly into grouped phases and the capped live viewport.
+- Propagated frame sequence numbers (`#seq`), action-relative timestamps (`t=+Xms`), and output-scaled `changedRect` deltas from the live frame ring across `computer_screenshot`, `computer_action`, and `computer_sequence`.
+
 ## [0.45.7] - 2027-01-02
 
 ### Improved

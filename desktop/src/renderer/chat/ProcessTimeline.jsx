@@ -9,7 +9,6 @@ import { iconFor, IconBrain } from './ToolIcons.jsx';
 import { DEFAULT_WORKING_LABEL } from './activity.mjs';
 import { t } from '../i18n/core.mjs';
 import { timelineEntries } from '../lib/process-events.mjs';
-import { planTimelineWindow } from '../lib/timeline-window.mjs';
 import {
   groupTimelineEntries,
   summarizeGroupHeader,
@@ -544,15 +543,12 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   const [open, setOpen] = useState(() => readTimelineOpen(msg));
   const [liveOpen, setLiveOpen] = useState(true);
   const [liveOverflow, setLiveOverflow] = useState(false);
-  const [page, setPage] = useState(null);
   const liveViewportRef = useRef(null);
   const { events, trace, reasoning, streaming, interrupted, workedMs } = msg || {};
   // A typed character or streamed answer token does not change the tool timeline.
   // Keep the derived entries and visible segment stable until their actual inputs change.
   const liveEntries = useMemo(() => timelineEntries({ events, trace, reasoning, streaming, interrupted, workedMs }),
     [events, trace, reasoning, streaming, interrupted, workedMs]);
-  const window = planTimelineWindow(liveEntries.length, page);
-  const visibleEntries = useMemo(() => liveEntries.slice(window.start, window.end), [liveEntries, window.start, window.end]);
 
   // 实时限高视口：新步骤进来自动贴底滚到最新一条，并在内容超出高度时打开顶部柔和渐隐遮罩
   useEffect(() => {
@@ -561,7 +557,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     setLiveOverflow(el.scrollHeight > el.clientHeight + 8);
-  }, [streaming, liveOpen, visibleEntries]);
+  }, [streaming, liveOpen, liveEntries]);
 
   if (!msg || msg.role !== 'assistant') return null;
 
@@ -574,16 +570,7 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   const renderEntryList = (grouped) => (
     <TimelineSession.Provider value={sessionId}>
     <div data-testid="timeline-segment" className="fc-timeline-list">
-      {window.pages > 1 ? (
-        <nav aria-label={t('过程记录分页')} className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-mute/70">
-          <span className="font-mono tabular-nums">{t('过程 {from}–{to} / 共 {total} 条', { from: window.start + 1, to: window.end, total: window.total })}</span>
-          <button type="button" disabled={!window.hasEarlier} onClick={() => setPage(0)} className="hover:text-goldSoft disabled:opacity-35">{t('最早记录')}</button>
-          <button type="button" disabled={!window.hasEarlier} onClick={() => setPage(window.page - 1)} className="hover:text-goldSoft disabled:opacity-35">{t('更早记录')}</button>
-          <button type="button" disabled={!window.hasLater} onClick={() => setPage(window.page + 1 === window.lastPage ? null : window.page + 1)} className="hover:text-goldSoft disabled:opacity-35">{t('更后记录')}</button>
-          <button type="button" disabled={!window.hasLater} onClick={() => setPage(null)} className="hover:text-goldSoft disabled:opacity-35">{t('最新记录')}</button>
-        </nav>
-      ) : null}
-      <EntryList entries={visibleEntries} offset={window.start} cardInBody={!live && !msg.error} language={language} grouped={grouped} />
+      <EntryList entries={liveEntries} offset={0} cardInBody={!live && !msg.error} language={language} grouped={grouped} />
     </div>
     </TimelineSession.Provider>
   );

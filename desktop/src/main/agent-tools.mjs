@@ -21,7 +21,6 @@ import { checkProbeBudget, isProbeCommand, runsScriptFile, workflowBudgetFromEnv
 // 监听器的纯逻辑（间隔解析 / 间隔写法）：无状态，静态 import 即可
 import { parseEveryMinutes, humanizeEvery } from './listeners.mjs';
 import { desktopBypassVerdict } from './desktop-bypass.mjs';
-import { buildRealConsentPrompt } from './browser-choice.mjs';
 import { resolvePartition } from './browser-session.mjs';
 import { evaluateRules as evaluatePermissionRules } from './permission-rules.mjs';
 import { globFiles, listDir } from './fs-find.mjs';
@@ -1199,7 +1198,6 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         });
         return { r, mode: wantPolicy?.mode || 'oneshot' };
       },
-      askRealConsentImpl: (purpose) => askUser(buildRealConsentPrompt({ purpose }), {}),
       saveEdgeShotImpl: async (r) => {
         const saved = await saveToolShotAsync(r.buf, r.mime, 'edge');
         return saved;

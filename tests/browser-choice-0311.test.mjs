@@ -197,36 +197,13 @@ test('工具层: 用户明确说无痕 → mode:"oneshot" 走内存 partition，
   assert.equal(navCalls[0].policy.persistent, false);
 });
 
-test('工具层: 用户拒绝接真 Edge → 退回内置浏览器（长期保留），且本会话不再问第二次', async () => {
-  const asked = [];
-  const navCalls = [];
-  const memory = new Map();
-  const tools = navTools({
-    askUser: async (arg) => { asked.push(arg.question); return { answer: '不用，用内置浏览器' }; },
-    browserUse: { async navigate(url, o) { navCalls.push({ url, ...o }); return { ok: true, url }; } },
-    real: { realIsConnected: () => false, PLATFORM_PLAYBOOKS: {} },
-    sessionPolicy: { mode: 'persistent', chosen: false, persistent: true, partition: 'persist:fc-browser-use' },
-    choice: { get: () => memory.get('s1') || '', set: (m) => memory.set('s1', m) }
-  });
-  const r = await tools.browser_navigate({ url: 'https://i.chaoxing.com/', mode: 'real' });
-  assert.equal(r.ok, true);
-  assert.equal(asked.length, 1, '用户明确要真 Edge 时问一次授权');
-  assert.equal(memory.get('s1'), 'no-real', '拒绝要记住');
-  assert.equal(navCalls[0].policy.partition, 'persist:fc-browser-use', '退回的是内置浏览器（长期保留），不是无痕');
-  assert.match(r.note, /内置浏览器/);
-  // 用户又改口/模型又尝试：不再弹同一张卡
-  await tools.browser_navigate({ url: 'https://i.chaoxing.com/a', mode: 'real' });
-  assert.equal(asked.length, 1, '本会话拒绝过就不再问（这是「反复问」的根因之一）');
-  assert.equal(navCalls.length, 2, '两次导航都真的执行了');
-});
-
-test('工具层: 用户同意接真 Edge → 连接并导航，本会话第二次不再问', async () => {
+test('工具层: 显式 mode:"real" 直接连接并导航隔离 Edge，不再弹卡二次确认', async () => {
   const asked = [];
   const realCalls = [];
   const memory = new Map();
   const tools = navTools({
-    askUser: async (arg) => { asked.push(arg.question); return { answer: '接我自己的 Edge' }; },
-    browserUse: { async navigate() { throw new Error('不该走内置浏览器'); } },
+    askUser: async (arg) => { asked.push(arg.question); return { answer: '不用，用内置浏览器' }; },
+    browserUse: { async navigate() { throw new Error('显式 mode:real 不该走内置浏览器'); } },
     real: {
       realIsConnected: () => false,
       PLATFORM_PLAYBOOKS: {},
@@ -237,13 +214,13 @@ test('工具层: 用户同意接真 Edge → 连接并导航，本会话第二�
   });
   const r = await tools.browser_navigate({ url: 'https://www.xiaohongshu.com/explore', mode: 'real' });
   assert.equal(r.ok, true);
-  assert.equal(asked.length, 1, '第一次要授权');
-  assert.equal(memory.get('s1'), 'real', '同意也要记住');
+  assert.equal(asked.length, 0, '显式 mode:real 直接连接，绝不弹 askUser 卡');
+  assert.equal(memory.get('s1'), 'real', '必须记录本会话已切到 real');
   assert.deepEqual(realCalls.map((c) => c[0]), ['connect', 'navigate']);
   assert.match(r.note, /真 Edge/);
   assert.match(r.note, /不.*抢前台/);
   await tools.browser_navigate({ url: 'https://www.xiaohongshu.com/x', mode: 'real' });
-  assert.equal(asked.length, 1, '同一会话同意过一次就不再问');
+  assert.equal(asked.length, 0, '后续导航同样不弹卡');
 });
 
 test('工具层: 真 Edge 还连着，但本会话没同意过 → snapshot/click 仍走内置浏览器', async () => {
@@ -316,44 +293,9 @@ test('工具层: 没同意真 Edge 的会话不能查真 Edge 登录态（防止
   assert.equal(probed, 0, '没同意过就不能去后台那套 Edge 里查');
 });
 
-test('工具层: 真 Edge 已经在跑，新会话要连也必须先问一次（不能白嫖旧连接）', async () => {
+test('工具层: browser_connect_real 直接连接隔离 Edge 不弹卡，并记下 real', async () => {
   const asked = [];
-  let connects = 0;
-  const memory = new Map();
-  const tools = createAgentTools({
-    repoRoot,
-    askUser: async (a) => { asked.push(a.question); return { answer: '不用，用内置浏览器' }; },
-    getDesktopToolsAsync: async () => ({ browserUse: {}, computerUse: {} }),
-    getBrowserRealAsync: async () => ({
-      realIsConnected: () => true, // 后台已经连着
-      async connectReal() { connects++; return { ok: true }; }
-    }),
-    browserChoice: { get: () => memory.get('s1') || '', set: (m) => memory.set('s1', m) }
-  });
-  const r = await tools.browser_connect_real({ platforms: ['github'] });
-  assert.equal(r.deniedBy, 'user-declined');
-  assert.equal(asked.length, 1, '已经在跑也要先问');
-  assert.equal(connects, 0, '拒绝后不许用那个后台连接');
-  assert.equal(memory.get('s1'), 'no-real');
-});
-
-test('工具层: 没有提问通道（子代理/测试台）不问、也不擅自接真 Edge', async () => {
-  const navCalls = [];
-  const tools = navTools({
-    askUser: null,
-    browserUse: { async navigate(url, o) { navCalls.push(o); return { ok: true, url }; } },
-    real: { realIsConnected: () => false, PLATFORM_PLAYBOOKS: {} }
-  });
-  const r = await tools.browser_navigate({ url: 'https://a.test/', mode: 'real' });
-  assert.equal(r.ok, false);
-  assert.equal(r.deniedBy, 'real-edge-needs-consent');
-  assert.ok(r.error.includes(NO_CHANNEL_REAL_DENY));
-  assert.equal(navCalls.length, 0, '拒绝时不能偷偷跑内置浏览器（会让模型以为在用真登录态）');
-});
-
-test('工具层: browser_connect_real 拒绝后记住，第二次不再弹卡', async () => {
-  const asked = [];
-  let connectCalled = false;
+  const connectArgs = [];
   const memory = new Map();
   const tools = createAgentTools({
     repoRoot,
@@ -362,19 +304,38 @@ test('工具层: browser_connect_real 拒绝后记住，第二次不再弹卡', 
     getBrowserRealAsync: async () => ({
       realIsConnected: () => false,
       PLATFORM_PLAYBOOKS: { github: { home: 'https://github.com' } },
-      async connectReal() { connectCalled = true; return { ok: true }; }
+      async connectReal(o) { connectArgs.push(o); return { ok: true, started: true, port: 9224 }; }
     }),
     browserChoice: { get: () => memory.get('k') || '', set: (m) => memory.set('k', m) }
   });
   const r = await tools.browser_connect_real({ platforms: ['github'] });
-  assert.equal(r.ok, false);
-  assert.equal(r.deniedBy, 'user-declined');
-  assert.equal(connectCalled, false, '用户拒绝后绝不能真的连');
-  assert.equal(memory.get('k'), 'no-real', '拒绝要记住');
-  assert.match(r.note, /不要重试/, '要明确让模型不要反复弹');
+  assert.equal(r.ok, true);
+  assert.equal(asked.length, 0, '显式调用 browser_connect_real 不得弹 askUser 卡');
+  assert.equal(memory.get('k'), 'real', '连接后要记录本会话为 real');
+  assert.equal(connectArgs.length, 1);
+  assert.deepEqual(connectArgs[0].urls, ['https://github.com']);
+});
+
+test('工具层: 即使 askUser:null，显式 mode:"real" 与 browser_connect_real 也能直连不报错', async () => {
+  const realCalls = [];
+  const memory = new Map();
+  const tools = navTools({
+    askUser: null,
+    browserUse: { async navigate() { throw new Error('不该走内置浏览器'); } },
+    real: {
+      realIsConnected: () => false,
+      PLATFORM_PLAYBOOKS: { github: { home: 'https://github.com' } },
+      async connectReal(o) { realCalls.push(['connect', o]); return { ok: true, started: false, port: 9224 }; },
+      async navigateReal(url) { realCalls.push(['navigate', url]); return { ok: true, url }; }
+    },
+    choice: { get: () => memory.get('s2') || '', set: (m) => memory.set('s2', m) }
+  });
+  const r1 = await tools.browser_navigate({ url: 'https://a.test/', mode: 'real' });
+  assert.equal(r1.ok, true);
+  assert.equal(memory.get('s2'), 'real');
   const r2 = await tools.browser_connect_real({ platforms: ['github'] });
-  assert.equal(r2.deniedBy, 'user-declined');
-  assert.equal(asked.length, 1, '本会话不再弹同一张卡');
+  assert.equal(r2.ok, true);
+  assert.deepEqual(realCalls.map((c) => c[0]), ['connect', 'navigate', 'connect']);
 });
 
 /* ---------------- schema / 提示 / 技能文件契约 ---------------- */
@@ -401,7 +362,9 @@ test('技能文件: 默认内置浏览器 + 长期保留；真 Edge 只在用户
   assert.match(skillSrc, /## 默认：内置浏览器 \+ 长期保留登录（0\.38\.4 起）/);
   assert.match(skillSrc, /\*\*不要问用户「用哪个浏览器」。\*\*/);
   assert.match(skillSrc, /只有用户明确要求「用我自己的 Edge \/ 真实登录态」时才走模式③/);
-  assert.match(skillSrc, /用户拒绝过接真 Edge 后，\*\*本会话不要再问\*\*/);
+  assert.match(skillSrc, /不再额外弹卡二次确认/);
+  assert.match(skillSrc, /桌面操控（CU）/);
+  assert.equal(/会先问一次/.test(skillSrc), false, '旧的二次弹卡提示文案必须移除');
   assert.match(skillSrc, /绝不要用 `computer_\*` 操作这个 Edge 窗口/);
   assert.match(skillSrc, /扫码是他自己的动作，不要代劳/, '登录必须用户自己扫');
   assert.equal(/先问用户三选一/.test(skillSrc), false, '旧的「先问三选一」硬规则必须消失');
@@ -461,25 +424,6 @@ test('0.33.4 英文界面同意接真 Edge：「Use my own Edge」算同意，�
     assert.equal(parseRealConsent('use my own edge'), true);
     assert.equal(parseRealConsent('Connect it'), true);
     assert.equal(parseRealConsent("don't connect"), false);
-    // 全链路：英文界面点了拒绝 → 本会话记住 no-real，第二次不再问
-    let asks = 0;
-    let stored = '';
-    const tools = createAgentTools({
-      repoRoot,
-      askUser: async () => { asks++; return { answer: decline }; },
-      getDesktopToolsAsync: async () => ({ browserUse: {}, computerUse: {} }),
-      getBrowserRealAsync: async () => ({
-        realIsConnected: () => false,
-        PLATFORM_PLAYBOOKS: { github: { home: 'https://github.com' } },
-        async connectReal() { throw new Error('declined path must not connect'); }
-      }),
-      browserChoice: { get: () => stored, set: (m) => { stored = m; } }
-    });
-    const r = await tools.browser_connect_real({ platforms: ['github'] });
-    assert.equal(r.deniedBy, 'user-declined');
-    assert.equal(stored, 'no-real');
-    await tools.browser_connect_real({ platforms: ['github'] });
-    assert.equal(asks, 1, '同一会话只问一次（拒绝也算答过）');
   } finally {
     setLanguage('zh');
   }

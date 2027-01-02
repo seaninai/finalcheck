@@ -491,7 +491,17 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
         sourceMeta = { id: `screen:${display.id}:${region ? 'region' : 'grid'}`, name: region ? 'Primary Screen (FastRegion)' : 'Primary Screen (Grid)' };
         sourceCount = 1;
         if (settleInfo) {
-          frameStreamInfo = { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: region ? 'fast-region' : 'fast-grid' };
+          frameStreamInfo = {
+            hit: true,
+            changed: settleInfo.changed,
+            settled: settleInfo.settled,
+            waitedMs: settleInfo.waitedMs,
+            mode: region ? 'fast-region' : 'fast-grid',
+            ...(settleInfo.frameSeq != null ? { frameSeq: settleInfo.frameSeq } : {}),
+            ...(settleInfo.capturedAt != null ? { capturedAt: settleInfo.capturedAt } : {}),
+            ...(settleInfo.elapsedSinceActionMs != null ? { elapsedSinceActionMs: settleInfo.elapsedSinceActionMs } : {}),
+            ...(settleInfo.changedRect != null ? { changedRect: settleInfo.changedRect } : {})
+          };
         }
       }
     } catch { /* 快速区域/网格捕获失败时回退常规路径 */ }
@@ -514,7 +524,10 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
         ageMs: hit.ageMs,
         jpegCached: hit.jpegCached,
         settled: hit.settled,
-        waitedMs: hit.waitedMs
+        waitedMs: hit.waitedMs,
+        ...(hit.frameSeq != null ? { frameSeq: hit.frameSeq } : {}),
+        ...(hit.capturedAt != null ? { capturedAt: hit.capturedAt } : {}),
+        ...(hit.elapsedSinceActionMs != null ? { elapsedSinceActionMs: hit.elapsedSinceActionMs } : {})
       };
     }
   }
@@ -716,7 +729,17 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
           elements: uiEls.map
         };
         const fsInfo = settleInfo
-          ? { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: 'fast-window' }
+          ? {
+              hit: true,
+              changed: settleInfo.changed,
+              settled: settleInfo.settled,
+              waitedMs: settleInfo.waitedMs,
+              mode: 'fast-window',
+              ...(settleInfo.frameSeq != null ? { frameSeq: settleInfo.frameSeq } : {}),
+              ...(settleInfo.capturedAt != null ? { capturedAt: settleInfo.capturedAt } : {}),
+              ...(settleInfo.elapsedSinceActionMs != null ? { elapsedSinceActionMs: settleInfo.elapsedSinceActionMs } : {}),
+              ...(settleInfo.changedRect != null ? { changedRect: settleInfo.changedRect } : {})
+            }
           : null;
         return {
           ok: true, buf: fastWin.jpegBuf, mime: 'image/jpeg', width: fastWin.width, height: fastWin.height,
@@ -1171,6 +1194,11 @@ async function runAction(action, params) {
     }
     const blocker = occludedBy(top, foreground);
     if (!blocker) continue;
+    // 免权限全屏截图下允许直接点 Windows 任务栏 / 托盘（explorer），避免唤起缩进托盘的软件时被误判遮挡
+    if (unrestrictedMode && !shot.windowRect && /^explorer(\.exe)?$/i.test(String(top?.process || ''))) {
+      guard.allowAnyWindow = true;
+      continue;
+    }
     if (uiaEligible) {
       const viaUia = await tryUiaClick(foreground, point);
       // 0.30.1 P0：只有 UIA **成功**才结束本点；失败/结果未知一律落到下面的 occluded 拒绝。

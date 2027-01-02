@@ -118,27 +118,18 @@ test('0.34.1 ②: 灾难命令黑名单在 full 下照旧直接拒绝（不可�
   }
 });
 
-test('0.34.1 ②: full 模式不影响 CU 授权与真 Edge consent 的独立闸', () => {
-  // 这两条各有独立实现（computer_request_access / browser_connect_real），
-  // 走的是 askUser 直连而不是 askPolicyOverride —— 这里用源码钉住，
-  // 防止以后的「full 全放行」重构顺手删掉它们。
+test('0.34.1 ②: full 模式不影响 CU 授权独立入口，且真 Edge 不再弹二次确认卡', () => {
+  // 0.45.8 起默认走内置浏览器，用户显式指定真 Edge 时直连不再弹 buildRealConsentPrompt；
+  // CU 授权工具（computer_request_access）仍独立注册，不受 askPolicyOverride 的 full 短路影响。
   const src = fs.readFileSync('desktop/src/main/agent-tools.mjs', 'utf8');
   assert.match(src, /computer_request_access/, 'CU 授权工具必须存在');
-  assert.match(src, /buildRealConsentPrompt/, '真 Edge consent 卡必须存在');
+  assert.doesNotMatch(src, /buildRealConsentPrompt/, '真 Edge 二次确认弹窗已移除');
 
-  // CU 授权块里不能有 full 短路。注意：**要先剥掉注释再判**，
-  // 否则我写在 askPolicyOverride 上方那条说明「full 不短路 CU」的注释会被自己误判。
   const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const cuStart = src.indexOf("tools.computer_request_access");
   assert.ok(cuStart > 0, '必须能找到 CU 授权工具的实现');
   const cuBody = stripComments(src.slice(cuStart, cuStart + 1200));
   assert.equal(/getMode\(\)\s*===\s*'full'/.test(cuBody), false, 'CU 授权代码里不能有 full 短路');
-
-  // 真 Edge consent 同理
-  const realStart = src.indexOf('buildRealConsentPrompt({');
-  assert.ok(realStart > 0);
-  const realBody = stripComments(src.slice(Math.max(0, realStart - 400), realStart + 800));
-  assert.equal(/getMode\(\)\s*===\s*'full'/.test(realBody), false, '真 Edge consent 里不能有 full 短路');
 });
 
 /* ================= ③ 任务栏提醒 ================= */

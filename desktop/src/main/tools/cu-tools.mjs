@@ -3,6 +3,60 @@
 import { checkScreenshotBudget } from '../cu-workflow-budget.mjs';
 import { realEdgeRedirect } from '../browser-choice.mjs';
 
+function buildFramePrefix(fsInfo) {
+  if (!fsInfo) return '';
+  const frameLabel = fsInfo.frameSeq != null ? `实时帧 #${fsInfo.frameSeq}` : '实时帧';
+  const timePart = fsInfo.elapsedSinceActionMs != null
+    ? `t=+${fsInfo.elapsedSinceActionMs}ms`
+    : (fsInfo.waitedMs > 0 ? `t=+${fsInfo.waitedMs}ms` : '');
+  return timePart ? `${frameLabel}（${timePart}）` : frameLabel;
+}
+
+function formatScreenshotFrameMeta(fsInfo) {
+  if (!fsInfo) return '';
+  const frameLabel = fsInfo.frameSeq != null ? `实时帧 #${fsInfo.frameSeq}` : '实时帧';
+  const parts = [];
+  if (fsInfo.elapsedSinceActionMs != null) {
+    parts.push(`t=+${fsInfo.elapsedSinceActionMs}ms`);
+  } else if (fsInfo.waitedMs > 0) {
+    parts.push(`t=+${fsInfo.waitedMs}ms`);
+  }
+  if (Array.isArray(fsInfo.changedRect) && fsInfo.changedRect.length === 4) {
+    parts.push(`变化区域 [${fsInfo.changedRect.join(',')}]`);
+  } else if (fsInfo.changed === false) {
+    parts.push('无明显变化');
+  }
+  return parts.length ? `${frameLabel}（${parts.join('，')}）。` : `${frameLabel}。`;
+}
+
+export function formatFrameDeltaNote(observation) {
+  const fsInfo = observation?.frameStream;
+  const idTag = observation?.canAct && observation?.screenshot_id
+    ? `已附最新 screenshot_id=${observation.screenshot_id}，可直接继续下一步动作，无需单独补调 computer_screenshot。`
+    : '';
+  const framePrefix = buildFramePrefix(fsInfo);
+  if (observation?.windowSource === 'fast-window') {
+    const gridTag = observation.grid ? `，已保留 ${observation.grid}px 坐标网格` : '';
+    const metaParts = [];
+    if (framePrefix) metaParts.push(framePrefix);
+    if (Array.isArray(fsInfo?.changedRect) && fsInfo.changedRect.length === 4) {
+      metaParts.push(`变化区域 [${fsInfo.changedRect.join(',')}]`);
+    }
+    if (fsInfo?.settled) metaParts.push(`${fsInfo.waitedMs}ms 后落定`);
+    const metaTag = metaParts.length ? `，${metaParts.join('，')}` : '';
+    return `已同步最新 1:1 前台窗口画面（${observation.width}x${observation.height}，窗口坐标系不变${gridTag}）${metaTag}。${idTag}`.trim();
+  }
+  if (!fsInfo) return `动作已执行，已附上操作后的截图。${idTag}`.trim();
+  const settleTag = fsInfo.settled ? `，${fsInfo.waitedMs}ms 后落定` : '';
+  const rectTag = Array.isArray(fsInfo.changedRect) && fsInfo.changedRect.length === 4
+    ? `（变化区域 [${fsInfo.changedRect.join(',')}]）`
+    : '';
+  const diffTag = fsInfo.changed
+    ? `${framePrefix}：界面已变化${rectTag}${settleTag}。`
+    : `${framePrefix}：未检测到明显像素变化${settleTag}（若预期界面应变化，请核对坐标或焦点）。`;
+  return `${diffTag}${idTag}`.trim();
+}
+
 export function registerComputerUseTools({
   tools,
   withDesktopTool,
@@ -110,7 +164,8 @@ export function registerComputerUseTools({
           ? `这是窗口自身捕获（来源 ${r.windowSource}，窗口物理 rect x=${r.windowRect.x} y=${r.windowRect.y} ${r.windowRect.width}x${r.windowRect.height}）。动手时传这张图的 screenshot_id，坐标直接用图上的像素（按窗口原点映射回屏幕）。`
           : '动手时传这张全屏图的 screenshot_id，坐标直接用图上的像素。')
       : '这张图仅供观察。动手前让目标应用处于前台，并获取可操作的截图。';
-    const notes = [r.note, `${fg}。${guidance}`].filter(Boolean).join(' ');
+    const frameMeta = formatScreenshotFrameMeta(r.frameStream);
+    const notes = [r.note, `${fg}。${guidance}`, frameMeta].filter(Boolean).join(' ');
     return { r, canAct, notes };
   };
 
@@ -150,25 +205,6 @@ export function registerComputerUseTools({
     : defaultCaptureComputerScreenshot;
 
   const isLiveStreamRunning = (computerUse) => Boolean(computerUse?.getFrameStreamStats?.()?.running);
-
-  const formatFrameDeltaNote = (observation) => {
-    const fsInfo = observation?.frameStream;
-    const idTag = observation.canAct && observation.screenshot_id
-      ? `已附最新 screenshot_id=${observation.screenshot_id}，可直接继续下一步动作，无需单独补调 computer_screenshot。`
-      : '';
-    if (observation?.windowSource === 'fast-window') {
-      const settleTag = fsInfo?.settled ? `（${fsInfo.waitedMs}ms 后落定）` : '';
-      const gridTag = observation.grid ? `，已保留 ${observation.grid}px 坐标网格` : '';
-      return `已同步最新 1:1 前台窗口画面（${observation.width}x${observation.height}，窗口坐标系不变${gridTag}）${settleTag}。${idTag}`.trim();
-    }
-    if (!fsInfo) return `动作已执行，已附上操作后的截图。${idTag}`.trim();
-    const settleTag = fsInfo.settled ? `，${fsInfo.waitedMs}ms 后落定` : '';
-    const rectTag = Array.isArray(fsInfo.changedRect) ? `（变化区域 [${fsInfo.changedRect.join(',')}]）` : '';
-    const diffTag = fsInfo.changed
-      ? `实时帧已同步：界面已变化${rectTag}${settleTag}。`
-      : `实时帧已同步：未检测到明显像素变化${settleTag}（若预期界面应变化，请核对坐标或焦点）。`;
-    return `${diffTag}${idTag}`.trim();
-  };
 
   const buildObserveArgs = (computerUse, result) => {
     const live = isLiveStreamRunning(computerUse);
@@ -342,9 +378,11 @@ export function registerComputerUseTools({
         screenshotId: canAct ? observation.screenshot_id : null,
         reason: canAct ? null : (observation.observationOnlyReason || '目标不在前台')
       };
+      const seqNote = summarizeSequenceResult({ steps, completed: completedResults.length, failed: null, lastObservation });
+      const deltaNote = observation.ok && observation.frameStream ? formatFrameDeltaNote(observation) : '';
       return {
         ...base,
-        note: summarizeSequenceResult({ steps, completed: completedResults.length, failed: null, lastObservation }),
+        note: [seqNote, deltaNote].filter(Boolean).join(' '),
         observation: canAct ? observation : null,
         observationOnly: canAct ? null : observation,
         ...(canAct ? { screenshot_id: observation.screenshot_id, __images } : { __images })
