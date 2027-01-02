@@ -973,11 +973,14 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
       // 查 llama-server 有没有在跑这类正常开发里的 Get-Process / ctypes 被反复拒，一个会话撞了几十次。
       // 跑项目里的脚本文件（python x.py / node x.mjs）也不算探测。
       if (cuWorkflowUsed.cuActive && isProbeCommand(cmd) && !runsScriptFile(cmd)) {
-        const probeVerdict = checkProbeBudget({ used: cuWorkflowUsed, budget: cuWorkflowBudget, command: cmd });
-        if (!probeVerdict.allowed) {
-          return { error: probeVerdict.error, deniedBy: probeVerdict.deniedBy, hint: probeVerdict.hint };
+        const dt = await getDesktopToolsAsync().catch(() => null);
+        if (!dt?.computerUse?.isUnrestricted?.()) {
+          const probeVerdict = checkProbeBudget({ used: cuWorkflowUsed, budget: cuWorkflowBudget, command: cmd });
+          if (!probeVerdict.allowed) {
+            return { error: probeVerdict.error, deniedBy: probeVerdict.deniedBy, hint: probeVerdict.hint };
+          }
+          cuWorkflowUsed.probes += 1;
         }
-        cuWorkflowUsed.probes += 1;
       }
       const sandboxMode = policy?.mode || 'off';
       // 沙箱默认关闭（2026-11-17 决策，理由见 sandboxEnabled 注释）：
@@ -1097,6 +1100,12 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         windowSource: r.windowSource ?? null,
         ...(r.grid ? { grid: r.grid } : {}),
         ...(r.targetHwnd ? { hwnd: r.targetHwnd } : {}),
+        ...(Array.isArray(r.elements) && r.elements.length
+          ? {
+              elements_count: r.elements.length,
+              elements: r.elements.map((e) => `${e.ref} [${e.type}] ${e.name} (${e.x},${e.y})`)
+            }
+          : {}),
         screenshot_id: canAct ? r.screenshotId : null,
         canAct,
         observationOnlyReason: r.observationOnlyReason,

@@ -41,16 +41,20 @@ export function validateSequenceStep(step, index = 0) {
     if (!keys) return `${where}（key）缺少 keys`;
   }
   if (action === 'drag' || action === 'left_click_drag') {
+    const hasStartRef = typeof step.ref === 'string' && step.ref.trim().length > 0;
+    const hasEndRef = typeof (step.ref2 ?? step.to_ref) === 'string' && String(step.ref2 ?? step.to_ref).trim().length > 0;
     const x1 = step.x1 ?? step.fromX ?? step.x;
     const y1 = step.y1 ?? step.fromY ?? step.y;
-    if (!Number.isFinite(Number(x1)) || !Number.isFinite(Number(y1)) ||
-      !Number.isFinite(Number(step.x2)) || !Number.isFinite(Number(step.y2))) {
-      return `${where}（${action}）需要数字起点 (x,y) 与终点 (x2,y2)（截图像素）`;
+    const startOk = hasStartRef || (Number.isFinite(Number(x1)) && Number.isFinite(Number(y1)));
+    const endOk = hasEndRef || (Number.isFinite(Number(step.x2)) && Number.isFinite(Number(step.y2)));
+    if (!startOk || !endOk) {
+      return `${where}（${action}）需要数字起点 (x,y) 或 ref，以及终点 (x2,y2) 或 ref2（截图像素或控件编号）`;
     }
   }
   if (['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'move'].includes(action)) {
-    if (!Number.isFinite(Number(step.x)) || !Number.isFinite(Number(step.y))) {
-      return `${where}（${action}）需要数字 x、y（截图像素）`;
+    const hasRef = typeof step.ref === 'string' && step.ref.trim().length > 0;
+    if (!hasRef && (!Number.isFinite(Number(step.x)) || !Number.isFinite(Number(step.y)))) {
+      return `${where}（${action}）需要数字 x、y（截图像素）或控件编号 ref（如 "#3"）`;
     }
   }
   if (action === 'scroll') {

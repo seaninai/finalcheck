@@ -40,3 +40,5 @@ export async function uiaInvokeAt() {
   return host.invokeResult;
 }
 export const uiaObserve = async () => host.observation;
+export const uiaSnapshot = async () => host.snapshot || { ok: false, visited: 0, elements: [] };
+export const shutdownInput = () => {};

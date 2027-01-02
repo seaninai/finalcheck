@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.4] - 2027-01-02
+
+### Added
+
+- Automatically attached Windows UI Automation interactive element snapshots (`#1`, `#2`, `#3`...) to desktop screenshots so `computer_action` and `computer_sequence` can click buttons by `ref` name/number instead of guessing pixel coordinates (zero overhead on non-UIA apps like WeChat).
+- Added human mouse-takeover auto-pause during desktop automation: moving your physical mouse immediately pauses automation and releases the overlay without needing to press `ESC`.
+
+### Improved
+
+- Routed `region` zoom screenshots through the persistent fast-capture path (~40–120 ms instead of ~1.15 s) and added localized Chinese/English window title alias matching (e.g. matching Calculator, Paint, Notepad, and WeChat across locales).
+- Exempted window probe quota checks in unrestricted desktop mode so launching apps via shell commands is never falsely blocked.
+
 ## [0.45.3] - 2027-01-02
 
 ### Added

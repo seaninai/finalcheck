@@ -14,7 +14,7 @@ import {
 import { createWindowCapture, windowSourceId } from './computer-window-capture.mjs';
 import { detectWinapp, winappScreenshotCommand, parseWinappScreenshotJson } from './winapp-cli.mjs';
 import {
-  classifyUiaError, rememberUiaVerdict, shutdownUia, uiaApplicability, uiaClickEligible, uiaInvokeAt, uiaObserve
+  classifyUiaError, rememberUiaVerdict, shutdownUia, uiaApplicability, uiaClickEligible, uiaInvokeAt, uiaObserve, uiaSnapshot
 } from './uia-adapter.mjs';
 import { hasChordModifiers, postDeliveryDecision, postDeliveryResult } from './post-delivery.mjs';
 import { makeFailFast, normalizeTimeout, waitForCondition } from './wait-for.mjs';
@@ -47,7 +47,17 @@ const uiaVerdicts = new Map();
 let cuModeActive = false;
 let cuModeListener = null;
 let escapeSuspendListener = null;
+let humanTakeoverListener = null;
 let pauseHold = false;
+// 0.45.4 人动鼠标即停（借鉴 Freefall 低摩擦安全让位，零钩子风险）：
+// 记录 FC 自己把鼠标放到哪，在非动作执行期间若检测到光标被用户拖走 >= 80px，立刻暂停让位。
+let syntheticCursor = null; // { x, y, at }
+let actionInProgress = false;
+let humanTakeoverActive = false;
+let mouseWatcherTimer = null;
+let customCursorReader = null;
+const HUMAN_TAKEOVER_THRESHOLD_PX = 80;
+
 // 0.45.2 用户拍板：桌面端默认免除 CU 权限弹窗与 tier 限制（纯 Node 单测仍走严格策略，或可用 FC_CU_STRICT_POLICY=1 恢复）
 let unrestrictedMode = Boolean(process.versions?.electron) && process.env.FC_CU_STRICT_POLICY !== '1';
 export function isUnrestricted() { return unrestrictedMode; }
@@ -55,6 +65,75 @@ export function setUnrestrictedMode(enabled) { unrestrictedMode = Boolean(enable
 export function onEscapeSuspend(cb) {
   escapeSuspendListener = typeof cb === 'function' ? cb : null;
 }
+export function onHumanTakeover(cb) {
+  humanTakeoverListener = typeof cb === 'function' ? cb : null;
+}
+export function setCursorReaderForTests(fn) {
+  customCursorReader = typeof fn === 'function' ? fn : null;
+}
+
+function readPhysicalCursor() {
+  if (customCursorReader) {
+    try { return customCursorReader(); } catch { return null; }
+  }
+  if (typeof screen?.getCursorScreenPoint !== 'function') return null;
+  try {
+    const dip = screen.getCursorScreenPoint();
+    if (!dip) return null;
+    if (input.inputSupported() && typeof screen.dipToScreenPoint === 'function') {
+      return screen.dipToScreenPoint(dip);
+    }
+    return { x: Math.round(dip.x), y: Math.round(dip.y) };
+  } catch { return null; }
+}
+
+function triggerHumanTakeover(movedPx) {
+  if (humanTakeoverActive) return;
+  humanTakeoverActive = true;
+  latestScreenshot = null;
+  syntheticCursor = null;
+  stopMouseTakeoverWatcher();
+  frameBridge.stop();
+  // 退出遮罩让用户立刻拿回完整屏幕控制权，但保留 pauseHold 等待用户「继续」
+  if (cuModeActive) {
+    cuModeActive = false;
+    try { cuModeListener?.(false); } catch { /* ignore */ }
+  }
+  pauseHold = true;
+  try { humanTakeoverListener?.({ movedPx }); } catch { /* ignore */ }
+}
+
+function checkHumanMouseTakeover() {
+  if (humanTakeoverActive) return true;
+  if (process.env.FC_CU_MOUSE_TAKEOVER === '0') return false;
+  if (!syntheticCursor || actionInProgress) return false;
+  const cur = readPhysicalCursor();
+  if (!cur || !Number.isFinite(cur.x) || !Number.isFinite(cur.y)) return false;
+  const movedPx = Math.abs(cur.x - syntheticCursor.x) + Math.abs(cur.y - syntheticCursor.y);
+  if (movedPx >= HUMAN_TAKEOVER_THRESHOLD_PX) {
+    triggerHumanTakeover(movedPx);
+    return true;
+  }
+  return false;
+}
+
+function stopMouseTakeoverWatcher() {
+  if (mouseWatcherTimer) {
+    clearInterval(mouseWatcherTimer);
+    mouseWatcherTimer = null;
+  }
+}
+
+function startMouseTakeoverWatcher() {
+  if (mouseWatcherTimer || process.env.FC_CU_MOUSE_TAKEOVER === '0') return;
+  if (!customCursorReader && typeof screen?.getCursorScreenPoint !== 'function') return;
+  mouseWatcherTimer = setInterval(() => {
+    if (!cuModeActive) { stopMouseTakeoverWatcher(); return; }
+    checkHumanMouseTakeover();
+  }, 120);
+  if (typeof mouseWatcherTimer.unref === 'function') mouseWatcherTimer.unref();
+}
+
 export function onComputerUseModeChange(cb) {
   cuModeListener = typeof cb === 'function' ? cb : null;
   if (cuModeActive) { try { cb?.(true); } catch { /* 订阅方故障不影响桌面操作 */ } }
@@ -63,10 +142,17 @@ function setCuMode(active) {
   // 0.30.0：任何显式的模式切换都清掉 paused 续期标记——成功恢复动作（active=true）说明会话已经在动，
   // 不需要再为「等继续」续命；真正的退出（active=false）更是终态。
   pauseHold = false;
+  if (active) humanTakeoverActive = false;
   if (cuModeActive === active) return;
   cuModeActive = active;
-  if (active && isLiveStreamEnvEnabled() && canUseWinFastCap() && !frameBridge.isRunning()) {
-    try { startFrameStream(); } catch { /* 预热失败不影响主路径 */ }
+  if (active) {
+    startMouseTakeoverWatcher();
+    if (isLiveStreamEnvEnabled() && canUseWinFastCap() && !frameBridge.isRunning()) {
+      try { startFrameStream(); } catch { /* 预热失败不影响主路径 */ }
+    }
+  } else {
+    stopMouseTakeoverWatcher();
+    syntheticCursor = null;
   }
   try { cuModeListener?.(active); } catch { /* UI 故障不影响桌面操作 */ }
 }
@@ -79,6 +165,9 @@ export function resumeCuMode() {
 }
 export function endComputerUseSession() {
   latestScreenshot = null;
+  syntheticCursor = null;
+  humanTakeoverActive = false;
+  stopMouseTakeoverWatcher();
   if (pauseHold) { pauseHold = false; return; } // 0.30.0：paused 让位后的续期——遮罩留着，下一回合收尾再退
   frameBridge.stop();
   setCuMode(false);
@@ -94,6 +183,9 @@ export function grantedApps() { return ledger.list(); }
 export function grantApps(names) { return ledger.grant(names); }
 export function revokeApps() {
   latestScreenshot = null;
+  syntheticCursor = null;
+  humanTakeoverActive = false;
+  stopMouseTakeoverWatcher();
   frameBridge.stop();
   setCuMode(false);
   return ledger.revokeAll();
@@ -150,12 +242,70 @@ function canUseDisplay(display, state) {
 export function captureScreen(options = {}) {
   return withDesktopOperation(async () => {
     latestScreenshot = null;
+    // 用户新回合显式重新截屏时清掉上一轮的鼠标让位标记（内部自动回传不重置）
+    if (options?._internalObserve !== true) {
+      humanTakeoverActive = false;
+      syntheticCursor = null;
+    }
     try {
       return await capture(options);
     } catch (error) {
       return { ok: false, error: `截图失败：${error?.message || error}` };
     }
   });
+}
+
+// 0.45.4：为 UIA 富应用（计算器/Paint/Office/记事本/设置等）自动生成 #1/#2/#3 交互控件编号表。
+// 微信/Electron/浏览器等无树应用命中 uiaApplicability === 'skip' 直接 0ms 跳过。
+async function collectWindowElements({ target, display, windowRect, imageWidth, imageHeight }) {
+  const empty = { list: [], map: null };
+  if (process.platform !== 'win32' || process.env.FC_CU_UIA_SNAPSHOT === '0') return empty;
+  if (!target?.hwnd || typeof uiaSnapshot !== 'function') return empty;
+  const appState = uiaApplicability(target.process, { cache: uiaVerdicts });
+  if (appState === 'skip') return empty;
+  try {
+    const snap = await uiaSnapshot(target.hwnd, { maxElements: 80, pid: target.pid, timeoutMs: 1200 });
+    if (!snap?.ok) return empty;
+    if (snap.visited <= 1 && snap.elements.length === 0 && appState === 'unknown') {
+      rememberUiaVerdict(uiaVerdicts, target.process, 'skip');
+      return empty;
+    }
+    if (snap.elements.length > 0 && appState === 'unknown') {
+      rememberUiaVerdict(uiaVerdicts, target.process, 'uia');
+    }
+    const originX = windowRect ? windowRect.x : display.bounds.x;
+    const originY = windowRect ? windowRect.y : display.bounds.y;
+    const physW = windowRect ? windowRect.width : display.bounds.width;
+    const physH = windowRect ? windowRect.height : display.bounds.height;
+    if (!physW || !physH || !imageWidth || !imageHeight) return empty;
+
+    const list = [];
+    const map = new Map();
+    const seen = new Set();
+    for (const el of snap.elements) {
+      const ix = Math.round(((el.cx - originX) * imageWidth) / physW);
+      const iy = Math.round(((el.cy - originY) * imageHeight) / physH);
+      if (ix < 0 || iy < 0 || ix >= imageWidth || iy >= imageHeight) continue;
+      const dedupKey = `${el.type}:${el.name}:${Math.round(ix / 4)}:${Math.round(iy / 4)}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const ref = `#${list.length + 1}`;
+      const entry = {
+        ref,
+        type: el.type,
+        name: el.name,
+        x: ix,
+        y: iy,
+        w: Math.max(1, Math.round((el.rect.width * imageWidth) / physW)),
+        h: Math.max(1, Math.round((el.rect.height * imageHeight) / physH))
+      };
+      list.push(entry);
+      map.set(ref, entry);
+    }
+    return { list, map: list.length ? map : null };
+  } catch {
+    return empty;
+  }
 }
 
 // 实时纯视觉帧环桥接（借鉴 Skydive / Freefall 后台抓帧环 + ChangeGate 差分缓存）：
@@ -268,7 +418,7 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
   let sourceCount = 0;
   let frameStreamInfo = null;
 
-  if (gridStep > 0 && canUseWinFastCap()) {
+  if ((gridStep > 0 || region) && canUseWinFastCap()) {
     try {
       let settleInfo = null;
       if (waitForSettle && frameBridge.isRunning()) {
@@ -284,13 +434,13 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
         buf = fastGrid.jpegBuf;
         width = fastGrid.width;
         height = fastGrid.height;
-        sourceMeta = { id: `screen:${display.id}:grid`, name: 'Primary Screen (Grid)' };
+        sourceMeta = { id: `screen:${display.id}:${region ? 'region' : 'grid'}`, name: region ? 'Primary Screen (FastRegion)' : 'Primary Screen (Grid)' };
         sourceCount = 1;
         if (settleInfo) {
-          frameStreamInfo = { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: 'fast-grid' };
+          frameStreamInfo = { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: region ? 'fast-region' : 'fast-grid' };
         }
       }
-    } catch { /* 网格快速捕获失败时回退常规路径 */ }
+    } catch { /* 快速区域/网格捕获失败时回退常规路径 */ }
   }
 
   if (!buf && !region && useFrameStream !== false && frameBridge.isRunning()) {
@@ -373,6 +523,9 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
 
   const screenshotId = randomUUID();
   const canAct = !observationOnlyReason;
+  const uiEls = (!region && canAct && foreground)
+    ? await collectWindowElements({ target: foreground, display, windowRect: null, imageWidth: width, imageHeight: height })
+    : { list: [], map: null };
   if (canAct) setCuMode(true);
 
   latestScreenshot = {
@@ -380,6 +533,7 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
     // 0.29.4 P0 红线：bounds 仍是全屏物理 bounds；region/windowRect 都是独立字段，不进 bounds。
     bounds: display.bounds, foreground, virtualScreen: after.virtualScreen,
     focusHwnd: before?.foreground?.focusHwnd === foreground?.focusHwnd ? foreground?.focusHwnd : null,
+    elements: uiEls.map,
     windowSource: 'screen',
     windowRect: null,
     region: region ?? null
@@ -396,6 +550,7 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
     foreground: brief(foreground),
     virtualScreen: after.virtualScreen ?? null,
     grid: gridStep > 0 ? gridStep : null,
+    ...(uiEls.list.length ? { elements: uiEls.list } : {}),
     note: [fallbackNote, gridStep > 0 ? `已原生叠加 ${gridStep}px 像素坐标网格（直接按刻度坐标操作，无需写脚本量图）。` : ''].filter(Boolean).join(' ') || null,
     ...(frameStreamInfo ? { frameStream: frameStreamInfo } : {})
   };
@@ -492,14 +647,19 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
         }
         const screenshotId = randomUUID();
         const canAct = !obsReason;
+        const winRectObj = { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: fastWin.width, imageHeight: fastWin.height };
+        const uiEls = await collectWindowElements({
+          target, display, windowRect: winRectObj, imageWidth: fastWin.width, imageHeight: fastWin.height
+        });
         if (canAct) setCuMode(true);
         latestScreenshot = {
           screenshotId, canAct, observationOnlyReason: obsReason, display, width: fastWin.width, height: fastWin.height,
           bounds: display.bounds, foreground: fgFast, virtualScreen: afterFast.virtualScreen,
           focusHwnd: before?.foreground?.focusHwnd === fgFast?.focusHwnd ? fgFast?.focusHwnd : null,
           windowSource: 'fast-window',
-          windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: fastWin.width, imageHeight: fastWin.height },
-          region: null
+          windowRect: winRectObj,
+          region: null,
+          elements: uiEls.map
         };
         const fsInfo = settleInfo
           ? { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: 'fast-window' }
@@ -513,12 +673,14 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
           targetHwnd: target.hwnd, targetProcess: target.process ?? null, targetTitle: target.title ?? '',
           region: null,
           grid: gridStep > 0 ? gridStep : null,
+          ...(uiEls.list.length ? { elements: uiEls.list } : {}),
           source: { id: windowSourceId(target.hwnd), name: target.title ?? '' },
           foreground: brief(fgFast),
           virtualScreen: afterFast.virtualScreen ?? null,
           ...(fsInfo ? { frameStream: fsInfo } : {}),
           note: `已用高速前台窗口 1:1 捕获（${fastWin.grabMs}ms，hwnd=${target.hwnd}，${target.process ?? ''}「${target.title ?? ''}」` +
-            (gridStep > 0 ? `，已叠加 ${gridStep}px 像素坐标网格` : '') + '）。'
+            (gridStep > 0 ? `，已叠加 ${gridStep}px 像素坐标网格` : '') +
+            (uiEls.list.length ? `，识别到 ${uiEls.list.length} 个可点控件（可直接传 ref:"#编号" 精准点击）` : '') + '）。'
         };
       }
     } catch { /* 快速窗口抓帧失败时无缝回退 WGC */ }
@@ -564,6 +726,10 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
   const canAct = !observationOnlyReason;
   const buf = image.toPNG();
   if (!buf.length) return { ok: false, error: '截图编码失败。' };
+  const winRectObj = { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: width, imageHeight: height };
+  const uiEls = await collectWindowElements({
+    target, display, windowRect: winRectObj, imageWidth: width, imageHeight: height
+  });
   if (canAct) setCuMode(true);
 
   latestScreenshot = {
@@ -573,6 +739,7 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
     // 做 scale 映射），绝不写进 bounds。
     bounds: display.bounds, foreground, virtualScreen: after.virtualScreen,
     focusHwnd: before?.foreground?.focusHwnd === foreground?.focusHwnd ? foreground?.focusHwnd : null,
+    elements: uiEls.map,
     windowSource: level,
     windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: width, imageHeight: height },
     region: null
@@ -587,6 +754,7 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle
     targetProcess: target.process ?? null,
     targetTitle: target.title ?? '',
     region: null,
+    ...(uiEls.list.length ? { elements: uiEls.list } : {}),
     source: { id: windowSourceId(target.hwnd), name: target.title ?? '' },
     foreground: brief(foreground),
     virtualScreen: after.virtualScreen ?? null,
@@ -735,6 +903,15 @@ export function performAction(action, params = {}) {
 
 async function runAction(action, params) {
   if (!clickActions.has(action) && !otherActions.has(action)) return { ok: false, error: `不认识的桌面动作：${action}` };
+  // 0.45.4 人动鼠标即停：若检测到用户主动移动了鼠标，立即让位暂停，绝不抢回鼠标。
+  if (action !== 'focus' && checkHumanMouseTakeover()) {
+    return {
+      ok: false,
+      paused: true,
+      deniedBy: 'user-active',
+      error: '检测到你手动移动了鼠标，已自动暂停桌面操控并交还控制权。等你操作完后回复「继续」即可接着做。'
+    };
+  }
   let state = await desktopContext();
   if (!state.ok) return { ok: false, error: state.reason };
   let foreground = state.foreground;
@@ -835,6 +1012,35 @@ async function runAction(action, params) {
     ...foregroundGuard(foreground), captureBounds: shot.bounds, virtualScreen: shot.virtualScreen,
     focusHwnd: foreground.focusHwnd
   };
+
+  // 0.45.4：支持传控件编号 ref（如 "#3"）替代手算像素坐标；drag 还可传 ref2 / to_ref
+  if (params?.ref != null || params?.ref2 != null || params?.to_ref != null) {
+    const next = { ...params };
+    const lookupRef = (raw) => {
+      const s = String(raw ?? '').trim();
+      if (!s) return null;
+      const key = s.startsWith('#') ? s : `#${s}`;
+      return { key, entry: shot.elements?.get(key) || null };
+    };
+    if (params.ref != null) {
+      const found = lookupRef(params.ref);
+      if (!found?.entry) {
+        return deny('invalid-coordinates', `截图里找不到控件编号「${found?.key || params.ref}」（当前截图有 ${shot.elements?.size || 0} 个识别控件）。请从最新截图的 elements 列表里选择编号，或直接传像素坐标 x, y。`, foreground);
+      }
+      next.x = found.entry.x;
+      next.y = found.entry.y;
+    }
+    const rawRef2 = params.ref2 ?? params.to_ref;
+    if (rawRef2 != null) {
+      const found2 = lookupRef(rawRef2);
+      if (!found2?.entry) {
+        return deny('invalid-coordinates', `截图里找不到终点控件编号「${found2?.key || rawRef2}」。请从最新截图的 elements 列表里选择编号，或传 x2, y2。`, foreground);
+      }
+      next.x2 = found2.entry.x;
+      next.y2 = found2.entry.y;
+    }
+    params = next;
+  }
 
   let points;
   try {
@@ -942,12 +1148,18 @@ async function runAction(action, params) {
   // 提交/保存/删除类动作由提示词纪律要求重新截图复查（AUTOMATION_GUIDANCE + actionResult note）。
   // 回滚点：在 dispatchAction 之前恢复「指针动作成功后立即作废截图」的旧行为，即回到每动作强制重截。
   frameBridge.notifyActionStart();
+  actionInProgress = true;
   try {
     await dispatchAction(action, params, points, guard);
+    const endPoint = points.length >= 2 ? points[1] : points[0];
+    if (endPoint && Number.isFinite(endPoint.x) && Number.isFinite(endPoint.y)) {
+      syntheticCursor = { x: endPoint.x, y: endPoint.y, at: Date.now() };
+    }
   } catch (error) {
     latestScreenshot = null;
     throw error;
   } finally {
+    actionInProgress = false;
     frameBridge.notifyActionDone();
   }
   setCuMode(true);
@@ -1062,6 +1274,9 @@ async function dispatchAction(action, params, [first, second], guard) {
 
 export function shutdown() {
   latestScreenshot = null;
+  syntheticCursor = null;
+  humanTakeoverActive = false;
+  stopMouseTakeoverWatcher();
   frameBridge.stop();
   winFastCap.shutdown();
   setCuMode(false);

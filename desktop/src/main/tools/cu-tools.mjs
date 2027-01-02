@@ -73,6 +73,7 @@ export function registerComputerUseTools({
     if (args?.region != null) options.region = args.region;
     if (args?.hwnd != null) options.hwnd = args.hwnd;
     if (args?.waitForSettle === true) options.waitForSettle = true;
+    if (internalObserve) options._internalObserve = true;
     if (args?.grid === true) options.grid = true;
     if (args?.grid_step != null) options.gridStep = Number(args.grid_step);
     const r = await computerUse.captureScreen(options);
@@ -127,6 +128,12 @@ export function registerComputerUseTools({
       windowSource: r.windowSource ?? null,
       ...(r.grid ? { grid: r.grid } : {}),
       ...(r.targetHwnd ? { hwnd: r.targetHwnd } : {}),
+      ...(Array.isArray(r.elements) && r.elements.length
+        ? {
+            elements_count: r.elements.length,
+            elements: r.elements.map((e) => `${e.ref} [${e.type}] ${e.name} (${e.x},${e.y})`)
+          }
+        : {}),
       screenshot_id: canAct ? r.screenshotId : null,
       canAct,
       observationOnlyReason: r.observationOnlyReason,

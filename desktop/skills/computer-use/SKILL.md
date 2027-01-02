@@ -7,10 +7,11 @@ description_en: Drive desktop apps (Word, Excel, WeChat, etc.) with the computer
 
 # 电脑操控（computer-use）
 
-> **免授权直连 + 原生标尺 + 拖拽连招（0.45.3 起）**：
-> - 桌面端已关闭应用授权弹窗、只读层级限制与截屏次数配额，**无需再调 `computer_request_access`**，直接 `computer_screenshot` / `computer_action` / `computer_sequence` 操作即可。
-> - 动作成功后自动回传的实时帧会**严格保持与上一张截图一致的坐标系**（在 1:1 窗口图上操作就继续回 1:1 窗口图），直接复用新 `screenshot_id` 继续下一步，不必再补拍 `computer_screenshot`。
-> - **严禁用 `run_command` 跑 Python（PIL / numpy / scipy / cv2）去裁剪、放大、画网格或扫像素量坐标**！需要精确定位小图标或画布坐标时，直接传 `computer_screenshot(..., grid: true)`（或 `grid_step: 50`），系统几毫秒原生叠加像素坐标标尺。
+> **免授权直连 + 控件编号直点 + 原生标尺 + 人动鼠标即停（0.45.4 起）**：
+> - **控件编号精准点击（优先！）**：对计算器、画图工具栏、记事本、Office、系统设置等标准 Windows 应用，拍窗口截图时会自动附带 `elements` 控件表（`#1 [Button] 椭圆 (513,90)`）。`computer_action` 和 `computer_sequence` 直接传 **`ref: "#1"`** 即可 100% 精准点中，无需猜坐标！
+> - **免授权直连**：桌面端默认免弹窗、免配额，直接 `computer_screenshot` / `computer_action` / `computer_sequence` 操作即可；用户手动移动鼠标或按 `ESC` 会立即自动暂停让位。
+> - **同坐标系自动回传**：在 1:1 窗口图上操作后，自动回传的实时帧严格保持 1:1 窗口图与控件表，直接复用新 `screenshot_id` 继续下一步。
+> - **严禁用 `run_command` 跑 Python（PIL / numpy / scipy / cv2）去裁剪、放大、画网格或扫像素量坐标**！画布定位请传 `grid: true`；在画图里用「形状（直线/椭圆）」连续画首尾相接的线时，每画完一笔先点一下画布空白处或改用「画笔（Brush）」连画，避免下一笔起点抓到上一条形状的编辑手柄。
 
 用 `computer_request_access` / `computer_screenshot` / `computer_action` 三个工具操作桌面软件。核心循环只有一句话：**授权 → 确认前台 → 截图 → 一个动作 → 验证**。所有校验都是 fail-closed：任何一步不过关就停下来重新截图，绝不凭记忆或上一张图猜坐标。
 

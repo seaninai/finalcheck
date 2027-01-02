@@ -40,6 +40,15 @@ export function occludedBy(topWindow, target) {
   return label || '其它窗口';
 }
 
+const WINDOW_TITLE_ALIASES = [
+  ['计算器', 'calculator'],
+  ['画图', 'paint', 'mspaint'],
+  ['微信', 'weixin', 'wechat'],
+  ['记事本', 'notepad'],
+  ['设置', 'settings'],
+  ['资源管理器', 'file explorer', 'explorer']
+];
+
 export function selectCaptureSource(sources, { target, displayId, windowTitle }) {
   if (target === 'screen') {
     const matches = sources.filter((source) => String(source.display_id) === String(displayId));
@@ -53,7 +62,16 @@ export function selectCaptureSource(sources, { target, displayId, windowTitle })
 
   const title = selector.toLowerCase();
   const exact = sources.filter((source) => source.name.trim().toLowerCase() === title);
-  const matches = exact.length ? exact : sources.filter((source) => source.name.toLowerCase().includes(title));
+  let matches = exact.length ? exact : sources.filter((source) => source.name.toLowerCase().includes(title));
+  if (!matches.length) {
+    const group = WINDOW_TITLE_ALIASES.find((g) => g.some((k) => title.includes(k)));
+    if (group) {
+      matches = sources.filter((source) => {
+        const lower = source.name.toLowerCase();
+        return group.some((k) => lower.includes(k));
+      });
+    }
+  }
   if (matches.length === 1) return { source: matches[0] };
   return { error: matches.length ? '多个窗口名称匹配。请指定窗口来源 ID。' : '没有窗口匹配指定名称或来源 ID。' };
 }

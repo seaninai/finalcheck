@@ -245,7 +245,7 @@ const CU_OVERLAY_HTML = `<!doctype html><html><head><meta charset="utf-8"><style
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
 </style></head><body>
   <div class="banner"><span class="dot"></span>FinalCheck 正在操控电脑
-    <span class="hint">按 ESC 或点右上角小窗「停止」可中止</span></div>
+    <span class="hint">动鼠标、按 ESC 或点右上角小窗「停止」可中止</span></div>
 </body></html>`;
 
 function injectCuBanner() {
@@ -254,7 +254,7 @@ function injectCuBanner() {
     const bar = document.createElement('div');
     bar.id = 'fc-cu-stop';
     bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:28px;z-index:2147483647;background:rgba(26,20,8,.92);color:#f2c566;border-bottom:1px solid rgba(242,197,102,.4);font:600 12px/28px system-ui,sans-serif;text-align:center;cursor:pointer;user-select:none';
-    bar.textContent = '● FinalCheck 操控中 — 点此停止（按 ESC 也可）';
+    bar.textContent = '● FinalCheck 操控中 — 点此停止（动鼠标或按 ESC 也可）';
     bar.onclick = function(){ window.finalcheck && window.finalcheck.cuStop && window.finalcheck.cuStop(); };
     document.body.appendChild(bar);
     document.body.classList.add('fc-cu-mini'); // 迷你形态：隐藏侧栏，只留对话流+输入框
@@ -594,8 +594,9 @@ app.whenReady().then(async () => {
   // 和 backend.mjs:56 同款模式）——静态 import 的绑定会被摇树删除（0.29.5 及之前打包版遮罩不显示的根因）。
   void (async () => {
     try {
-      const { onComputerUseModeChange, onEscapeSuspend } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
+      const { onComputerUseModeChange, onEscapeSuspend, onHumanTakeover } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
       onComputerUseModeChange((active) => { try { active ? enterCuMode() : exitCuMode(); } catch { /* 遮罩故障不影响 CU 本体 */ } });
+      onHumanTakeover?.(() => { try { exitCuMode(); } catch { /* ignore */ } });
       onEscapeSuspend?.((suspended) => {
         try {
           if (suspended) globalShortcut.unregister('Escape');

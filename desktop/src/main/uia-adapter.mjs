@@ -306,6 +306,72 @@ public class FcUia {
     return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
   }
 
+  static bool IsInteractiveType(string t) {
+    return t == "Button" || t == "CheckBox" || t == "RadioButton" || t == "MenuItem" ||
+      t == "TabItem" || t == "ListItem" || t == "ComboBox" || t == "Edit" ||
+      t == "Hyperlink" || t == "TreeItem" || t == "SplitButton" || t == "Slider" ||
+      t == "DataItem";
+  }
+
+  // 0.45.4：窗口交互控件编号快照（类似 Freefall 的 #1/#2/#3 控件表 + 浏览器 snapshot）——
+  // 遍历目标窗口 UIA 子树，返回可见/可用/非密码的交互控件名、类型与物理像素矩形。
+  public static string Snapshot(long hwnd, int maxElements, int expectedPid) {
+    IntPtr h = new IntPtr(hwnd);
+    if (!IsWindow(h)) return "ERR|element-not-found|window-closed";
+    uint actualPid;
+    if (GetWindowThreadProcessId(h, out actualPid) == 0) return "ERR|window-query|failed";
+    if (expectedPid > 0 && actualPid != (uint)expectedPid) return "ERR|ownership-mismatch|pid-changed";
+    AutomationElement root;
+    try { root = AutomationElement.FromHandle(h); } catch { return "ERR|element-not-found|no-uia-root"; }
+    if (root == null) return "ERR|element-not-found|no-uia-root";
+    System.Windows.Rect winRect = SafeRect(root);
+    int limit = maxElements > 0 ? Math.Min(maxElements, 120) : 80;
+    var items = new List<string>();
+    var stack = new Stack<AutomationElement>();
+    stack.Push(root);
+    int visited = 0;
+    int budget = 700;
+    while (stack.Count > 0 && visited < budget && items.Count < limit) {
+      AutomationElement el = stack.Pop();
+      if (el == null) continue;
+      visited++;
+      if (el != root) {
+        try {
+          if (!el.Current.IsOffscreen && el.Current.IsEnabled && !el.Current.IsPassword) {
+            string ctype = SafeType(el);
+            string name = SafeName(el).Trim();
+            if (name.Length > 0 && IsInteractiveType(ctype)) {
+              System.Windows.Rect r = SafeRect(el);
+              if (!r.IsEmpty && r.Width >= 4 && r.Height >= 4 && r.Width < 2000 && r.Height < 1200) {
+                bool insideWin = winRect.IsEmpty || (r.X + r.Width > winRect.X && r.X < winRect.X + winRect.Width && r.Y + r.Height > winRect.Y && r.Y < winRect.Y + winRect.Height);
+                if (insideWin) {
+                  string shortName = name.Length > 60 ? name.Substring(0, 60) : name;
+                  items.Add(
+                    ctype + ":" + EncodeField(shortName) + ":" +
+                    ((int)Math.Round(r.X)).ToString() + ":" +
+                    ((int)Math.Round(r.Y)).ToString() + ":" +
+                    ((int)Math.Round(r.Width)).ToString() + ":" +
+                    ((int)Math.Round(r.Height)).ToString()
+                  );
+                }
+              }
+            }
+          }
+        } catch { }
+      }
+      AutomationElement child = null;
+      try { child = TreeWalker.ControlViewWalker.GetFirstChild(el); } catch { child = null; }
+      var siblings = new List<AutomationElement>();
+      int guard = 0;
+      while (child != null && guard++ < 150) {
+        siblings.Add(child);
+        try { child = TreeWalker.ControlViewWalker.GetNextSibling(child); } catch { child = null; }
+      }
+      for (int i = siblings.Count - 1; i >= 0; i--) stack.Push(siblings[i]);
+    }
+    return "SNAP|" + visited.ToString() + "|" + string.Join(";", items.ToArray());
+  }
+
   public static string Invoke(long hwnd, int pid, int x, int y) {
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return "ERR|element-not-found|window-closed";
@@ -371,6 +437,7 @@ while ($true) {
       "probe" { Write-Output ([FcUia]::Probe([long]$cmd.hwnd)) }
       "invoke" { Write-Output ([FcUia]::Invoke([long]$cmd.hwnd, [int]$cmd.pid, [int]$cmd.x, [int]$cmd.y)) }
       "observe" { Write-Output ([FcUia]::Observe([long]$cmd.hwnd, [int]$cmd.maxNodes, [int]$cmd.pid)) }
+      "snapshot" { Write-Output ([FcUia]::Snapshot([long]$cmd.hwnd, [int]$cmd.maxElements, [int]$cmd.pid)) }
       default { Write-Output ("ERR|host-error|unknown op: " + $cmd.op) }
     }
   } catch {
@@ -529,6 +596,59 @@ export async function uiaObserve(hwnd, { maxNodes = 400, pid = 0 } = {}) {
     };
   } catch (error) {
     return { ok: false, code: String(error?.message) === 'timeout' ? 'timeout' : 'host-error', message: String(error?.message || error) };
+  }
+}
+
+/** 0.45.4：解析 SNAP|visited|type:b64name:x:y:w:h;... 行（纯函数，便于单测）。 */
+export function parseUiaSnapshot(line) {
+  const text = String(line ?? '').trim();
+  if (!text.startsWith('SNAP|')) {
+    return { ok: false, visited: 0, elements: [], message: text || '空响应' };
+  }
+  const firstSep = text.indexOf('|');
+  const secondSep = text.indexOf('|', firstSep + 1);
+  if (secondSep === -1) return { ok: false, visited: 0, elements: [], message: text };
+  const visited = Number(text.slice(firstSep + 1, secondSep)) || 0;
+  const body = text.slice(secondSep + 1);
+  const elements = [];
+  if (body) {
+    for (const chunk of body.split(';')) {
+      if (!chunk) continue;
+      const parts = chunk.split(':');
+      if (parts.length < 6) continue;
+      const type = parts[0];
+      let name = '';
+      try { name = Buffer.from(parts[1], 'base64').toString('utf8').trim(); } catch { name = ''; }
+      const x = Number(parts[2]);
+      const y = Number(parts[3]);
+      const width = Number(parts[4]);
+      const height = Number(parts[5]);
+      if (!name || !Number.isFinite(x) || !Number.isFinite(y) || width < 4 || height < 4) continue;
+      elements.push({
+        type,
+        name,
+        rect: { x, y, width, height },
+        cx: Math.round(x + width / 2),
+        cy: Math.round(y + height / 2)
+      });
+    }
+  }
+  return { ok: true, visited, elements };
+}
+
+/** 0.45.4：快速枚举目标窗口交互控件（带位置矩形），供截屏时返回 #1/#2/#3 编号表。 */
+export async function uiaSnapshot(hwnd, { maxElements = 80, pid = 0, timeoutMs = 1500 } = {}) {
+  const h = Number(hwnd);
+  if (!Number.isSafeInteger(h) || h <= 0) return { ok: false, visited: 0, elements: [] };
+  try {
+    await ensureUiaReady({ timeoutMs: Math.max(timeoutMs, 10000) });
+    const line = await withTimeout(
+      sendUia({ op: 'snapshot', hwnd: h, maxElements, pid: Number(pid) || 0 }),
+      timeoutMs
+    );
+    return parseUiaSnapshot(line);
+  } catch (error) {
+    return { ok: false, visited: 0, elements: [], message: String(error?.message || error) };
   }
 }
 
