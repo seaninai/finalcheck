@@ -981,6 +981,26 @@ body.fc-cu-mini [data-testid="message-scroll"] * { overflow-wrap: anywhere; }
   contain: layout style;
 }
 
+/* 运行中过程时间线限高自适应滚动视口（Antigravity 风格：最多占 ~6 行高度，旧步平滑往上淡出） */
+.fc-timeline-live-viewport {
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+body.fc-cu-mini .fc-timeline-live-viewport {
+  max-height: 136px;
+}
+.fc-timeline-live-fade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22px, #000 100%);
+}
+.fc-thought-live-stream {
+  max-height: 104px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16px, #000 100%);
+}
+
 /* 按钮与可点击胶囊的轻压反馈与焦点环（仅动 transform/opacity/color，零布局抖动） */
 .fc-btn-press {
   transition: transform var(--fc-dur-fast) var(--fc-ease),

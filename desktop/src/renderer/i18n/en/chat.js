@@ -626,4 +626,23 @@ export const EN_CHAT = {
   '思考': 'Thought',
   '处理中…': 'Working',
   '执行操作': 'Run action',
+
+  // 过程时间线自动分组与极简思考行（timeline-groups.mjs / ProcessTimeline.jsx）
+  '桌面操作': 'Operated desktop',
+  '查看文件': 'Explored files',
+  '编辑文件': 'Edited files',
+  '执行命令': 'Ran command',
+  '浏览网页': 'Browsed web',
+  '协作任务': 'Delegated tasks',
+  '安全审计': 'Audited target',
+  '执行步骤': 'Ran actions',
+  '{a}、{b}': '{a}, {b}',
+  '1 步': '1 step',
+  '{n} 步': '{n} steps',
+  '1 次思考': '1 thought',
+  '{n} 次思考': '{n} thoughts',
+  '思考中': 'Thinking',
+  '思考过程': 'Thought',
+  '思考了 {dur}': 'Thought for {dur}',
+  '{action} · {steps}': '{action} · {steps}',
 };

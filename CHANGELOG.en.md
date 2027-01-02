@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.7] - 2027-01-02
+
+### Improved
+
+- Upgraded the process timeline to an adaptive auto-collapsing experience: live runs stay inside a fade-masked max-height scrolling viewport (210px normal / 136px in CU mini-window, with a one-click collapse header) instead of growing indefinitely, and completed turns auto-collapse into a single summary bar that expands into grouped activity phases before individual steps and raw tool details.
+- Refined thought rows and AI action summaries: active thinking streams inside a compact 4–5 line viewport and collapses automatically to a clean single-line duration badge once finished (removing noisy collapsed previews), while clean AI-written action summaries are displayed directly without being discarded or suffixed with mismatched step counts.
+
 ## [0.45.6] - 2027-01-02
 
 ### Fixed

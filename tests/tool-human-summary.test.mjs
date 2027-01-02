@@ -39,10 +39,10 @@ test('computer_* 工具家族：中文与英文均输出自然人话', () => {
   assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'focus', window_title: '记事本' } }).action, '切换到「记事本」窗口');
   assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'focus' } }).action, '切换前台窗口');
   assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', action_summary: '点击发送按钮' } }).action, '点击发送按钮');
-  // 严格不混排：中文界面拒绝纯英文 action_summary，英文界面拒绝中文 action_summary
-  assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', ref: '#5', action_summary: 'Click send button' } }).action, '点击控件 #5');
+  // AI 自己写的清晰人话摘要（无论中英文界面）均优先展示；只有垃圾/UUID/原始命令才回退默认文案
+  assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', ref: '#5', action_summary: 'Click send button' } }).action, 'Click send button');
   setLanguage('en');
-  assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', ref: '#5', action_summary: '点击发送按钮' } }).action, 'Click control #5');
+  assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', ref: '#5', action_summary: '选油漆桶，点叶子内部填绿色' } }).action, '选油漆桶，点叶子内部填绿色');
   assert.equal(describeToolActivity({ name: 'computer_action', args: { action: 'left_click', action_summary: 'Click send button' } }).action, 'Click send button');
   setLanguage('zh');
   assert.equal(describeToolActivity({ name: 'computer_list_windows', args: {} }).action, '查看已打开的窗口');
@@ -82,12 +82,26 @@ test('computer_sequence 绝不泄露 screenshot_id UUID，并正确统计步骤'
     name: 'computer_sequence',
     args: {
       screenshot_id: uuid,
-      action_summary: '绘制太阳轮廓',
-      steps: [{ action: 'drag', x: 1, y: 1, x2: 2, y2: 2 }]
+      action_summary: '选油漆桶，点叶子内部填绿色',
+      steps: [{ action: 'left_click', x: 1, y: 1 }, { action: 'left_click', x: 2, y: 2 }]
     }
   });
-  assert.equal(withSummary.action, '绘制太阳轮廓');
+  assert.equal(withSummary.action, '选油漆桶，点叶子内部填绿色');
+  assert.equal(withSummary.target, '', '有 AI 总结时不额外拼 click ×2');
   assert.ok(!withSummary.action.includes(uuid) && !withSummary.target.includes(uuid));
+
+  setLanguage('en');
+  const enWithZhSummary = describeToolActivity({
+    name: 'computer_sequence',
+    args: {
+      screenshot_id: uuid,
+      action_summary: '选油漆桶，点叶子内部填绿色',
+      steps: [{ action: 'left_click', x: 1, y: 1 }, { action: 'left_click', x: 2, y: 2 }]
+    }
+  });
+  assert.equal(enWithZhSummary.action, '选油漆桶，点叶子内部填绿色');
+  assert.equal(enWithZhSummary.target, '', '英文界面展示中文 AI 总结时绝不拼接 click ×2');
+  setLanguage('zh');
 
   const badSummary = describeToolActivity({
     name: 'computer_sequence',

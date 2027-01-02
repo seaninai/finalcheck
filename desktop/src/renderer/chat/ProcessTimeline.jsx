@@ -1,7 +1,7 @@
 // coding agent 式「过程时间线」：Working 计时 + Thought 闪出 + 具体工具条目 + 完成折叠（墨黑鎏金主题）
 // 数据来源：实时 = window.finalcheck.onAgentEvent 事件流（applyAgentEvent 归约到流式消息上）；
 //          历史 = msg.trace / msg.reasoning（落盘无耗时，合成条目）。
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CommandDetail, GenericToolDetail, BODY_CARD_TOOLS } from './TraceCards.jsx';
 import { humanizeToolError, summarizeToolArgs } from '../lib/humanize.js';
 import { describeToolActivity } from '../lib/tool-human-summary.mjs';
@@ -10,6 +10,13 @@ import { DEFAULT_WORKING_LABEL } from './activity.mjs';
 import { t } from '../i18n/core.mjs';
 import { timelineEntries } from '../lib/process-events.mjs';
 import { planTimelineWindow } from '../lib/timeline-window.mjs';
+import {
+  groupTimelineEntries,
+  summarizeGroupHeader,
+  summarizeTimelineBanner,
+  formatStepCount,
+  formatThoughtCount,
+} from '../lib/timeline-groups.mjs';
 import { useLanguage } from '../i18n/index.jsx';
 import { spawnAgentStepId, requestOpenStep } from '../lib/spawn-agent.mjs';
 
@@ -77,7 +84,7 @@ export { applyAgentEvent, mergeTraceIntoEvents } from '../lib/process-events.mjs
 function Chevron({ open }) {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-      className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}>
+      className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-0' : '-rotate-90'}`}>
       <polyline points="6 9 12 15 18 9" />
     </svg>
   );
@@ -112,30 +119,58 @@ export function WorkingStatus({ startedAt, label = null, tone = 'activity', clas
   );
 }
 
-/* Thought：dsh/ZCode 式「Thought · Ns」；流式时自动展开淡灰思考字，结束折叠 */
+/* Thought：Antigravity 式自适应思考行——
+   正在思考（e.live=true）时在紧凑 4-5 行视口内柔和流式显示，思考结束立刻自动折叠为清爽单行「思考了 Ns ›」
+   （彻底去掉折叠态下的 90 字原始英文思考预览，点击才展开全文）。 */
 function ThoughtEntry({ e }) {
-  // 默认折叠（ZCode 风格：一行 Thought · Ns + 一句预览，点开才看全文），避免思考正文占满一屏
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => !!e.live);
   const [now, setNow] = useState(() => Date.now());
+  const prevLiveRef = useRef(!!e.live);
+  const streamBoxRef = useRef(null);
+
+  useEffect(() => {
+    const wasLive = prevLiveRef.current;
+    const isLive = !!e.live;
+    prevLiveRef.current = isLive;
+    if (wasLive && !isLive) {
+      // 思考结束自动收起为单行「思考了 Ns ›」
+      setOpen(false);
+    } else if (!wasLive && isLive) {
+      setOpen(true);
+    }
+  }, [e.live]);
+
   useEffect(() => {
     if (!e.live) return undefined;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, [e.live]);
+
   const text = String(e.text || '').trim();
-  const ms = e.live ? (e.startedAt ? now - e.startedAt : 0) : e.ms;
+  useEffect(() => {
+    if (e.live && open && streamBoxRef.current) {
+      streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
+    }
+  }, [e.live, open, text]);
+
+  const ms = e.live ? (e.startedAt ? now - e.startedAt : null) : e.ms;
+  const label = e.live
+    ? t('思考中')
+    : (ms != null ? t('思考了 {dur}', { dur: fmtThought(ms) }) : t('思考过程'));
   return (
     <div className="min-w-0">
-      <button onClick={() => text && setOpen(!open)}
-        className={`group w-full flex items-center gap-1.5 min-w-0 text-[12px] transition-colors duration-150 ${text ? 'cursor-pointer hover:text-ink/85' : 'cursor-default'} ${e.live ? 'text-goldSoft/85' : 'text-mute/80'}`}>
-        <IconBrain className={`shrink-0 ${e.live ? 'animate-pulse text-goldSoft' : 'text-mute/65'}`} />
-        <span className="shrink-0 tracking-wide">{t('思考')}</span>
-        {ms != null ? <span className="shrink-0 font-mono tabular-nums text-mute/60">· {fmtThought(ms)}</span> : null}
-        {text && !open ? <span className="truncate min-w-0 text-[11px] text-mute/55">{oneLine(text, 90)}</span> : null}
-        {text ? <span className={`ml-auto shrink-0 text-[10px] text-mute/50 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}>▾</span> : null}
+      <button type="button" onClick={() => text && setOpen(!open)}
+        className={`group w-full flex items-center gap-1.5 min-w-0 text-[12px] transition-colors duration-150 ${text ? 'cursor-pointer hover:text-ink/85' : 'cursor-default'} ${e.live ? 'text-goldSoft/85' : 'text-mute/75'}`}>
+        <IconBrain className={`shrink-0 ${e.live ? 'animate-pulse text-goldSoft' : 'text-mute/60'}`} />
+        <span className="shrink-0 tracking-wide">{label}</span>
+        {e.live && ms != null ? <span className="shrink-0 font-mono tabular-nums text-mute/60">· {fmtThought(ms)}</span> : null}
+        {text ? <span className="ml-1 shrink-0 text-mute/50"><Chevron open={open} /></span> : null}
       </button>
       {text && open && (
-        <div className="mt-1 ml-[5px] border-l border-edge/70 pl-3 py-0.5 text-[12px] leading-relaxed text-mute/80 whitespace-pre-wrap break-words max-h-40 overflow-y-auto animate-[fadeIn_.18s_ease]">
+        <div
+          ref={streamBoxRef}
+          className={`mt-1 ml-[5px] border-l border-edge/70 pl-3 py-0.5 text-[12px] leading-relaxed text-mute/75 whitespace-pre-wrap break-words overflow-y-auto overscroll-contain animate-[fadeIn_.18s_ease] ${e.live ? 'fc-thought-live-stream' : 'max-h-48'}`}
+        >
           {text}
         </div>
       )}
@@ -423,46 +458,81 @@ function ToolEntry({ e, cardInBody }) {
   );
 }
 
-/* 条目列：Thought / 工具 / 重试，左侧细线纵轴 */
-export const EntryList = React.memo(function EntryList({ entries, cardInBody, offset, language }) {
-  if (!entries.length) return null;
+function renderSingleEntry(e, absoluteIndex, cardInBody) {
+  const key = e.type === 'tool' && (e.id != null || e.callId != null) ? `tool-${e.id ?? e.callId}` : `${e.type}-${absoluteIndex}`;
+  if (e.type === 'thought') return <ThoughtEntry key={key} e={e} />;
+  if (e.type === 'retry') {
+    return <div key={key} className="text-[11px] text-goldSoft/80 font-mono">↻ {t('重试 {attempt}/{max}', { attempt: e.attempt, max: e.max })}{e.reason ? ` · ${humanizeToolError(e.reason)}` : ''}</div>;
+  }
+  return <ToolEntry key={key} e={e} cardInBody={cardInBody} />;
+}
+
+/* 第 1 级折叠组：按阶段/动作类型自动聚合，默认收起，点开展开第 2 级单条明细 */
+function ActivityGroup({ group, offset, cardInBody }) {
+  const [open, setOpen] = useState(false);
+  const title = summarizeGroupHeader(group);
+  const badge = group.toolCount > 0 ? formatStepCount(group.toolCount) : formatThoughtCount(group.thoughtCount);
   return (
-    <div className="ml-0.5 border-l border-edge/80 pl-3 space-y-1.5">
-      {entries.map((e, i) => {
-        const key = e.type === 'tool' && (e.id != null || e.callId != null) ? `tool-${e.id ?? e.callId}` : `${e.type}-${offset + i}`;
-        if (e.type === 'thought') return <ThoughtEntry key={key} e={e} />;
-        if (e.type === 'retry') {
-          return <div key={key} className="text-[11px] text-goldSoft/80 font-mono">↻ {t('重试 {attempt}/{max}', { attempt: e.attempt, max: e.max })}{e.reason ? ` · ${humanizeToolError(e.reason)}` : ''}</div>;
+    <div className="min-w-0">
+      <button type="button" data-testid="timeline-group-toggle" onClick={() => setOpen((v) => !v)}
+        className="group w-full flex items-center gap-1.5 py-[1px] text-left text-[12.5px] leading-snug text-mute/80 hover:text-ink cursor-pointer min-w-0 transition-colors duration-150">
+        {group.running ? (
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-goldSoft animate-pulse" />
+        ) : group.failed ? (
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400/90" />
+        ) : null}
+        <span className="truncate min-w-0 font-normal text-ink/85 group-hover:text-ink">{title}</span>
+        <span className="shrink-0 font-mono tabular-nums text-[11px] text-mute/55">{badge}</span>
+        <span className="ml-1 shrink-0 text-mute/50"><Chevron open={open} /></span>
+      </button>
+      {open && (
+        <div className="mt-1.5 ml-1 border-l border-edge/60 pl-3 space-y-1.5 animate-[fadeIn_.18s_ease]">
+          {group.entries.map(({ entry, index }) => renderSingleEntry(entry, offset + index, cardInBody))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* 条目列：支持阶段自动归组（grouped=true，用于完成态与历史态）或紧凑直出（grouped=false，用于实时限高滚动窗） */
+export const EntryList = React.memo(function EntryList({ entries, cardInBody, offset = 0, language, grouped = true }) {
+  const items = useMemo(
+    () => (grouped ? groupTimelineEntries(entries) : (entries || []).map((entry, index) => ({ kind: 'entry', entry, index }))),
+    [entries, grouped]
+  );
+  if (!items.length) return null;
+  return (
+    <div className="ml-0.5 border-l border-edge/80 pl-3 space-y-1.5" data-lang={language || undefined}>
+      {items.map((item) => {
+        if (item.kind === 'group') {
+          return <ActivityGroup key={`${item.id}-${offset}`} group={item} offset={offset} cardInBody={cardInBody} />;
         }
-        return <ToolEntry key={key} e={e} cardInBody={cardInBody} />;
+        return renderSingleEntry(item.entry, offset + item.index, cardInBody);
       })}
     </div>
   );
 });
 
 /**
- * assistant 消息内附属块：
- * - streaming：Working Ns + 实时条目（Thought 自动展开 / 工具 running→完成）
- * - 完成：默认展开（round9 用户实测：折叠后切会话回来「过程全看不到」）；点标题可收起/展开，
- *   状态按消息 id 持久化到 localStorage——切会话、重启都不重置用户的展开选择
+ * assistant 消息内附属块（Antigravity 式自适应折叠时间线）：
+ * - 运行中（streaming=true）：顶栏一键收起/展开 + 固定限高自适应滚动视口（约 210px，顶部渐隐，
+ *   始终跟随最新步骤；旧思考自动收成 1 行「思考了 Ns ›」，仅当前思考柔和流式显示），绝不无限刷屏。
+ * - 完成态（streaming=false）：自动折叠为 1 行「耗时 X · N 步 ›」（v3 默认收起）；
+ *   第 1 下展开阶段分组（默认收起），第 2 下展开组内单条，第 3 下展开原始工具名/参数/输出。
  * - 历史恢复：无 events 时由 msg.trace + msg.reasoning 合成
  */
-// 键前缀带版本号：round9 之前用户手动收起过的回合会在 localStorage 留下 "0"，
-// 升级后这些旧记录会让「默认展开」失效（用户看到「还是收起的」）。带版本 = 旧记录自动作废。
-const TL_OPEN_PREFIX = 'fc.timeline.open:v2:';
-// 键：磁盘消息带 id（sessions.mjs buildMessage），实时回合带 mid（App.jsx 生成）。
-// 两处都认——漏掉 id 会让「记住收起状态」静默失效（round9 自查发现的真字段错配）。
+const TL_OPEN_PREFIX = 'fc.timeline.open:v3:';
 const timelineKey = (msg) => (msg?.mid || msg?.id || null);
 function readTimelineOpen(msg) {
   try {
     const key = timelineKey(msg);
     if (key) {
       const v = localStorage.getItem(TL_OPEN_PREFIX + key);
-      if (v === '0') return false;
       if (v === '1') return true;
+      if (v === '0') return false;
     }
   } catch { /* localStorage 不可用（隐私模式等）→ 用默认值 */ }
-  return true; // 默认展开：完成态也要看得到工具调用过程
+  return false; // 默认自动收起：完成后折叠为一行摘要，点击再逐层展开
 }
 function writeTimelineOpen(msg, open) {
   const key = timelineKey(msg);
@@ -472,7 +542,10 @@ function writeTimelineOpen(msg, open) {
 export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessionId = null }) {
   const language = useLanguage();
   const [open, setOpen] = useState(() => readTimelineOpen(msg));
+  const [liveOpen, setLiveOpen] = useState(true);
+  const [liveOverflow, setLiveOverflow] = useState(false);
   const [page, setPage] = useState(null);
+  const liveViewportRef = useRef(null);
   const { events, trace, reasoning, streaming, interrupted, workedMs } = msg || {};
   // A typed character or streamed answer token does not change the tool timeline.
   // Keep the derived entries and visible segment stable until their actual inputs change.
@@ -480,10 +553,25 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
     [events, trace, reasoning, streaming, interrupted, workedMs]);
   const window = planTimelineWindow(liveEntries.length, page);
   const visibleEntries = useMemo(() => liveEntries.slice(window.start, window.end), [liveEntries, window.start, window.end]);
+
+  // 实时限高视口：新步骤进来自动贴底滚到最新一条，并在内容超出高度时打开顶部柔和渐隐遮罩
+  useEffect(() => {
+    if (!streaming || !liveOpen) return;
+    const el = liveViewportRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    setLiveOverflow(el.scrollHeight > el.clientHeight + 8);
+  }, [streaming, liveOpen, visibleEntries]);
+
   if (!msg || msg.role !== 'assistant') return null;
 
   const live = !!streaming;
-  const entryList = (
+  const toggleOpen = () => {
+    const v = !open;
+    setOpen(v);
+    writeTimelineOpen(msg, v);
+  };
+  const renderEntryList = (grouped) => (
     <TimelineSession.Provider value={sessionId}>
     <div data-testid="timeline-segment" className="fc-timeline-list">
       {window.pages > 1 ? (
@@ -495,20 +583,40 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
           <button type="button" disabled={!window.hasLater} onClick={() => setPage(null)} className="hover:text-goldSoft disabled:opacity-35">{t('最新记录')}</button>
         </nav>
       ) : null}
-      <EntryList entries={visibleEntries} offset={window.start} cardInBody={!live && !msg.error} language={language} />
+      <EntryList entries={visibleEntries} offset={window.start} cardInBody={!live && !msg.error} language={language} grouped={grouped} />
     </div>
     </TimelineSession.Provider>
   );
 
   if (live) {
-    // 进行中的 Working 计时不再放在这里（消息变长会滚出视野），由消息底部/子代理面板底部渲染 WorkingStatus
+    // 运行中：顶栏一键折叠 + 固定限高滚动视口（旧步骤自动往上淡出，不会越堆越长）；
+    // 回合结束时自然切回完成态（open 默认 false），自动收起为 1 行摘要。
     const wfStarting = !!msg.workflowStarting && !(msg.workflow?.steps?.length);
     if (!liveEntries.length && !wfStarting) return null;
+    const liveBanner = summarizeTimelineBanner(liveEntries);
     return (
       <div className="mb-2.5">
-        {liveEntries.length ? entryList : null}
+        {liveEntries.length ? (
+          <>
+            <button type="button" data-testid="timeline-live-toggle" onClick={() => setLiveOpen((v) => !v)}
+              className="fc-btn-press flex items-center gap-1.5 rounded px-1 -mx-1 text-xs text-mute/85 hover:text-goldSoft cursor-pointer max-w-full">
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-goldSoft animate-pulse" />
+              <span className="truncate min-w-0">{liveBanner}</span>
+              <Chevron open={liveOpen} />
+            </button>
+            {liveOpen && (
+              <div
+                ref={liveViewportRef}
+                data-testid="timeline-live-viewport"
+                className={`mt-1.5 fc-timeline-live-viewport ${liveOverflow ? 'fc-timeline-live-fade' : ''}`}
+              >
+                {renderEntryList(false)}
+              </div>
+            )}
+          </>
+        ) : null}
         {wfStarting ? (
-          <div className="flex items-center gap-2 text-[11px] text-goldSoft/70">
+          <div className="mt-1.5 flex items-center gap-2 text-[11px] text-goldSoft/70">
             <span className="w-1.5 h-1.5 shrink-0 bg-goldSoft/70 animate-pulse" />
             <span className="tracking-wide">{t('Workflow 已启动 · 等待第一个子代理…')}</span>
           </div>
@@ -521,19 +629,22 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   const expandable = entries.length > 0;
   if (!expandable && msg.workedMs == null) return null;
 
+  const toolCount = entries.filter((e) => e.type === 'tool').length;
   const label = msg.workedMs != null
     ? t('耗时 {dur}', { dur: fmtDur(msg.workedMs) })
-    : t('共执行 {n} 步', { n: entries.filter((e) => e.type === 'tool').length || 1 });
+    : t('共执行 {n} 步', { n: toolCount || 1 });
+  const stepHint = msg.workedMs != null && toolCount > 0 ? formatStepCount(toolCount) : '';
   return (
     <div className="mb-2.5">
-      <button onClick={() => { if (!expandable) return; const v = !open; setOpen(v); writeTimelineOpen(msg, v); }} disabled={!expandable}
+      <button type="button" onClick={() => { if (!expandable) return; toggleOpen(); }} disabled={!expandable}
         className={`fc-btn-press flex items-center gap-1.5 rounded px-1 -mx-1 text-xs text-mute/85 ${expandable ? 'hover:text-goldSoft cursor-pointer' : 'cursor-default'}`}>
         <span className="font-mono tabular-nums">{label}</span>
+        {stepHint ? <span className="text-mute/55 font-mono tabular-nums">· {stepHint}</span> : null}
         {expandable ? <Chevron open={open} /> : null}
       </button>
       {expandable && open && (
         <div className="mt-2 animate-[fadeIn_.2s_ease]">
-          {entryList}
+          {renderEntryList(true)}
         </div>
       )}
     </div>

@@ -7,7 +7,6 @@ import { t, getLanguage } from '../i18n/core.mjs';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTAINS_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const HEX_ID_RE = /^[0-9a-f]{24,}$/i;
-const CJK_RE = /[\u3400-\u9fff]/;
 
 const listSep = () => (getLanguage() === 'en' ? ', ' : '、');
 
@@ -42,11 +41,9 @@ function isCleanSummary(s) {
   if (!str) return false;
   if (/^[\[{]/.test(str) || /\{\s*"|"\s*:/.test(str)) return false;
   if (isUuidLike(str)) return false;
-  // 严格跟随用户选定的界面语言，避免中英文混排：
-  // 英文界面拒绝模型写出的中文摘要，中文界面拒绝纯英文摘要（回退到本模块对应的规范译文）
-  const lang = getLanguage();
-  if (lang === 'en' && CJK_RE.test(str)) return false;
-  if (lang === 'zh' && !CJK_RE.test(str)) return false;
+  // 拒绝把原始命令/绝对路径当摘要传进来；保留 AI 自己写的自然语言总结（无论中英文）
+  if (/^(?:python3?|node|bash|sh|pwsh|powershell|cmd)\s+-[ce]\s/i.test(str)) return false;
+  if (/^[A-Za-z]:\\[^\s]{24,}$/.test(str) || /^\/[^\s]{32,}$/.test(str)) return false;
   return true;
 }
 
@@ -337,10 +334,11 @@ export function describeToolActivity(entry, { running = false } = {}) {
       return describeComputerAction(a, r);
     case 'computer_sequence': {
       const steps = Array.isArray(a.steps) ? a.steps : [];
-      const summary = summarizeComputerSequenceSteps(steps);
       if (isCleanSummary(a.action_summary)) {
-        return make('tool', oneLine(a.action_summary, 70), summary);
+        // AI 自己写了清晰人话（如「选油漆桶，点叶子内部填绿色」），直接纯净展示，不额外拼 click ×2 破坏语感
+        return make('tool', oneLine(a.action_summary, 70));
       }
+      const summary = summarizeComputerSequenceSteps(steps);
       const action = steps.length
         ? t('连续执行 {n} 步桌面操作', { n: steps.length })
         : t('执行连续桌面操作');
