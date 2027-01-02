@@ -233,20 +233,260 @@ let cuSavedBounds = null;
 let cuSavedMinSize = null; // 进 CU 模式前的窗口尺寸下限（minWidth=980 必须先放宽才能缩到 360）
 let cuWasMaximized = false;
 let cuModeOn = false; // 遮罩/横幅重注入的开关（渲染层 reload 后 did-finish-load 会重注入，审查 P1-2）
+let cuCursorTimer = null;
+let cuLastCursorX = null;
+let cuLastCursorY = null;
 const CU_OVERLAY_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
   html,body{margin:0;height:100%;background:rgba(214,158,52,.15);overflow:hidden;
-    font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;user-select:none}
+    font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;user-select:none;
+    box-sizing:border-box;box-shadow:inset 0 0 0 2px rgba(242,197,102,.65),inset 0 0 26px rgba(242,197,102,.20)}
   .banner{position:fixed;top:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;
     background:rgba(26,20,8,.88);color:#f2c566;padding:10px 18px;border-radius:10px;
     font-size:14px;font-weight:600;letter-spacing:.5px;box-shadow:0 4px 18px rgba(0,0,0,.45);
-    border:1px solid rgba(242,197,102,.4)}
+    border:1px solid rgba(242,197,102,.4);z-index:10000}
   .dot{width:10px;height:10px;border-radius:50%;background:#f2c566;animation:pulse 1.1s infinite}
   .hint{font-size:11px;font-weight:400;opacity:.85;margin-left:6px}
+  #fc-fx-layer{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:9998}
+  #fc-gold-cursor{position:fixed;left:0;top:0;pointer-events:none;z-index:9999;will-change:transform;
+    opacity:0;transition:opacity 120ms ease}
+  #fc-gold-cursor.visible{opacity:1}
+  .fc-cursor-body{position:relative;transform-origin:0 0;transition:transform 110ms cubic-bezier(.22,1,.36,1)}
+  #fc-gold-cursor.pressed .fc-cursor-body{transform:scale(.84)}
+  .fc-cursor-svg{display:block;position:relative;left:-1px;top:-1px;width:28px;height:32px;
+    filter:drop-shadow(0 0 8px rgba(245,200,92,.85)) drop-shadow(0 2px 4px rgba(0,0,0,.45))}
+  .fc-cursor-tag{position:absolute;left:16px;top:20px;background:rgba(20,15,6,.94);color:#f5c85c;
+    border:1px solid rgba(245,200,92,.78);border-radius:999px;padding:1px 5px;
+    font-size:9px;font-weight:700;letter-spacing:.6px;line-height:1.25;
+    box-shadow:0 0 8px rgba(245,200,92,.45),0 2px 6px rgba(0,0,0,.5)}
+  .fc-ripple-wrap{position:fixed;left:0;top:0;width:0;height:0;pointer-events:none}
+  .fc-ripple-ring{position:absolute;left:0;top:0;width:16px;height:16px;border-radius:50%;
+    transform:translate(-50%,-50%) scale(.35);border:2px solid rgba(245,200,92,.95);
+    box-shadow:0 0 12px rgba(245,200,92,.75),inset 0 0 6px rgba(255,243,196,.45);
+    animation:fc-ripple-outer 450ms cubic-bezier(.16,1,.3,1) forwards}
+  .fc-ripple-ring.inner{width:10px;height:10px;border-color:rgba(255,243,196,.95);
+    background:rgba(245,200,92,.22);animation:fc-ripple-inner 450ms cubic-bezier(.16,1,.3,1) forwards}
+  .fc-drag-svg{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;
+    animation:fc-drag-fade 900ms ease-out forwards}
+  .fc-fx-badge{position:fixed;left:0;top:0;pointer-events:none;white-space:nowrap;
+    background:rgba(20,15,6,.92);color:#f5c85c;border:1px solid rgba(245,200,92,.72);
+    border-radius:999px;padding:3px 9px;font-size:11px;font-weight:600;letter-spacing:.3px;
+    box-shadow:0 0 10px rgba(245,200,92,.4),0 3px 10px rgba(0,0,0,.45);
+    animation:fc-badge-pop 850ms cubic-bezier(.16,1,.3,1) forwards}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @keyframes fc-ripple-outer{0%{opacity:1;transform:translate(-50%,-50%) scale(.35)}
+    100%{opacity:0;transform:translate(-50%,-50%) scale(3.4)}}
+  @keyframes fc-ripple-inner{0%{opacity:.95;transform:translate(-50%,-50%) scale(.3)}
+    100%{opacity:0;transform:translate(-50%,-50%) scale(2.1)}}
+  @keyframes fc-drag-fade{0%{opacity:1}70%{opacity:.85}100%{opacity:0}}
+  @keyframes fc-badge-pop{0%{opacity:0;transform:translate(14px,-4px) scale(.9)}
+    15%{opacity:1;transform:translate(18px,-12px) scale(1)}
+    75%{opacity:1;transform:translate(18px,-16px) scale(1)}
+    100%{opacity:0;transform:translate(18px,-24px) scale(.96)}}
 </style></head><body>
   <div class="banner"><span class="dot"></span>FinalCheck 正在操控电脑
     <span class="hint">动鼠标、按 ESC 或点右上角小窗「停止」可中止</span></div>
+  <div id="fc-fx-layer"></div>
+  <div id="fc-gold-cursor">
+    <div class="fc-cursor-body">
+      <svg class="fc-cursor-svg" viewBox="0 0 28 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="fcGoldGrad" x1="2" y1="1" x2="22" y2="27" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="48%" stop-color="#f5c85c"/>
+            <stop offset="100%" stop-color="#c98b1f"/>
+          </linearGradient>
+        </defs>
+        <path d="M1.5 1.5L1.5 25.2L7.8 19.4L12.6 29.2L16.3 27.4L11.6 17.8L20.4 17.2L1.5 1.5Z"
+          fill="url(#fcGoldGrad)" stroke="#1a1205" stroke-width="1.8" stroke-linejoin="round"/>
+      </svg>
+      <span class="fc-cursor-tag">FC</span>
+    </div>
+  </div>
+  <script>(function(){
+    const MAX_FX_NODES = 24;
+    const cursor = document.getElementById('fc-gold-cursor');
+    const fxLayer = document.getElementById('fc-fx-layer');
+    let curX = Math.round(window.innerWidth / 2);
+    let curY = Math.round(window.innerHeight / 2);
+    let pressTimer = null;
+    function trimFx(){
+      while (fxLayer && fxLayer.children.length >= MAX_FX_NODES) {
+        fxLayer.firstElementChild.remove();
+      }
+    }
+    function appendFx(el, ttl){
+      if (!fxLayer || !el) return;
+      trimFx();
+      fxLayer.appendChild(el);
+      setTimeout(() => { try { el.remove(); } catch {} }, ttl);
+    }
+    function move(x, y){
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !cursor) return;
+      curX = Math.round(x);
+      curY = Math.round(y);
+      cursor.style.transform = 'translate3d(' + curX + 'px,' + curY + 'px,0)';
+      if (!cursor.classList.contains('visible')) cursor.classList.add('visible');
+    }
+    function spawnRipple(x, y){
+      const wrap = document.createElement('div');
+      wrap.className = 'fc-ripple-wrap';
+      wrap.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)';
+      const outer = document.createElement('div');
+      outer.className = 'fc-ripple-ring';
+      const inner = document.createElement('div');
+      inner.className = 'fc-ripple-ring inner';
+      wrap.appendChild(outer);
+      wrap.appendChild(inner);
+      appendFx(wrap, 480);
+    }
+    function click(x, y, isDouble){
+      move(x, y);
+      if (cursor) {
+        cursor.classList.remove('pressed');
+        void cursor.offsetWidth;
+        cursor.classList.add('pressed');
+        clearTimeout(pressTimer);
+        pressTimer = setTimeout(() => cursor.classList.remove('pressed'), 140);
+      }
+      spawnRipple(x, y);
+      if (isDouble) setTimeout(() => spawnRipple(x, y), 115);
+    }
+    function drag(x1, y1, x2, y2){
+      if (![x1, y1, x2, y2].every(Number.isFinite)) return;
+      move(x2, y2);
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'fc-drag-svg');
+      svg.setAttribute('viewBox', '0 0 ' + window.innerWidth + ' ' + window.innerHeight);
+      const line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', String(Math.round(x1)));
+      line.setAttribute('y1', String(Math.round(y1)));
+      line.setAttribute('x2', String(Math.round(x2)));
+      line.setAttribute('y2', String(Math.round(y2)));
+      line.setAttribute('stroke', '#f5c85c');
+      line.setAttribute('stroke-width', '2.5');
+      line.setAttribute('stroke-dasharray', '6 5');
+      line.setAttribute('stroke-linecap', 'round');
+      line.style.filter = 'drop-shadow(0 0 6px rgba(245,200,92,.85))';
+      svg.appendChild(line);
+      for (const [cx, cy, r] of [[x1, y1, 4.5], [x2, y2, 5.5]]) {
+        const dot = document.createElementNS(ns, 'circle');
+        dot.setAttribute('cx', String(Math.round(cx)));
+        dot.setAttribute('cy', String(Math.round(cy)));
+        dot.setAttribute('r', String(r));
+        dot.setAttribute('fill', '#fff3c4');
+        dot.setAttribute('stroke', '#c98b1f');
+        dot.setAttribute('stroke-width', '1.8');
+        dot.style.filter = 'drop-shadow(0 0 6px rgba(245,200,92,.9))';
+        svg.appendChild(dot);
+      }
+      appendFx(svg, 920);
+    }
+    function badge(text, x, y){
+      const label = String(text || '').trim();
+      if (!label) return;
+      const bx = Number.isFinite(x) ? Math.round(x) : curX;
+      const by = Number.isFinite(y) ? Math.round(y) : curY;
+      const el = document.createElement('div');
+      el.className = 'fc-fx-badge';
+      el.textContent = label;
+      el.style.left = Math.max(8, Math.min(window.innerWidth - 140, bx)) + 'px';
+      el.style.top = Math.max(36, Math.min(window.innerHeight - 36, by)) + 'px';
+      appendFx(el, 880);
+    }
+    window.__fcCuFx = { move, click, drag, badge };
+  })();</script>
 </body></html>`;
+
+function getPrimaryDisplayMetrics() {
+  const display = screen.getPrimaryDisplay();
+  const bounds = display?.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+  const scaleFactor = Number.isFinite(display?.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1;
+  return { bounds, scaleFactor };
+}
+
+function getCursorDipPoint() {
+  const { bounds } = getPrimaryDisplayMetrics();
+  const pt = screen.getCursorScreenPoint();
+  return {
+    x: Math.round((pt?.x ?? bounds.x) - bounds.x),
+    y: Math.round((pt?.y ?? bounds.y) - bounds.y)
+  };
+}
+
+function physicalToOverlayDip(px, py) {
+  const { bounds, scaleFactor } = getPrimaryDisplayMetrics();
+  return {
+    x: Math.round(px / scaleFactor - bounds.x),
+    y: Math.round(py / scaleFactor - bounds.y)
+  };
+}
+
+function runOverlayFx(code) {
+  if (!cuOverlay || cuOverlay.isDestroyed()) return;
+  try {
+    cuOverlay.webContents.executeJavaScript(code).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function syncCuCursor() {
+  if (!cuModeOn || !cuOverlay || cuOverlay.isDestroyed()) return;
+  try {
+    const { x, y } = getCursorDipPoint();
+    if (x === cuLastCursorX && y === cuLastCursorY) return;
+    cuLastCursorX = x;
+    cuLastCursorY = y;
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.move(${x},${y})`);
+  } catch { /* ignore */ }
+}
+
+function stopCuCursorTracker() {
+  if (cuCursorTimer) {
+    clearInterval(cuCursorTimer);
+    cuCursorTimer = null;
+  }
+  cuLastCursorX = null;
+  cuLastCursorY = null;
+}
+
+function pushCuVisualEvent(ev) {
+  if (!cuModeOn || !cuOverlay || cuOverlay.isDestroyed() || !ev) return;
+  const hasCoords = Number.isFinite(ev.x) && Number.isFinite(ev.y);
+  const pt = hasCoords ? physicalToOverlayDip(ev.x, ev.y) : getCursorDipPoint();
+  if (ev.type === 'click') {
+    const isDouble = Number(ev.count) >= 2 || ev.action === 'double_click' || ev.action === 'triple_click';
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.click(${pt.x},${pt.y},${isDouble ? 'true' : 'false'})`);
+    if (ev.action === 'right_click') {
+      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify('Right Click')},${pt.x},${pt.y})`);
+    } else if (ev.action === 'middle_click') {
+      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify('Middle Click')},${pt.x},${pt.y})`);
+    }
+    return;
+  }
+  if (ev.type === 'drag' && Number.isFinite(ev.x2) && Number.isFinite(ev.y2)) {
+    const pt2 = physicalToOverlayDip(ev.x2, ev.y2);
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.drag(${pt.x},${pt.y},${pt2.x},${pt2.y})`);
+    return;
+  }
+  if (ev.type === 'move') {
+    cuLastCursorX = pt.x;
+    cuLastCursorY = pt.y;
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.move(${pt.x},${pt.y})`);
+    return;
+  }
+  if (ev.type === 'scroll') {
+    const dirMap = { up: 'Scroll ↑', down: 'Scroll ↓', left: 'Scroll ←', right: 'Scroll →' };
+    const label = dirMap[ev.direction] || 'Scroll ↓';
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(label)},${pt.x},${pt.y})`);
+    return;
+  }
+  if (ev.type === 'key') {
+    const label = String(ev.label || '').trim();
+    if (label) {
+      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(label)},${pt.x},${pt.y})`);
+    }
+  }
+}
 
 function injectCuBanner() {
   win?.webContents.executeJavaScript(`(function(){
@@ -288,9 +528,18 @@ function enterCuMode() {
       cuOverlay.setAlwaysOnTop(true, 'screen-saver');
       cuOverlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       cuOverlay.setIgnoreMouseEvents(true, { forward: true }); // 全屏点击穿透：你的鼠标照常用，事件照达底层窗口
+      try { cuOverlay.setContentProtection(true); } catch { /* ignore */ }
+      cuOverlay.webContents.once('did-finish-load', () => {
+        cuLastCursorX = null;
+        cuLastCursorY = null;
+        if (cuModeOn) syncCuCursor();
+      });
       cuOverlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(CU_OVERLAY_HTML));
     }
     cuOverlay.showInactive();
+    stopCuCursorTracker();
+    syncCuCursor();
+    cuCursorTimer = setInterval(syncCuCursor, 16);
     // 主窗缩到右上角固定（对话照常可用：会话状态在主进程，窗口变小不影响聊天）
     if (!cuSavedBounds) {
       cuWasMaximized = win.isMaximized();
@@ -322,6 +571,7 @@ function enterCuMode() {
 function exitCuMode() {
   try {
     cuModeOn = false;
+    stopCuCursorTracker();
     try { globalShortcut.unregister('Escape'); } catch { /* ignore */ }
     if (cuOverlay && !cuOverlay.isDestroyed()) cuOverlay.destroy();
     cuOverlay = null;
@@ -594,9 +844,10 @@ app.whenReady().then(async () => {
   // 和 backend.mjs:56 同款模式）——静态 import 的绑定会被摇树删除（0.29.5 及之前打包版遮罩不显示的根因）。
   void (async () => {
     try {
-      const { onComputerUseModeChange, onEscapeSuspend, onHumanTakeover } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
+      const { onComputerUseModeChange, onEscapeSuspend, onHumanTakeover, onComputerUseVisualEvent } = await import(engineUrl('desktop/src/main/computer-use.mjs'));
       onComputerUseModeChange((active) => { try { active ? enterCuMode() : exitCuMode(); } catch { /* 遮罩故障不影响 CU 本体 */ } });
       onHumanTakeover?.(() => { try { exitCuMode(); } catch { /* ignore */ } });
+      onComputerUseVisualEvent?.((ev) => { try { pushCuVisualEvent(ev); } catch { /* ignore */ } });
       onEscapeSuspend?.((suspended) => {
         try {
           if (suspended) globalShortcut.unregister('Escape');

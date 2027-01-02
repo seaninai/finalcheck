@@ -1,5 +1,5 @@
 // 供应商删除体验回归（用户实测点名）：
-// ① 删除按钮过去是 hover 才现身的小图标，用户找不到 → 必须行内常显；
+// ① 删除按钮过去是 hover 才现身的小图标，用户找不到 → 必须常显（移至详情区顶栏，左侧列表保持干净不压字）；
 // ② 过去点删除弹的是系统原生 window.confirm（Windows 皮肤，和软件黑金风格不搭）→ 改用自带 ConfirmDialog。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,21 +55,27 @@ test('ConfirmDialog 自带黑金样式：确认/取消按钮有 testid，Esc 与
   assert.match(src, /removeEventListener\('keydown'/, 'keydown 监听没卸载（会在每次开关后泄漏）');
 });
 
-test('供应商行的删除按钮常显：不再依赖 group-hover 才出现', () => {
-  // 取供应商列表里整个 map 块，避免误伤模型列表里其它 group-hover（那不属于本次范围）
-  const start = settingsSrc.indexOf('{providers.map((p) => {');
-  const end = settingsSrc.indexOf('添加供应商', start);
-  assert.ok(start > 0 && end > start, '找不到供应商列表渲染块');
-  const block = settingsSrc.slice(start, end);
-  assert.ok(!/opacity-0/.test(block), '供应商行里还有 opacity-0（hover 才显示）');
-  assert.ok(!/group-hover:opacity-100/.test(block), '供应商删除按钮还依赖 group-hover:opacity-100');
-  assert.match(block, /data-testid="provider-delete"/, '删除按钮缺可测试标记');
-  // 点击必须 stopPropagation（否则点删除会顺带选中该供应商）
-  assert.match(block, /onClick=\{\(e\) => \{ e\.stopPropagation\(\); removeProvider\(p\.id\); \}\}/, '点删除没有阻止冒泡');
-  // 名称 / 徽章 / 删除都在同一行流内（不再 absolute 定位相互压字）
-  assert.ok(!/absolute\s+right-1\.5\s+top-1\.5/.test(block), '「当前」徽章不应再 absolute（会和行内按钮重叠）');
-  assert.ok(!/absolute\s+right-1\.5\s+bottom-1/.test(block), '删除按钮不应再 absolute bottom-1');
-  assert.match(block, /className="badge [^"]*shrink-0"/, '徽章需 shrink-0，避免被长名字挤扁');
+test('详情区删除按钮常显（无隐藏）+ 左侧供应商列表行干净不压字', () => {
+  // 1) 左侧供应商列表：干净展示名称与当前徽章，不再塞行内删除按钮压挤文字
+  const listStart = settingsSrc.indexOf('{providers.map((p) => {');
+  const listEnd = settingsSrc.indexOf('添加供应商', listStart);
+  assert.ok(listStart > 0 && listEnd > listStart, '找不到供应商列表渲染块');
+  const listBlock = settingsSrc.slice(listStart, listEnd);
+  assert.ok(!/data-testid="provider-delete"/.test(listBlock), '左侧列表行不应再内嵌删除按钮（会挤压供应商名称）');
+  assert.ok(!/absolute\s+right-1\.5\s+top-1\.5/.test(listBlock), '「当前」徽章不应再 absolute（会和行内内容重叠）');
+  assert.ok(!/absolute\s+right-1\.5\s+bottom-1/.test(listBlock), '列表行不应再出现 absolute bottom-1');
+  assert.match(listBlock, /className="badge [^"]*shrink-0"/, '徽章需 shrink-0，避免被长名字挤扁');
+
+  // 2) 右侧供应商详情顶栏：常显 data-testid="provider-delete"，不依赖 opacity-0 / group-hover
+  const delIdx = settingsSrc.indexOf('data-testid="provider-delete"');
+  assert.ok(delIdx > listEnd, '详情区缺少 data-testid="provider-delete" 删除按钮');
+  const btnStart = settingsSrc.lastIndexOf('<button', delIdx);
+  const btnEnd = settingsSrc.indexOf('</button>', delIdx);
+  assert.ok(btnStart > 0 && btnEnd > delIdx, '找不到完整的删除按钮标签');
+  const delBtn = settingsSrc.slice(btnStart, btnEnd);
+  assert.ok(!/opacity-0/.test(delBtn), '详情区删除按钮不能用 opacity-0 隐藏');
+  assert.ok(!/group-hover:opacity-100/.test(delBtn), '详情区删除按钮不能依赖 group-hover:opacity-100');
+  assert.match(delBtn, /onClick=\{\(\) => removeProvider\(selected\.id\)\}/, '点击详情区删除按钮应调用 removeProvider(selected.id)');
 });
 
 test('删除确认框的中文文案都有英文翻译', () => {

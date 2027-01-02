@@ -43,6 +43,33 @@ export function injectSessionHookContext(messages, context) {
   return [entry, ...list];
 }
 
+const toNonNegInt = (v) => {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+
+/**
+ * 提取网关 usage 中的前缀缓存命中 token 数（优先取首个有效非负整数）：
+ * DeepSeek (`prompt_cache_hit_tokens`) → OpenAI (`prompt_tokens_details.cached_tokens`) → Anthropic (`cache_read_input_tokens`) → 其它常见兼容字段。
+ */
+export function extractCachedTokens(usage) {
+  if (!usage || typeof usage !== 'object') return 0;
+  const candidates = [
+    usage.prompt_cache_hit_tokens,
+    usage.prompt_tokens_details?.cached_tokens,
+    usage.cache_read_input_tokens,
+    usage.input_tokens_details?.cached_tokens,
+    usage.cached_tokens,
+    usage.cache_read_tokens
+  ];
+  for (const cand of candidates) {
+    const n = toNonNegInt(cand);
+    if (n != null) return n;
+  }
+  return 0;
+}
+
 // UserPromptSubmit / Stop 的 payload 需要提示词与最终回答的纯文本
 export function lastUserPromptText(messages) {
   const last = [...(Array.isArray(messages) ? messages : [])].reverse().find((m) => m?.role === 'user');
@@ -87,7 +114,7 @@ export function createTurnRuntimeHelpers({
     }
   };
 
-  const usageTotal = { prompt: null, completion: null, cached: null, requests: 0 };
+  const usageTotal = { prompt: null, completion: null, cached: null, cached_tokens: 0, requests: 0 };
   const addUsage = (raw) => {
     const u = extractUsage(raw);
     if (!u) return;
@@ -95,6 +122,8 @@ export function createTurnRuntimeHelpers({
     if (u.prompt != null) usageTotal.prompt = (usageTotal.prompt ?? 0) + u.prompt;
     if (u.completion != null) usageTotal.completion = (usageTotal.completion ?? 0) + u.completion;
     if (u.cached != null) usageTotal.cached = (usageTotal.cached ?? 0) + u.cached;
+    const cachedTokens = extractCachedTokens(raw);
+    if (cachedTokens > 0) usageTotal.cached_tokens += cachedTokens;
     if (typeof onUsage === 'function') {
       try {
         const liveConfig = getLiveConfig();

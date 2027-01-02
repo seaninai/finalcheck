@@ -68,6 +68,60 @@ export function onEscapeSuspend(cb) {
 export function onHumanTakeover(cb) {
   humanTakeoverListener = typeof cb === 'function' ? cb : null;
 }
+const cuVisualListeners = new Set();
+export function onComputerUseVisualEvent(cb) {
+  if (typeof cb !== 'function') return () => {};
+  cuVisualListeners.add(cb);
+  return () => { cuVisualListeners.delete(cb); };
+}
+function emitVisualEvent(ev) {
+  if (!ev || cuVisualListeners.size === 0) return;
+  for (const cb of [...cuVisualListeners]) {
+    try { cb(ev); } catch { /* 视觉事件回调异常绝不影响 CU 执行 */ }
+  }
+}
+function emitActionVisual(action, params, points) {
+  const [first, second] = points || [];
+  if (clickActions.has(action)) {
+    const [, count] = clickActions.get(action);
+    if (first && Number.isFinite(first.x) && Number.isFinite(first.y)) {
+      emitVisualEvent({ type: 'click', action, x: first.x, y: first.y, count });
+    }
+    return;
+  }
+  switch (action) {
+    case 'drag':
+    case 'left_click_drag':
+      if (first && second && Number.isFinite(first.x) && Number.isFinite(first.y) &&
+          Number.isFinite(second.x) && Number.isFinite(second.y)) {
+        emitVisualEvent({ type: 'drag', action, x: first.x, y: first.y, x2: second.x, y2: second.y });
+      }
+      return;
+    case 'move':
+      if (first && Number.isFinite(first.x) && Number.isFinite(first.y)) {
+        emitVisualEvent({ type: 'move', action, x: first.x, y: first.y });
+      }
+      return;
+    case 'scroll':
+      emitVisualEvent({
+        type: 'scroll',
+        action,
+        x: first && Number.isFinite(first.x) ? first.x : undefined,
+        y: first && Number.isFinite(first.y) ? first.y : undefined,
+        direction: params.direction || 'down'
+      });
+      return;
+    case 'key': {
+      const label = String(params.keys ?? params.key ?? '').trim();
+      emitVisualEvent({ type: 'key', action, label });
+      return;
+    }
+    case 'type':
+      // 绝不透出用户输入内容/密码，仅传固定占位标签
+      emitVisualEvent({ type: 'key', action, label: 'Typing…' });
+      return;
+  }
+}
 export function setCursorReaderForTests(fn) {
   customCursorReader = typeof fn === 'function' ? fn : null;
 }
@@ -1070,6 +1124,7 @@ async function runAction(action, params) {
         foreground);
     }
     frameBridge.notifyActionStart();
+    emitActionVisual(action, params, points);
     const delivered = await dispatchPostType(foreground, params.text);
     frameBridge.notifyActionDone();
     if (!delivered.ok) {
@@ -1137,6 +1192,7 @@ async function runAction(action, params) {
   }
   if (uiaAttempted?.ok) {
     // UIA 已点中：等价于动作成功（不返回给调用方看内部细节，但带 uia 标记便于排查）
+    emitActionVisual(action, params, points);
     frameBridge.notifyActionDone();
     setCuMode(true);
     return { ...actionResult(action, foreground), uia: uiaAttempted.summary };
@@ -1150,6 +1206,7 @@ async function runAction(action, params) {
   frameBridge.notifyActionStart();
   actionInProgress = true;
   try {
+    emitActionVisual(action, params, points);
     await dispatchAction(action, params, points, guard);
     const endPoint = points.length >= 2 ? points[1] : points[0];
     if (endPoint && Number.isFinite(endPoint.x) && Number.isFinite(endPoint.y)) {

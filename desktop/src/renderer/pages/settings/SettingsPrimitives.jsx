@@ -3,12 +3,12 @@ import React from 'react';
 import { t } from '../../i18n/core.mjs';
 import { IconGearBig, IconPlus } from './SettingsIcons.jsx';
 
-export function Field({ label, hint, children }) {
+export function Field({ label, hint, className = '', children }) {
   return (
-    <div>
-      <label className="block text-sm text-mute mb-1.5">
+    <div className={className}>
+      <label className="block text-[13px] font-medium text-ink/80 mb-1.5">
         {label}
-        {hint && <span className="ml-2 text-xs text-mute/60">{hint}</span>}
+        {hint && <span className="ml-2 text-xs font-normal text-mute/70">{hint}</span>}
       </label>
       {children}
     </div>
@@ -57,12 +57,12 @@ export function ProviderTestResult({ testRes }) {
   if (!testRes) return null;
   if (testRes.ok) {
     return (
-      <div className="rounded-lg bg-jade/10 border border-jade/40 px-4 py-3 text-sm space-y-2">
+      <div className="rounded-xl bg-jade/10 border border-jade/35 px-4 py-3 text-sm space-y-2">
         <div className="text-jade font-medium flex items-center gap-1.5">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>
           {t('已连通 · 模型已回复')}
         </div>
-        <div className="text-xs text-ink/80 bg-card border border-edge rounded px-2.5 py-1.5 leading-relaxed break-words">
+        <div className="text-xs text-ink/80 bg-card border border-edge rounded-lg px-2.5 py-1.5 leading-relaxed break-words">
           <span className="text-mute font-mono mr-1.5">{testRes.model}</span>
           “{testRes.reply}”
         </div>
@@ -78,7 +78,7 @@ export function ProviderTestResult({ testRes }) {
     );
   }
   return (
-    <div className="rounded-lg bg-red-500/10 border border-red-500/40 px-4 py-3 text-sm space-y-1">
+    <div className="rounded-xl bg-red-500/10 border border-red-500/35 px-4 py-3 text-sm space-y-1">
       <div className="text-red-300 font-medium">✗ {t('连接失败：{reason}', { reason: t(testRes.reason) })}</div>
       {testRes.hint && <div className="text-xs text-mute leading-relaxed">{t(testRes.hint)}</div>}
     </div>

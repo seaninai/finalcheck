@@ -10,7 +10,6 @@ import {
   IconPalette,
   IconPhone,
   IconPlug,
-  IconPlus,
   IconRefresh,
   IconShieldRule,
   IconSliders,
@@ -62,7 +61,7 @@ export function SettingsNav({ onBack, section, onSelectSection, advOpen, onToggl
   );
 }
 
-export function SettingsSectionHeader({ section, onAddProvider, addDisabled }) {
+export function SettingsSectionHeader({ section }) {
   const title = section === 'models' ? t('模型设置')
     : section === 'appearance' ? t('外观')
       : section === 'language' ? t('语言')
@@ -95,16 +94,11 @@ export function SettingsSectionHeader({ section, onAddProvider, addDisabled }) {
                     : t('版本信息与更新：从官网与 GitHub 检查新版本，取更新的那个，下载后重启安装。');
 
   return (
-    <div className="shrink-0 px-8 pt-6 pb-5 flex items-start justify-between gap-4">
+    <div className="shrink-0 px-8 pt-6 pb-5 border-b border-edge/40">
       <div className="min-w-0">
         <h1 className="fc-title text-[22px] leading-tight">{title}</h1>
         <p className="text-[12px] text-mute mt-1.5 leading-relaxed">{subtitle}</p>
       </div>
-      {section === 'models' && (
-        <button className="btn-primary shrink-0" onClick={onAddProvider} disabled={addDisabled}>
-          <IconPlus /> {t('添加供应商')}
-        </button>
-      )}
     </div>
   );
 }

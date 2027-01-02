@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.5] - 2027-01-02
+
+### Added
+
+- Added a golden AI cursor UI and action effects during desktop Computer Use: a luminous gold pointer with subtle `FC` badge tracks at 60fps, clicks emit double golden ripples, drags trace glowing dashed paths, and key/scroll actions show compact micro-badges while staying excluded from AI screen captures.
+
+### Improved
+
+- Redesigned the Model settings page: removed intrusive red delete buttons from the provider list and the duplicate header button, upgraded to spacious two-line provider cards and centered Connection/Models cards, and added an API key visibility toggle plus default model badge and one-click promotion.
+- Preserved intra-turn `reasoning_content` across tool-call loops for reasoning models such as DeepSeek (with automatic 400/422 downgrade for strict gateways and clean reset on new turns), and unified prefix-cache hit token accounting across DeepSeek, OpenAI, and Anthropic usage payloads.
+
 ## [0.45.4] - 2027-01-02
 
 ### Added

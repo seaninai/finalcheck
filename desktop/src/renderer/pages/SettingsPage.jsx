@@ -25,7 +25,7 @@ import {
   formatWindowBadge,
   toModelObjects
 } from '../lib/settings-model-form.mjs';
-import { IconPencil, IconPlus, IconX } from './settings/SettingsIcons.jsx';
+import { IconEye, IconEyeOff, IconPencil, IconPlus, IconTrash, IconX } from './settings/SettingsIcons.jsx';
 import { Field, ProviderEmptyState, ProviderTestResult } from './settings/SettingsPrimitives.jsx';
 import { SettingsNav, SettingsSectionHeader } from './settings/SettingsNav.jsx';
 import { AppearanceCard, LanguageCard } from './settings/GeneralSection.jsx';
@@ -67,6 +67,16 @@ export const THEME_MODES = [
   { value: 'light', label: '浅色', desc: '宣纸暖白：亮底深字，白天或投影时更清楚。' }
 ];
 const newId = () => `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const formatProviderHost = (baseUrl) => {
+  const raw = String(baseUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return u.host || '';
+  } catch {
+    return '';
+  }
+};
 
 /* ---- 每模型上下文窗口：解析 / 徽标 / 智能识别 / 表单校验（纯函数，已搬到 ../lib/settings-model-form.mjs） ---- */
 // 具名导出保持向后兼容（页面内部用的是文件顶部的 import）
@@ -116,6 +126,8 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
   const [diagExporting, setDiagExporting] = useState(false);
   const [diagMsg, setDiagMsg] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null); // { id, name }：等用户确认的供应商删除（黑金弹窗，不用原生 confirm）
+  const [showApiKey, setShowApiKey] = useState(false); // API Key 明文显示开关，切换供应商时自动重置
+  useEffect(() => { setShowApiKey(false); }, [selectedId]);
   const modelTriggerRef = useRef(null); // 打开模型弹窗的按钮，关闭弹窗后焦点回到这里
 
   // App 通过 initialSection 指定落点（如 page='usage'）；同一组件内切换分节不卸载草稿
@@ -298,6 +310,15 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
     patchSelected({ models: (selected.models || []).filter((_, i) => i !== index) });
   };
 
+  const makeDefaultModel = (index) => {
+    if (!selected || index <= 0) return;
+    const list = [...(selected.models || [])];
+    if (index >= list.length) return;
+    const [item] = list.splice(index, 1);
+    list.unshift(item);
+    patchSelected({ models: list });
+  };
+
   // 外观：主题两套（受控组件——状态由 App 持有，设置页与标题栏共用一份，
   // 否则「标题栏切了、外观页还显示旧的已选」这种双源 bug 必然复发）。
   // 没传 props 时（单独渲染/测试）退回本地状态，仍可用。
@@ -416,51 +437,59 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
           <UsagePage running={running} />
         ) : (
           <>
-            <SettingsSectionHeader
-              section={section}
-              onAddProvider={addProvider}
-              addDisabled={!y || !loaded}
-            />
+            <SettingsSectionHeader section={section} />
 
             <div className="flex-1 min-h-0 flex overflow-hidden">
               {section === 'models' ? (
                 <>
                   {/* ---- Providers 列 ---- */}
-                  <div className="w-[240px] shrink-0 border-r border-edge/40 flex flex-col min-h-0">
-                    <div className="px-3.5 pt-2 pb-2 text-[10px] uppercase tracking-[0.14em] text-mute/45">{t('供应商')}</div>
-                    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 space-y-1">
+                  <div className="w-[256px] shrink-0 border-r border-edge/40 flex flex-col min-h-0">
+                    <div className="px-4 pt-3 pb-2 flex items-center justify-between">
+                      <span className="text-[10.5px] font-medium uppercase tracking-[0.12em] text-mute/55">{t('供应商')}</span>
+                      {providers.length > 0 && (
+                        <span className="text-[10.5px] font-mono text-mute/45">{providers.length}</span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 pb-2 space-y-1.5">
                       {providers.length === 0 && loaded && (
                         <div className="text-xs text-mute/70 px-2 py-3">{t('还没有供应商，点下方按钮添加。')}</div>
                       )}
                       {providers.map((p) => {
                         const sel = p.id === selectedId;
+                        const host = formatProviderHost(p.baseUrl);
+                        const modelCount = (p.models || []).length;
                         return (
-                          <div key={p.id} onClick={() => { setSelectedId(p.id); setTestRes(null); }}
-                            className={`flex items-center gap-1.5 cursor-pointer rounded-lg pl-3 pr-2 py-1.5 border transition-[background-color,border-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${
-                              sel ? 'border-lift/[0.10] bg-lift/[0.07]' : 'border-transparent hover:bg-lift/[0.04]'}`}>
-                            {/* 绿点 = 已启用（与 ZCode 一致） */}
-                            <span title={p.enabled !== false ? t('已启用') : t('已停用')}
-                              className={`w-2 h-2 rounded-full shrink-0 ${p.enabled !== false ? 'bg-jade' : 'bg-mute/30'}`} />
-                            <span className={`min-w-0 flex-1 truncate text-sm ${sel ? 'text-ink font-medium' : 'text-ink/80'}`}>{p.name || t('未命名供应商')}</span>
-                            {p.id === activeId && (
-                              <span className="badge bg-gold/15 text-goldSoft border border-gold/30 !px-1.5 !text-[10px] shrink-0">{t('当前')}</span>
-                            )}
-                            {/* 删除：固定在行内右侧、始终可见的红色小按钮（以前是 hover 才出现的小图标，用户找不到） */}
-                            <button type="button" title={t('删除供应商')} aria-label={t('删除供应商')}
-                              data-testid="provider-delete"
-                              onClick={(e) => { e.stopPropagation(); removeProvider(p.id); }}
-                              className="shrink-0 inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/[0.08] px-1.5 py-1 text-[10px] leading-none text-red-300/90 hover:text-red-200 hover:bg-red-500/20 hover:border-red-500/55 transition-colors duration-150">
-                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                              </svg>
-                              {t('删除')}
-                            </button>
-                          </div>
+                          <button key={p.id} type="button" onClick={() => { setSelectedId(p.id); setTestRes(null); }}
+                            className={`w-full text-left rounded-xl px-3 py-2.5 border transition-[background-color,border-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 ${
+                              sel
+                                ? 'border-gold/30 bg-lift/[0.07] shadow-[inset_0_1px_0_rgb(var(--fc-lift)/0.06)]'
+                                : 'border-transparent hover:bg-lift/[0.04] hover:border-edge/50'
+                            }`}>
+                            <div className="flex items-center gap-2 min-w-0">
+                              {/* 绿点 = 已启用（与 ZCode 一致） */}
+                              <span title={p.enabled !== false ? t('已启用') : t('已停用')}
+                                className={`w-2 h-2 rounded-full shrink-0 ${p.enabled !== false ? 'bg-jade' : 'bg-mute/30'}`} />
+                              <span className={`min-w-0 flex-1 truncate text-[13.5px] leading-snug ${sel ? 'text-ink font-medium' : 'text-ink/85'}`}>
+                                {p.name || t('未命名供应商')}
+                              </span>
+                              {p.id === activeId && (
+                                <span className="badge bg-gold/15 text-goldSoft border border-gold/30 !px-1.5 !py-0.5 !text-[10px] shrink-0">{t('当前')}</span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 pl-4 flex items-center justify-between gap-2 min-w-0">
+                              <span className="font-mono text-[11px] text-mute/65 truncate min-w-0 flex-1">
+                                {host || t('未配置地址')}
+                              </span>
+                              <span className="text-[10.5px] font-mono text-mute/55 bg-lift/[0.04] border border-edge/50 rounded-md px-1.5 py-px shrink-0">
+                                {t('{n} 模型', { n: modelCount })}
+                              </span>
+                            </div>
+                          </button>
                         );
                       })}
                     </div>
                     <div className="p-2.5 border-t border-edge/40">
-                      <button className="glass-row w-full flex items-center justify-center gap-1.5 rounded-xl px-2.5 h-8 text-[12px] text-ink/85 hover:text-ink disabled:opacity-40" onClick={addProvider} disabled={!y || !loaded}>
+                      <button type="button" className="glass-row w-full flex items-center justify-center gap-1.5 rounded-xl px-3 h-9 text-[12.5px] font-medium text-ink/85 hover:text-ink disabled:opacity-40" onClick={addProvider} disabled={!y || !loaded}>
                         <IconPlus /> {t('添加供应商')}
                       </button>
                     </div>
@@ -471,117 +500,171 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                     {!selected ? (
                       <ProviderEmptyState onAdd={addProvider} disabled={!y || !loaded} />
                     ) : (
-                      <div className="max-w-[620px] px-6 py-6 space-y-5">
-                        {/* 标题行 */}
-                        <div className="flex items-center justify-between gap-3">
+                      <div className="max-w-[760px] mx-auto px-8 py-6 space-y-5">
+                        {/* 顶部供应商栏 */}
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <h2 className="text-lg font-bold truncate">{selected.name || t('未命名供应商')}</h2>
+                            <h2 className="text-xl font-semibold tracking-tight truncate">{selected.name || t('未命名供应商')}</h2>
                             {selected.id === activeId
                               ? <span className="badge bg-gold/15 text-goldSoft border border-gold/30 shrink-0">{t('对话使用中')}</span>
-                              : <button className="btn-ghost text-xs px-2.5 py-1 shrink-0" onClick={() => { setActiveId(selected.id); touch(); }} disabled={!selected.enabled}>{t('设为对话使用')}</button>}
+                              : <button type="button" className="btn-ghost text-xs px-2.5 py-1 shrink-0" onClick={() => { setActiveId(selected.id); touch(); }} disabled={selected.enabled === false}>{t('设为对话使用')}</button>}
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <div className="inline-flex items-center gap-2" title={t('关闭后对话不会使用该供应商')}>
+                              <span className="text-xs text-mute">{t('启用')}</span>
+                              <button type="button" role="switch" aria-checked={selected.enabled !== false} aria-label={t('启用供应商')} onClick={() => patchSelected({ enabled: !(selected.enabled !== false) })}
+                                className={`relative w-11 h-6 rounded-full transition-colors duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${selected.enabled !== false ? 'bg-jade' : 'bg-edge'}`}>
+                                <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-[rgb(var(--fc-knob))] shadow-[0_1px_3px_rgba(0,0,0,0.35)] transition-transform duration-200 ease-[cubic-bezier(.22,1,.36,1)] ${selected.enabled !== false ? 'translate-x-5' : 'translate-x-0'}`} />
+                              </button>
+                            </div>
+                            <span className="h-4 w-px bg-edge/60" aria-hidden="true" />
+                            <button type="button" title={t('删除供应商')} aria-label={t('删除供应商')}
+                              data-testid="provider-delete"
+                              onClick={() => removeProvider(selected.id)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-edge/70 bg-transparent px-2.5 py-1.5 text-xs text-mute hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/[0.08] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60">
+                              <IconTrash />
+                              {t('删除')}
+                            </button>
                           </div>
                         </div>
 
+                        {/* 连接配置卡片 */}
                         <Card className="p-5 space-y-4">
-                          <Field label={t('名称')}>
-                            <input value={selected.name} onChange={(e) => patchSelected({ name: e.target.value })}
-                              placeholder={t('供应商名称，如 硅基流动 / 自建网关')} className="input" disabled={!y} />
-                          </Field>
+                          <div className="text-[11px] font-medium uppercase tracking-[0.1em] text-mute/65">{t('连接配置')}</div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <Field label={t('名称')}>
+                              <input value={selected.name} onChange={(e) => patchSelected({ name: e.target.value })}
+                                placeholder={t('供应商名称，如 硅基流动 / 自建网关')} className="input" disabled={!y} />
+                            </Field>
+                            <Field label={t('API 格式')}>
+                              <select value={selected.apiFormat || 'chat-completions'}
+                                onChange={(e) => patchSelected({ apiFormat: e.target.value })}
+                                className="input appearance-none cursor-pointer" disabled={!y}>
+                                {API_FORMATS.map((f) => <option key={f.value} value={f.value}>{t(f.label)}</option>)}
+                              </select>
+                            </Field>
+                          </div>
+
                           <Field label="Base URL" hint={t('通常以 https:// 开头、/v1 结尾')}>
                             <input value={selected.baseUrl} onChange={(e) => patchSelected({ baseUrl: e.target.value })}
                               placeholder="https://api.example.com/v1" className="input font-mono" disabled={!y} />
                           </Field>
-                          <Field label={t('API 格式')}>
-                            <select value={selected.apiFormat || 'chat-completions'}
-                              onChange={(e) => patchSelected({ apiFormat: e.target.value })}
-                              className="input appearance-none cursor-pointer" disabled={!y}>
-                              {API_FORMATS.map((f) => <option key={f.value} value={f.value}>{t(f.label)}</option>)}
-                            </select>
-                          </Field>
-                          <Field label="API Key" hint={t('只存本机 desktop/config.json，不上传、不进仓库')}>
-                            <input type="password" value={selected.apiKey} onChange={(e) => patchSelected({ apiKey: e.target.value })}
-                              placeholder="sk-…" className="input font-mono" disabled={!y} autoComplete="new-password" />
-                          </Field>
 
-                          {/* 模型列表：行尾徽标（窗口 / Vision）+ 编辑 / 删除；新增走同一个编辑弹窗 */}
-                          <div>
-                            <div className="flex items-center justify-between gap-3 mb-1.5">
-                              <label className="block text-sm text-mute">
-                                {t('模型列表')}
-                                <span className="ml-2 text-xs text-mute/60">{t('对话使用列表中的第一个模型')}</span>
-                              </label>
-                              <button type="button" className="btn-ghost text-xs px-2.5 py-1 shrink-0" onClick={openAddModel} disabled={!y}>
-                                <IconPlus /> {t('添加模型')}
+                          <Field label="API Key" hint={t('只存本机 desktop/config.json，不上传、不进仓库')}>
+                            <div className="relative">
+                              <input type={showApiKey ? 'text' : 'password'} value={selected.apiKey} onChange={(e) => patchSelected({ apiKey: e.target.value })}
+                                placeholder="sk-…" className="input font-mono pr-10" disabled={!y} autoComplete="new-password" />
+                              <button type="button"
+                                onClick={() => setShowApiKey((v) => !v)}
+                                disabled={!y}
+                                title={showApiKey ? t('隐藏 API Key') : t('显示 API Key')}
+                                aria-label={showApiKey ? t('隐藏 API Key') : t('显示 API Key')}
+                                aria-pressed={showApiKey}
+                                data-testid="api-key-toggle"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-mute/70 hover:text-ink hover:bg-lift/[0.06] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50 disabled:opacity-40">
+                                {showApiKey ? <IconEyeOff /> : <IconEye />}
                               </button>
                             </div>
-                            <div className="space-y-1.5">
-                              {(selected.models || []).length === 0 && (
-                                <div className="text-xs text-mute/70 px-1 py-1">{t('还没有模型，点右上角「添加模型」添加。')}</div>
-                              )}
-                              {(selected.models || []).map((entry, idx) => {
-                                const v = modelEntryView(entry, selected);
-                                const windowTitle = v.window == null
-                                  ? t('上下文窗口未配置（默认 1,000,000）')
-                                  : t(v.windowSource === 'model'
-                                    ? '上下文窗口 {window} tokens（模型单独设置）'
-                                    : '上下文窗口 {window} tokens（继承供应商）',
-                                    { window: v.window.toLocaleString('en-US') });
-                                return (
-                                  <div key={`${idx}-${v.id}`} className="flex items-center justify-between gap-2 rounded-lg bg-well border border-edge px-3 py-2 group">
-                                    <span className="font-mono text-sm truncate min-w-0">{v.id || t('（空模型名）')}</span>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      <span title={windowTitle}
-                                        className={`badge !text-[10px] !px-1.5 !py-0.5 font-mono border ${
-                                          v.windowSource === 'model'
-                                            ? 'bg-gold/10 text-goldSoft border-gold/30'
-                                            : 'bg-lift/[0.05] text-mute border-edge'
-                                        }`}>
-                                        {t(formatWindowBadge(v.window))}
-                                      </span>
-                                      {v.vision && (
-                                        <span title={t('支持图片输入（多模态）')}
-                                          className="badge !text-[10px] !px-1.5 !py-0.5 border border-jade/30 bg-jade/10 text-jade">
-                                          Vision
-                                        </span>
-                                      )}
-                                      <button type="button" title={t('编辑模型')} aria-label={t('编辑模型')} onClick={(e) => openEditModel(idx, e.currentTarget)}
-                                        className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-goldSoft hover:bg-gold/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
-                                        <IconPencil />
-                                      </button>
-                                      <button type="button" title={t('删除模型')} aria-label={t('删除模型')} onClick={() => removeModel(idx)}
-                                        className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-red-400 hover:bg-red-500/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60">
-                                        <IconX />
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <Field label={t('供应商上下文窗口')} hint={t('模型未单独设置时使用；token 数，默认 1,000,000')}>
-                            <input type="number" min="8000" max="2000000" step="1000"
-                              value={selected.contextWindow || 1000000}
-                              onChange={(e) => patchSelected({ contextWindow: Number(e.target.value) })}
-                              className="input font-mono" disabled={!y} />
                           </Field>
 
-                          {/* 启用开关 */}
-                          <div className="flex items-center justify-between pt-1">
-                            <div>
-                              <div className="text-sm text-ink">{t('启用')}</div>
-                              <div className="text-xs text-mute mt-0.5">{t('关闭后对话不会使用该供应商')}</div>
+                          <div className="pt-3 border-t border-edge/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <label htmlFor="provider-context-window" className="block text-[13px] font-medium text-ink/80">{t('供应商上下文窗口')}</label>
+                              <div className="text-xs text-mute/70 mt-0.5">{t('模型未单独设置时使用；token 数，默认 1,000,000')}</div>
                             </div>
-                            <button role="switch" aria-checked={selected.enabled} aria-label={t('启用供应商')} onClick={() => patchSelected({ enabled: !selected.enabled })}
-                              className={`relative w-11 h-6 rounded-full transition-colors duration-200 shrink-0 ${selected.enabled ? 'bg-jade' : 'bg-edge'}`}>
-                              <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-[rgb(var(--fc-knob))] shadow-[0_1px_3px_rgba(0,0,0,0.35)] transition-transform duration-200 ease-[cubic-bezier(.22,1,.36,1)] ${selected.enabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                            <input id="provider-context-window" type="number" min="8000" max="2000000" step="1000"
+                              value={selected.contextWindow || 1000000}
+                              onChange={(e) => patchSelected({ contextWindow: Number(e.target.value) })}
+                              className="input font-mono sm:w-44 shrink-0 text-right" disabled={!y} />
+                          </div>
+                        </Card>
+
+                        {/* 模型列表卡片 */}
+                        <Card className="p-5 space-y-3.5">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <h3 className="text-sm font-semibold text-ink">{t('模型列表')}</h3>
+                                {(selected.models || []).length > 0 && (
+                                  <span className="text-[11px] font-mono text-mute/65 bg-lift/[0.05] border border-edge/60 rounded-md px-1.5 py-px">
+                                    {(selected.models || []).length}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-mute/70 mt-0.5">{t('对话使用列表中的第一个模型')}</p>
+                            </div>
+                            <button type="button" className="btn-ghost text-xs px-2.5 py-1.5 shrink-0" onClick={openAddModel} disabled={!y}>
+                              <IconPlus /> {t('添加模型')}
                             </button>
                           </div>
 
-                          {/* 操作行 */}
-                          <div className="flex items-center gap-3 pt-2 border-t border-edge/60">
-                            <button className="btn-primary min-w-[92px]" onClick={save} disabled={!y || !loaded}>{t('保存')}</button>
-                            <button className="btn-ghost" onClick={testConnection} disabled={!y || testing}>
+                          <div className="space-y-1.5">
+                            {(selected.models || []).length === 0 && (
+                              <div className="rounded-xl border border-dashed border-edge/60 px-4 py-6 text-center text-xs text-mute/75">
+                                {t('还没有模型，点右上角「添加模型」添加。')}
+                              </div>
+                            )}
+                            {(selected.models || []).map((entry, idx) => {
+                              const v = modelEntryView(entry, selected);
+                              const windowTitle = v.window == null
+                                ? t('上下文窗口未配置（默认 1,000,000）')
+                                : t(v.windowSource === 'model'
+                                  ? '上下文窗口 {window} tokens（模型单独设置）'
+                                  : '上下文窗口 {window} tokens（继承供应商）',
+                                  { window: v.window.toLocaleString('en-US') });
+                              return (
+                                <div key={`${idx}-${v.id}`} className="flex items-center justify-between gap-2 rounded-xl bg-well/80 border border-edge/70 hover:border-edge px-3.5 py-2.5 transition-colors duration-150 group">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-mono text-[13px] text-ink truncate min-w-0">{v.id || t('（空模型名）')}</span>
+                                    {idx === 0 && (
+                                      <span className="badge bg-gold/15 text-goldSoft border border-gold/30 !text-[10px] !px-1.5 !py-0.5 shrink-0">{t('默认')}</span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {idx > 0 && (
+                                      <button type="button"
+                                        title={t('将此模型设为默认（移到第一位）')}
+                                        aria-label={t('将此模型设为默认（移到第一位）')}
+                                        onClick={() => makeDefaultModel(idx)}
+                                        className="px-2 py-0.5 rounded-md text-[11px] text-mute/80 border border-transparent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-goldSoft hover:border-gold/30 hover:bg-gold/10 transition-[color,background-color,border-color,opacity] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
+                                        {t('设为默认')}
+                                      </button>
+                                    )}
+                                    <span title={windowTitle}
+                                      className={`badge !text-[10px] !px-1.5 !py-0.5 font-mono border ${
+                                        v.windowSource === 'model'
+                                          ? 'bg-gold/10 text-goldSoft border-gold/30'
+                                          : 'bg-lift/[0.05] text-mute border-edge'
+                                      }`}>
+                                      {t(formatWindowBadge(v.window))}
+                                    </span>
+                                    {v.vision && (
+                                      <span title={t('支持图片输入（多模态）')}
+                                        className="badge !text-[10px] !px-1.5 !py-0.5 border border-jade/30 bg-jade/10 text-jade">
+                                        Vision
+                                      </span>
+                                    )}
+                                    <button type="button" title={t('编辑模型')} aria-label={t('编辑模型')} onClick={(e) => openEditModel(idx, e.currentTarget)}
+                                      className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-goldSoft hover:bg-gold/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
+                                      <IconPencil />
+                                    </button>
+                                    <button type="button" title={t('删除模型')} aria-label={t('删除模型')} onClick={() => removeModel(idx)}
+                                      className="p-1 rounded-md text-mute/60 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-red-400 hover:bg-red-500/10 transition-[color,background-color,opacity,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60">
+                                      <IconX />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </Card>
+
+                        {/* 底部操作栏与状态 */}
+                        <div className="space-y-3 pt-1">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button type="button" className="btn-primary min-w-[96px]" onClick={save} disabled={!y || !loaded}>{t('保存')}</button>
+                            <button type="button" className="btn-ghost" onClick={testConnection} disabled={!y || testing}>
                               {testing ? t('测试中…') : t('测试连接')}
                             </button>
                             {saved && !dirty && (
@@ -596,15 +679,13 @@ export default function SettingsPage({ onBack, initialSection = 'models', runnin
                           <ProviderTestResult testRes={testRes} />
 
                           <ErrorNote>{y ? errText : t('请在 Electron 中运行后修改设置。')}</ErrorNote>
-                        </Card>
 
-                        <div className="glass-card rounded-xl px-3.5 py-3 text-xs text-mute leading-relaxed">
-                          <div className="flex items-start gap-2">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mt-0.5 shrink-0 text-goldSoft">
+                          <p className="flex items-center gap-1.5 text-[11.5px] text-mute/65 leading-relaxed pt-0.5">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 text-goldSoft/80" aria-hidden="true">
                               <rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
                             </svg>
                             <span>{t('对话使用已启用且标记「当前」的供应商；选中者被禁用时自动回退到其他已启用供应商。所有 Key 只存本机。')}</span>
-                          </div>
+                          </p>
                         </div>
                       </div>
                     )}

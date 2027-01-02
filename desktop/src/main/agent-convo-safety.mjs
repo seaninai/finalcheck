@@ -71,6 +71,10 @@ export function sanitizeConvo(list) {
         if (next != null) { part.text = next; changed += 1; }
       }
     }
+    if (typeof m.reasoning_content === 'string') {
+      const next = fix(m.reasoning_content);
+      if (next != null) { m.reasoning_content = next; changed += 1; }
+    }
     if (Array.isArray(m.tool_calls)) {
       for (const tc of m.tool_calls) {
         const args = tc?.function?.arguments;
@@ -80,6 +84,22 @@ export function sanitizeConvo(list) {
     }
   }
   return changed;
+}
+
+export function hasReasoningContent(list) {
+  return Array.isArray(list) && list.some((m) => m && typeof m === 'object' && Object.prototype.hasOwnProperty.call(m, 'reasoning_content'));
+}
+
+export function stripReasoningContent(list) {
+  let removed = 0;
+  if (!Array.isArray(list)) return removed;
+  for (const m of list) {
+    if (m && typeof m === 'object' && Object.prototype.hasOwnProperty.call(m, 'reasoning_content')) {
+      delete m.reasoning_content;
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 const ERROR_BODY_MAX_CHARS = 2000;
@@ -134,4 +154,11 @@ export function isContextOverflowReason(reason) {
   const s = String(reason || '');
   if (!s) return false;
   return /context\s*length|maximum\s*context|context\s*window|max(?:imum)?\s*tokens?\s*exceeded|too\s*many\s*tokens|prompt\s*is\s*too\s*long|reduce\s*the\s*length|超出上下文|上下文(?:长度|超长|过长|太大|超限)|超过(?:最大)?上下文|token\s*(?:数|量)?(?:超|过多|太长)/i.test(s);
+}
+
+/** 网关错误正文是否疑似拒绝 assistant.reasoning_content 字段（严格第三方网关降级用） */
+export function isReasoningContentRejectReason(reason) {
+  const s = String(reason || '');
+  if (!s) return false;
+  return /reasoning_content|unknown\s+field|extra_forbidden|unrecognized|additional\s+properties/i.test(s);
 }

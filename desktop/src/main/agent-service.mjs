@@ -36,8 +36,8 @@ import { snapshotTranscript, createRunSubagentTurn } from './agent/subagent-turn
 export { snapshotTranscript };
 import { linkAbort, runFinalizePhase } from './agent/finalize-turn.mjs';
 import { createConvoSummarizer, createTurnCompactor } from './agent/turn-compaction.mjs';
-import { runSessionStartHook, injectSessionHookContext, lastUserPromptText, createTurnRuntimeHelpers } from './agent/turn-helpers.mjs';
-export { runSessionStartHook, injectSessionHookContext };
+import { runSessionStartHook, injectSessionHookContext, lastUserPromptText, extractCachedTokens, createTurnRuntimeHelpers } from './agent/turn-helpers.mjs';
+export { runSessionStartHook, injectSessionHookContext, extractCachedTokens };
 // 工具参数 JSON 的校验/修复已搬到 ./agent-arg-json.mjs（纯搬迁，导出名不变）；这里按老路径 re-export
 import { PATH_JSON_HINT, ARGS_TRUNCATED_CODE, ARGS_INVALID_JSON_CODE, argsErrorExcerpt, inspectToolCallArgs, toolArgsFailurePayload, buildArgsRepairNotice } from './agent-arg-json.mjs';
 export { PATH_JSON_HINT, ARGS_TRUNCATED_CODE, ARGS_INVALID_JSON_CODE, redactArgSecrets, jsonErrorPosition, repairToolArgsJson, looksLikeWindowsPathJson, argsErrorExcerpt, inspectToolCallArgs, toolArgsFailurePayload, buildArgsRepairNotice } from './agent-arg-json.mjs';
@@ -327,8 +327,11 @@ const SUPER_AGENT_WAKE_NOTE = `${REMINDER_HEAD}\n这是系统送来的 Super-Age
 const undecoratedMessages = new WeakMap();
 
 function withoutMessageSource(message) {
-  if (!message?.source) return message;
-  const { source, ...apiMessage } = message;
+  if (!message || typeof message !== 'object') return message;
+  const hasSource = Object.prototype.hasOwnProperty.call(message, 'source') && message.source !== undefined;
+  const hasReasoning = Object.prototype.hasOwnProperty.call(message, 'reasoning_content');
+  if (!hasSource && !hasReasoning) return message;
+  const { source, reasoning_content, ...apiMessage } = message;
   return apiMessage;
 }
 
@@ -434,8 +437,8 @@ async function runToolCalls(toolCalls, { tools, onEvent, toolConcurrency, signal
 
 /* ---------- 网关不接受的请求内容：残缺工具历史 / 控制字符 / 落单代理（2026-12-18） ---------- */
 // 对话配对修补、文本清洗与网关错误解析已抽离到 ./agent-convo-safety.mjs（纯搬迁，导出名不变）；这里按老路径 re-export
-import { TOOL_LOST_PLACEHOLDER, repairToolHistory, sanitizeConvo, gatewayErrorReason, readGatewayReason, isContextOverflowReason } from './agent-convo-safety.mjs';
-export { TOOL_LOST_PLACEHOLDER, repairToolHistory, sanitizeConvo, gatewayErrorReason, isContextOverflowReason };
+import { TOOL_LOST_PLACEHOLDER, repairToolHistory, sanitizeConvo, hasReasoningContent, stripReasoningContent, gatewayErrorReason, readGatewayReason, isContextOverflowReason, isReasoningContentRejectReason } from './agent-convo-safety.mjs';
+export { TOOL_LOST_PLACEHOLDER, repairToolHistory, sanitizeConvo, hasReasoningContent, stripReasoningContent, gatewayErrorReason, isContextOverflowReason, isReasoningContentRejectReason };
 
 export async function runAgentTurn({ config, messages, confirmedHosts = [], onToken, onEvent, onToolLifecycle = null, onUsage = null, tools, toolsSchema = null, systemPrompt: systemPromptOverride = null, roleMode = 'audit', securityPentest = false, forceFirstToolChoice = false, fetchImpl = fetch, summarize, summarizeRaw = null, compactContext = null, signal, maxTurns = DEFAULT_MAX_TURNS, maxTurnMs: maxTurnMsOpt, maxTurnTokens: maxTurnTokensOpt, retryBaseMs = 600, noLimits = false, hooksConfig = null, hooksRunner = null, sessionId = null, drainSteer = null, retryProgressReplies = null, resolveConfig = null, cwd = process.cwd(), todoGate = null }) {
   if (signal?.aborted) return { cancelled: true, interrupted: true, partialContent: '', answer: '', trace: [] };
@@ -612,6 +615,7 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
   const warnings = [];
   let toolChoiceUnsupported = false;
   let streamUsageOk = STREAM_USAGE;
+  let sendReasoningContent = true;
   let contextOverflowRetried = false;
   let retriedForTools = false;
   let progressRecoveries = 0;
@@ -818,8 +822,19 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
               }
             }
           } else {
+            const downgradeReasoningAndRetry = async (status, reason) => {
+              sendReasoningContent = false;
+              stripReasoningContent(convo);
+              measured = null;
+              console.warn(`[agent-service] 网关不接受 reasoning_content（HTTP ${status}）：${reason || '(空正文)'}，已剥离该字段并重试`);
+              res = await send(withUsage, withToolChoice);
+            };
+            // 严格第三方网关明确拒绝 reasoning_content（或未知/额外字段）时优先剥离重发，避免无谓关闭 stream_options
+            if (rejected && sendReasoningContent && hasReasoningContent(convo) && isReasoningContentRejectReason(firstReason)) {
+              await downgradeReasoningAndRetry(firstStatus, firstReason);
+            }
             // 去掉可选字段重发一次（先 stream_options，再 tool_choice）；重发成功才真的关掉对应字段
-            if (withUsage) {
+            if (!res.ok && withUsage) {
               const retryRes = await send(false, withToolChoice);
               if (retryRes.ok) {
                 withUsage = false;
@@ -839,6 +854,10 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
                 console.warn(`[agent-service] ${msg}`);
               }
               res = retryRes;
+            }
+            // 兜底：网关返回通用 400/422（未指明字段名）且当前仍携带 reasoning_content 时，剥离后重试一次
+            if (!res.ok && sendReasoningContent && hasReasoningContent(convo) && (res.status === 400 || res.status === 422)) {
+              await downgradeReasoningAndRetry(firstStatus, firstReason);
             }
           }
         }
@@ -1179,7 +1198,9 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
       });
     }
     forceAnswerNoTools = false; // 模型无视 'none' 继续调工具时复位，避免污染后续轮次
-    convo.push({ role: 'assistant', content: content || null, tool_calls: toolCalls });
+    const assistantMsg = { role: 'assistant', content: content || null, tool_calls: toolCalls };
+    if (sendReasoningContent && reasoning) assistantMsg.reasoning_content = reasoning;
+    convo.push(assistantMsg);
     // ---- 参数闸②：非法 JSON 先自动修复；修不了的才不执行 ----
     // 非法的也占位一条 tool 结果（每个 tool_call_id 都必须有响应，否则下一轮请求被网关拒绝）：
     // 内容 = 错误码 + 位置 + 前后各 80 字符（脱敏）+「只重发这一个调用」的指令。

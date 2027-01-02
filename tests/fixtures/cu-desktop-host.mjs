@@ -35,6 +35,11 @@ export async function focusWindow() {
 }
 export const windowAtPoint = async () => host.blocker || host.target;
 export const click = async () => { host.calls.push('click'); };
+export const moveMouse = async () => { host.calls.push('move'); };
+export const drag = async () => { host.calls.push('drag'); };
+export const scroll = async () => { host.calls.push('scroll'); };
+export const typeText = async () => { host.calls.push('type'); };
+export const pressKey = async () => { host.calls.push('key'); };
 export async function uiaInvokeAt() {
   host.calls.push('invoke');
   return host.invokeResult;

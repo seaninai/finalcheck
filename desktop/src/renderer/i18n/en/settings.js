@@ -135,6 +135,13 @@ export const EN_SETTINGS = {
   '…等 {n} 个': '…and {n} more',
   '请确认应用运行在 Electron 中': 'Make sure the app is running in Electron',
   '对话使用已启用且标记「当前」的供应商；选中者被禁用时自动回退到其他已启用供应商。所有 Key 只存本机。': 'Chat uses the enabled provider marked "Current"; if the selected provider is disabled, it falls back to another enabled provider. All keys are stored locally.',
+  '未配置地址': 'No URL set',
+  '{n} 模型': '{n} models',
+  '连接配置': 'Connection',
+  '显示 API Key': 'Show API key',
+  '隐藏 API Key': 'Hide API key',
+  '设为默认': 'Set default',
+  '将此模型设为默认（移到第一位）': 'Set as default model (move to top)',
 
   // 模型编辑弹窗
   '编辑模型设置': 'Edit model settings',
