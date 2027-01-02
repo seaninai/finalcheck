@@ -14,6 +14,7 @@ import {
   TOOL_LOST_PLACEHOLDER
 } from '../desktop/src/main/agent-service.mjs';
 import { readFileTool } from '../src/fs-tools.mjs';
+import { dispatchAgentEventRest } from '../desktop/src/renderer/app/use-agent-events.mjs';
 import {
   sanitizeForGateway, safeSlice, safeHead, safeTail, hasLoneSurrogate, toWellFormed
 } from '../src/text-safe.mjs';
@@ -181,13 +182,16 @@ test('gateway-400: assistant 的 tool_call 没有结果 → 发出去的请求�
     // 注意：这里故意没有 tool 结果（中断 / 旧库 / 压缩边界都可能造成）
     { role: 'user', content: '继续' }
   ];
-  const out = await runAgentTurn({ config: cfg(), messages, tools: {}, fetchImpl: mockFetch });
+  const events = [];
+  const out = await runAgentTurn({ config: cfg(), messages, tools: {}, fetchImpl: mockFetch, onEvent: (e) => events.push(e) });
   assert.equal(out.error, undefined, String(out.error));
   const sent = bodies[0].messages;
   const toolMsg = sent.find((m) => m.role === 'tool' && m.tool_call_id === 'lost_call');
   assert.ok(toolMsg, '缺失的 tool 结果必须被补上，否则网关校验配对直接 400');
   assert.match(toolMsg.content, /该工具调用未完成，结果丢失/);
   assert.ok(out.warnings.some((w) => /工具调用不完整/.test(w)));
+  const repairEv = events.find((e) => e.kind === 'notice' && /工具调用不完整/.test(e.message || ''));
+  assert.ok(repairEv && repairEv.internal === true, '孤立/残缺工具调用修补提示应标记 internal: true');
 });
 
 test('gateway-400: 找不到对应调用的 tool 消息 → 发出去的请求里已被删掉', async () => {
@@ -276,10 +280,13 @@ test('gateway-400: 历史里的控制字符与半个字符 → 发出去的请�
     { role: 'tool', tool_call_id: 'c1', content: '结果\u0001里' + '有半个字符:' + emoji.slice(0, 1) },
     { role: 'user', content: '继续' }
   ];
-  const out = await runAgentTurn({ config: cfg(), messages, tools: {}, fetchImpl: mockFetch });
+  const events = [];
+  const out = await runAgentTurn({ config: cfg(), messages, tools: {}, fetchImpl: mockFetch, onEvent: (e) => events.push(e) });
   assert.equal(out.error, undefined, String(out.error));
   assert.equal(out.answer, '好');
   assert.ok(out.warnings.some((w) => /网关不接受的字符/.test(w)), `warnings=${JSON.stringify(out.warnings)}`);
+  const cleanEv = events.find((e) => e.kind === 'notice' && /网关不接受的字符/.test(e.message || ''));
+  assert.ok(cleanEv && cleanEv.internal === true, '非法字符自动清理提示应标记 internal: true');
   const toolMsg = bodies[0].messages.find((m) => m.role === 'tool');
   assert.ok(!toolMsg.content.includes('\u0001'));
   assert.equal(hasLoneSurrogate(toolMsg.content), false);
@@ -416,4 +423,69 @@ test('gateway-400: 正常工具结果逐字节不变（清理不能破坏前缀�
   assert.equal(out.error, undefined, String(out.error));
   const toolMsg = bodies[1].messages.find((m) => m.role === 'tool');
   assert.equal(toolMsg.content, JSON.stringify(result), '干净结果必须逐字节原样（脏改动会断掉网关前缀缓存）');
+});
+
+test('gateway-400: 内部技术修补/降级提示均带 internal: true，渲染层不向聊天流推送干扰 notice', async () => {
+  const events = [];
+  const mockFetch = async (_url, opts) => {
+    assertGatewaySafeBody(opts.body);
+    const body = JSON.parse(opts.body);
+    if (body.tool_choice) {
+      return new Response('{"error":{"message":"tool_choice is not supported"}}', {
+        status: 400, headers: { 'content-type': 'application/json' }
+      });
+    }
+    return sse([{ choices: [{ delta: { content: '完成' } }] }]);
+  };
+  const emoji = '\u{1F600}';
+  const messages = [
+    { role: 'user', content: '测试\u0000' + emoji.slice(0, 1) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'lost_1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'user', content: '继续' }
+  ];
+  const out = await runAgentTurn({
+    config: cfg(),
+    messages,
+    tools: {},
+    forceFirstToolChoice: true,
+    fetchImpl: mockFetch,
+    onEvent: (e) => events.push(e)
+  });
+  assert.equal(out.error, undefined, String(out.error));
+  assert.equal(out.answer, '完成');
+
+  const noticeOrWarn = events.filter((e) => e.kind === 'notice' || e.kind === 'warning');
+  assert.ok(noticeOrWarn.some((e) => /网关不接受的字符/.test(e.message || '')), '应保留字符清理内部事件');
+  assert.ok(noticeOrWarn.some((e) => /工具调用不完整/.test(e.message || '')), '应保留工具配对修补内部事件');
+  assert.ok(noticeOrWarn.some((e) => /tool_choice/.test(e.message || '')), '应保留 tool_choice 降级内部事件');
+  assert.ok(noticeOrWarn.every((e) => e.internal === true), `内部技术修复事件必须全部 internal: true，实际=${JSON.stringify(noticeOrWarn)}`);
+
+  const pushed = [];
+  const makeArgs = (ev) => ({
+    p: { sessionId: 's1', ev },
+    sid: 's1',
+    ev,
+    activeIdRef: { current: 's1' },
+    runsRef: { current: new Map([['s1', {}]]) },
+    inflightRef: { current: new Set(['s1']) },
+    ownRunIdsRef: { current: new Set() },
+    compactionRef: { current: { phase: 'idle' } },
+    stoppingRef: { current: new Set() },
+    stoppedRef: { current: new Set() },
+    openSessionRef: { current: null },
+    attachRemoteRunRef: { current: null },
+    settleReattachedRunRef: { current: null },
+    setRunningIds: () => {},
+    setStoppingIds: () => {},
+    setCompaction: () => {},
+    setPlanModes: () => {},
+    setMessages: () => {},
+    setTokenSpeedBySession: () => {},
+    pushNoticeRef: { current: (msg) => pushed.push(msg) }
+  });
+  for (const ev of noticeOrWarn) dispatchAgentEventRest(makeArgs(ev));
+  assert.deepEqual(pushed, [], '内部技术修复事件不应推送到聊天流 notice');
+
+  dispatchAgentEventRest(makeArgs({ kind: 'warning', message: '预算还剩最后 1 轮' }));
+  assert.deepEqual(pushed, ['预算还剩最后 1 轮'], '用户可见告警仍应正常推送到聊天流');
 });

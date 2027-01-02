@@ -360,9 +360,11 @@ test('tool-args: 单反斜杠路径自动修复后直接执行（不重发，fak
     if (bodies.length === 1) return sse([callChunk('call_win', 'audit_project', WINDOWS_BAD_ARGS)]);
     return sse([textChunk('体检完成。')]);
   };
+  const events = [];
   const out = await runAgentTurn(baseArgs(fetchImpl, {
     toolsSchema: [AUDIT_SCHEMA],
-    tools: { audit_project: async (args) => { executed.push(args); return { ok: true }; } }
+    tools: { audit_project: async (args) => { executed.push(args); return { ok: true }; } },
+    onEvent: (e) => events.push(e)
   }));
 
   assert.equal(executed.length, 1, '修复成功就应执行一次');
@@ -374,6 +376,8 @@ test('tool-args: 单反斜杠路径自动修复后直接执行（不重发，fak
   assert.equal(out.trace[0].args, '{"dir":"D:/rcw-geo/yanshou"}');
   assert.deepEqual(out.trace[0].repaired, ['Windows 路径反斜杠→正斜杠']);
   assert.ok(out.warnings.some((w) => /已自动修复工具参数/.test(String(w))));
+  const repairWarn = events.find((e) => e.kind === 'warning' && /已自动修复工具参数/.test(e.message || ''));
+  assert.ok(repairWarn && repairWarn.internal === true, '自动修复工具参数提示应标记 internal: true');
   assert.equal(out.error, undefined, String(out.error));
 });
 

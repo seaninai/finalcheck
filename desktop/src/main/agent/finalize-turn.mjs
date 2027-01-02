@@ -93,7 +93,7 @@ export async function runFinalizePhase({
     if (fixed.changed) {
       convo.splice(0, convo.length, ...fixed.messages);
       const msg = t('历史记录里的工具调用不完整（补了 {added} 条结果、删了 {removed} 条孤立结果），已自动修补（否则网关会拒绝整条请求）', { added: fixed.added, removed: fixed.removed });
-      if (!warnings.includes(msg)) { warnings.push(msg); onEvent?.({ kind: 'notice', message: msg }); }
+      if (!warnings.includes(msg)) { warnings.push(msg); console.warn(`[finalize-turn] ${msg}`); onEvent?.({ kind: 'notice', internal: true, message: msg }); }
     }
     sanitizeConvo(convo);
   }

@@ -754,12 +754,12 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
             convo.splice(0, convo.length, ...fixed.messages);
             measured = null;
             const msg = t('历史记录里的工具调用不完整（补了 {added} 条结果、删了 {removed} 条孤立结果），已自动修补（否则网关会拒绝整条请求）', { added: fixed.added, removed: fixed.removed });
-            if (!warnings.includes(msg)) { warnings.push(msg); onEvent?.({ kind: 'notice', message: msg }); }
+            if (!warnings.includes(msg)) { warnings.push(msg); console.warn(`[agent-service] ${msg}`); onEvent?.({ kind: 'notice', internal: true, message: msg }); }
           }
           const cleaned = sanitizeConvo(convo);
           if (cleaned) {
             const msg = t('历史记录里有 {n} 处网关不接受的字符（控制字符 / 半个字符），已清理后重发', { n: cleaned });
-            if (!warnings.includes(msg)) { warnings.push(msg); onEvent?.({ kind: 'notice', message: msg }); }
+            if (!warnings.includes(msg)) { warnings.push(msg); console.warn(`[agent-service] ${msg}`); onEvent?.({ kind: 'notice', internal: true, message: msg }); }
           }
         }
         const bodyFor = (withUsage, toolChoiceMode = null) => JSON.stringify({
@@ -771,12 +771,16 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
           ...(withUsage ? { stream_options: { include_usage: true } } : {}),
           ...effortParam(liveConfig.reasoningEffort)
         });
-        const send = (withUsage, toolChoiceMode = null) => fetchImpl(liveChatUrl, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + liveConfig.apiKey },
-          body: bodyFor(withUsage, toolChoiceMode),
-          signal: ctl.signal
-        });
+        let requestStartAt = 0;
+        const send = (withUsage, toolChoiceMode = null) => {
+          requestStartAt = Date.now();
+          return fetchImpl(liveChatUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer ' + liveConfig.apiKey },
+            body: bodyFor(withUsage, toolChoiceMode),
+            signal: ctl.signal
+          });
+        };
         let withUsage = streamUsageOk;
         // 按响应对象缓存，保证每个响应只读一次（旧实现里降级分支读完正文，报错分支就只剩空串）。
         let reasonFor = null;
@@ -850,7 +854,7 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
                 withToolChoice = null;
                 const msg = t('网关不支持 tool_choice（HTTP {status}），已去掉该字段重试', { status: res.status });
                 warnings.push(msg);
-                onEvent?.({ kind: 'warning', message: msg });
+                onEvent?.({ kind: 'warning', internal: true, message: msg });
                 console.warn(`[agent-service] ${msg}`);
               }
               res = retryRes;
@@ -886,7 +890,7 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
               lastHeartbeatNotice = now;
               onEvent?.({ kind: 'activity', label: t('网关只发心跳 {s}s…', { s: silentSec }), heartbeat: true, request: turn + 1, attempt });
             }
-          });
+          }, { requestStartAt });
           if (streamOut.aborted && deadlineHit) {
             // 0.29.2：回合墙钟到点（显式 maxTurnMs）——不冒充用户中断，按预算收尾并给明确话术
             onEvent?.({ kind: 'turn-end', ms: Date.now() - turnStart, deadline: true });
@@ -1037,7 +1041,8 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
         convo.push({ role: 'user', content: `[系统] ${notice}` });
         const msg = t('本轮工具参数被输出上限截断（{code}），已自动重发一次（未执行）。', { code: ARGS_TRUNCATED_CODE });
         warnings.push(msg);
-        onEvent?.({ kind: 'warning', message: msg });
+        console.warn(`[agent-service] ${msg}`);
+        onEvent?.({ kind: 'warning', internal: true, message: msg });
         onEvent?.({ kind: 'activity', label: t('工具参数被截断，正在重发…') });
         continue;
       }
@@ -1208,7 +1213,8 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
     for (const rep of inspected.repaired) {
       const msg = t('已自动修复工具参数（{reasons}）：{tool}', { reasons: rep.repairs.join('、'), tool: rep.name });
       warnings.push(msg);
-      onEvent?.({ kind: 'warning', message: msg });
+      console.warn(`[agent-service] ${msg}`);
+      onEvent?.({ kind: 'warning', internal: true, message: msg });
     }
     const repairedByIndex = new Map(inspected.repaired.map((x) => [x.index, x]));
     const toolStartedAt = Date.now();
@@ -1361,7 +1367,8 @@ export async function runAgentTurn({ config, messages, confirmedHosts = [], onTo
         argsRepaired = true;
         const msg = t('工具参数不是合法 JSON（{code}）：{tools} 未执行，已把解析错误回给模型重发一次。', { code: ARGS_INVALID_JSON_CODE, tools: badNames });
         warnings.push(msg);
-        onEvent?.({ kind: 'warning', message: msg });
+        console.warn(`[agent-service] ${msg}`);
+        onEvent?.({ kind: 'warning', internal: true, message: msg });
         onEvent?.({ kind: 'activity', label: t('工具参数有误，正在让模型重发…') });
         continue;
       }

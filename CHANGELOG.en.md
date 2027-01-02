@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.10] - 2027-01-03
+
+### Fixed
+
+- Fixed clicking the pencil ("edit and restart from here") button below historical user messages doing nothing by passing `input` into `useQueueAndRewind`, and aligned edit rewind indices when model-switch dividers are present.
+- Silenced internal gateway-recovery notices (such as control-character / lone-surrogate sanitization, orphaned tool-call repair, `tool_choice` fallback, and automatic tool-argument repair) from appearing in the chat stream while preserving them in logs.
+
+### Improved
+
+- Upgraded the composer `tok/s` indicator from per-request spikes to **whole-turn cumulative average speed** (total output tokens divided by total model request time across the turn, preventing gateway burst distortion) with total output, model time, request count, and TTFT on hover.
+
 ## [0.45.9] - 2027-01-02
 
 ### Added

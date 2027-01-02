@@ -72,7 +72,7 @@ export function mergeStreamingToolCall(toolCalls, meta, tc) {
   return call;
 }
 
-export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) {
+export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null, opts = null) {
   let content = '';
   let reasoning = '';
   const toolCalls = [];
@@ -100,6 +100,10 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
     try { onEvent?.({ kind: 'activity', label, ...extra }); } catch { /* 观测回调失败不影响流 */ }
   };
   const streamStartAt = Date.now();
+  const reqStartRaw = Number(opts?.requestStartAt);
+  const requestStartAt = Number.isFinite(reqStartRaw) && reqStartRaw > 0
+    ? Math.min(streamStartAt, reqStartRaw)
+    : streamStartAt;
   let firstOutputAt = 0;
   let lastSpeedEmitAt = 0;
   const emitTokenSpeed = (payload) => {
@@ -114,14 +118,14 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
     try {
       const now = Date.now();
       if (!firstOutputAt) firstOutputAt = now;
-      const genMs = now - firstOutputAt;
-      if (genMs < SPEED_MIN_ELAPSED_MS || now - lastSpeedEmitAt < SPEED_THROTTLE_MS) return;
+      const elapsedMs = now - requestStartAt;
+      if (elapsedMs < SPEED_MIN_ELAPSED_MS || now - lastSpeedEmitAt < SPEED_THROTTLE_MS) return;
       const outputTokens = estimateOutputTokens(reasoning, content, toolCalls);
       if (outputTokens <= 0) return;
       lastSpeedEmitAt = now;
-      const tokPerSec = Math.round((outputTokens * 10000) / genMs) / 10;
-      const ttftMs = Math.max(0, firstOutputAt - streamStartAt);
-      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs: genMs, ttftMs, live: true, estimated: true });
+      const tokPerSec = Math.round((outputTokens * 10000) / elapsedMs) / 10;
+      const ttftMs = Math.max(0, firstOutputAt - requestStartAt);
+      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs, ttftMs, live: true, estimated: true });
     } catch { /* 速度采样失败不影响流 */ }
   };
   const emitFinalTokenSpeed = (finalUsage, finalReasoning, finalContent, finalToolCalls) => {
@@ -134,10 +138,12 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
         : estimateOutputTokens(finalReasoning, finalContent, finalToolCalls);
       if (outputTokens <= 0) return;
       const now = Date.now();
-      const genMs = Math.max(50, now - (firstOutputAt || streamStartAt));
-      const ttftMs = firstOutputAt ? Math.max(0, firstOutputAt - streamStartAt) : 0;
-      const tokPerSec = Math.round((outputTokens * 10000) / genMs) / 10;
-      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs: genMs, ttftMs, live: false, estimated: !hasExactUsage });
+      // 按该次 LLM 请求真实耗时（从发出请求到流结束，含首字等待/隐式思考/网关攒包）统计，
+      // 避免中转网关缓存后瞬间吐包导致 now - firstOutputAt 仅几十毫秒而算出 759+ tok/s 虚高。
+      const elapsedMs = Math.max(50, now - requestStartAt);
+      const ttftMs = firstOutputAt ? Math.max(0, firstOutputAt - requestStartAt) : 0;
+      const tokPerSec = Math.round((outputTokens * 10000) / elapsedMs) / 10;
+      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs, ttftMs, live: false, estimated: !hasExactUsage });
     } catch { /* 终态速度采样失败不影响流 */ }
   };
   const toolArgsTotal = () => toolCalls.reduce((n, tc) => n + String(tc?.function?.arguments || '').length, 0);

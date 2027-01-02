@@ -944,7 +944,7 @@ export default function App() {
     y, activeId, activeIdRef, queueBySession, setQueueBySession,
     messages, setMessages, runningIds, stoppingIds, setSteeringIds,
     inflightRef, stoppingRef, runsRef, pumpingRef, steerRef, sendRef,
-    inputRef, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks,
+    inputRef, input, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks,
     editing, setEditing, rewindBox, setRewindBox, setMenu, scrollDown, pushNotice, stop
   });
 

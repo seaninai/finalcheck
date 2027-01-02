@@ -35,6 +35,7 @@ export function useQueueAndRewind({
   steerRef,
   sendRef,
   inputRef,
+  input = '',
   setInput,
   attachments,
   setAttachments,

@@ -472,10 +472,12 @@ function MessageList({
                     <button title={t('编辑并从这条重开')}
                       onClick={() => {
                         jumpToMessage(i); // 先回到那条消息（滚动+高亮），再回填输入框
+                        const rawIdx = messages.indexOf(m);
+                        const editIdx = rawIdx >= 0 ? rawIdx : i;
                         if (m.pasted?.length) {
-                          onEditMessage(i, typedSk?.tokenText || m.typed || '', keepTurns, u.files, m.pasted);
+                          onEditMessage(editIdx, typedSk?.tokenText || m.typed || '', keepTurns, u.files, m.pasted);
                         } else {
-                          onEditMessage(i, restoreText, keepTurns, u.files, null);
+                          onEditMessage(editIdx, restoreText, keepTurns, u.files, null);
                         }
                       }}
                       className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconEdit /></button>

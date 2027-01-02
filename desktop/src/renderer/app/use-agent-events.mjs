@@ -3,7 +3,7 @@ import { acceptRunPacket } from '../lib/agent-resume.mjs';
 import { classifyPacket } from '../lib/remote-sync.mjs';
 import { applyAgentEvent } from '../lib/process-events.mjs';
 import { reduce as reduceCompaction } from '../lib/compaction.mjs';
-import { setTokenSpeed, settleTokenSpeed } from '../lib/token-speed.mjs';
+import { resetTokenSpeed, setTokenSpeed, settleTokenSpeed } from '../lib/token-speed.mjs';
 import { t } from '../i18n/core.mjs';
 import {
   insertBeforeStreaming,
@@ -75,6 +75,7 @@ export function dispatchAgentEventRest({
   try {
     const run = runsRef.current.get(sid);
     if (run) Object.assign(run, applyAgentEvent(run, ev));
+    if (ev.kind === 'turn-start') setTokenSpeedBySession?.((prev) => resetTokenSpeed(prev, sid));
     if (ev.kind === 'turn-end') setTokenSpeedBySession?.((prev) => settleTokenSpeed(prev, sid));
     if (ev.kind === 'turn-end' && !run?.reattached) {
       setStoppingIds((prev) => { if (!prev[sid]) return prev; const n = { ...prev }; delete n[sid]; return n; });

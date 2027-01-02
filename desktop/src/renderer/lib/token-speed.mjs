@@ -1,4 +1,4 @@
-// Token 生成速度（tok/s）纯逻辑辅助：格式化、Tooltip 拼装与按会话不可变缓存。
+// Token 生成速度（tok/s）纯逻辑辅助：整轮累计平均、格式化、Tooltip 拼装与按会话不可变缓存。
 
 const defaultTranslate = (source, vars) => {
   const text = source == null ? '' : String(source);
@@ -25,25 +25,36 @@ function formatMs(ms) {
   return `${(v / 1000).toFixed(2)}s`;
 }
 
-/** 构造 hover Tooltip：实测/估算、输出 tokens、生成耗时、TTFT。 */
+function computeTokPerSec(tokens, elapsedMs, fallback = 0) {
+  if (tokens > 0 && elapsedMs > 0) return Math.round((tokens * 10000) / elapsedMs) / 10;
+  const fb = Number(fallback);
+  return Number.isFinite(fb) && fb > 0 ? fb : 0;
+}
+
+/** 构造 hover Tooltip：本轮平均速度（实测/估算）、累计输出 tokens、模型总耗时、请求次数与首字耗时。 */
 export function buildTokenSpeedTooltip(speed, t = defaultTranslate) {
   if (!speed || typeof speed !== 'object') return '';
   const formatted = formatTokPerSec(speed.tokPerSec);
   if (!formatted) return '';
   const tr = typeof t === 'function' ? t : defaultTranslate;
   const modeLabel = speed.live
-    ? tr('生成速度（实时估算）')
+    ? tr('本轮平均速度（实时估算）')
     : speed.estimated
-      ? tr('生成速度（估算）')
-      : tr('生成速度（实测）');
+      ? tr('本轮平均速度（估算）')
+      : tr('本轮平均速度（实测）');
   const parts = [tr('{label}：{speed}', { label: modeLabel, speed: formatted })];
   const outTokens = Number(speed.outputTokens);
   if (Number.isFinite(outTokens) && outTokens > 0) {
-    parts.push(tr('输出 {n} tokens', { n: Math.round(outTokens) }));
+    parts.push(tr('累计输出 {n} tokens', { n: Math.round(outTokens) }));
   }
   const elapsed = formatMs(speed.elapsedMs);
   if (elapsed && Number(speed.elapsedMs) > 0) {
-    parts.push(tr('耗时 {d}', { d: elapsed }));
+    parts.push(tr('模型耗时 {d}', { d: elapsed }));
+  }
+  const reqs = Number(speed.requests);
+  if (Number.isFinite(reqs) && reqs > 0) {
+    const n = Math.round(reqs);
+    parts.push(n === 1 ? tr('1 次请求') : tr('{n} 次请求', { n }));
   }
   const ttft = formatMs(speed.ttftMs);
   if (ttft && Number.isFinite(Number(speed.ttftMs)) && Number(speed.ttftMs) >= 0) {
@@ -68,41 +79,89 @@ export function dropTokenSpeed(map, sid) {
   return next;
 }
 
-/** 写入某会话的 token 速度状态（不可变更新；值相同返回原引用，避免无意义重渲染）。 */
+/** 新回合开始时重置某会话的整轮累计器（不可变更新）。 */
+export function resetTokenSpeed(map, sid) {
+  return dropTokenSpeed(map, sid);
+}
+
+/**
+ * 合并单次请求的 token-speed 事件到整轮累计平均速度（不可变更新）。
+ * - 同一回合跨多次工具调用（多次 LLM 请求）：
+ *   - 已完成请求（live: false）累加进 completedTokens / completedMs / completedRequests；
+ *   - 流式进行中请求（live: true）实时与已完成部分合并计算 (completedTokens + curTokens) / (completedMs + curMs)；
+ * - 上一轮已通过 settleTokenSpeed 锁定（settled: true）时，自动开启新一轮累计，不把上轮带入本轮。
+ */
 export function setTokenSpeed(map, sid, next) {
   const base = map && typeof map === 'object' ? map : {};
   if (next == null) return dropTokenSpeed(base, sid);
-  const tokPerSec = Number(next.tokPerSec);
-  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return base;
   const key = tokenSpeedKey(sid);
+  const prev = base[key];
+  const carry = prev && !prev.settled ? prev : null;
+
+  const curTokens = Number.isFinite(Number(next.outputTokens)) ? Math.max(0, Math.round(Number(next.outputTokens))) : 0;
+  const curMs = Number.isFinite(Number(next.elapsedMs)) ? Math.max(0, Math.round(Number(next.elapsedMs))) : 0;
+  const curTtft = Number.isFinite(Number(next.ttftMs)) ? Math.max(0, Math.round(Number(next.ttftMs))) : 0;
+  const isLive = !!next.live;
+  const isEstimated = !!next.estimated;
+
+  const prevCompletedTokens = carry ? Math.max(0, Math.round(Number(carry.completedTokens) || 0)) : 0;
+  const prevCompletedMs = carry ? Math.max(0, Math.round(Number(carry.completedMs) || 0)) : 0;
+  const prevCompletedRequests = carry ? Math.max(0, Math.round(Number(carry.completedRequests) || 0)) : 0;
+  const prevCompletedEstimated = carry ? !!carry.completedEstimated : false;
+
+  const totalTokens = prevCompletedTokens + curTokens;
+  const totalMs = prevCompletedMs + curMs;
+  const tokPerSec = computeTokPerSec(totalTokens, totalMs, next.tokPerSec);
+  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return base;
+
+  const completedTokens = isLive ? prevCompletedTokens : totalTokens;
+  const completedMs = isLive ? prevCompletedMs : totalMs;
+  const completedRequests = isLive ? prevCompletedRequests : prevCompletedRequests + 1;
+  const completedEstimated = isLive ? prevCompletedEstimated : (prevCompletedEstimated || isEstimated);
+  const requests = prevCompletedRequests + 1;
+  const ttftMs = prevCompletedRequests > 0 && carry ? Math.max(0, Math.round(Number(carry.ttftMs) || 0)) : curTtft;
+  const estimated = isLive ? true : completedEstimated;
+
   const entry = {
     tokPerSec,
-    outputTokens: Number.isFinite(Number(next.outputTokens)) ? Math.max(0, Math.round(Number(next.outputTokens))) : 0,
-    elapsedMs: Number.isFinite(Number(next.elapsedMs)) ? Math.max(0, Math.round(Number(next.elapsedMs))) : 0,
-    ttftMs: Number.isFinite(Number(next.ttftMs)) ? Math.max(0, Math.round(Number(next.ttftMs))) : 0,
-    live: !!next.live,
-    estimated: !!next.estimated
+    outputTokens: totalTokens,
+    elapsedMs: totalMs,
+    ttftMs,
+    requests,
+    live: isLive,
+    estimated,
+    completedTokens,
+    completedMs,
+    completedRequests,
+    completedEstimated,
+    settled: false
   };
-  const prev = base[key];
+
   if (
     prev &&
     prev.tokPerSec === entry.tokPerSec &&
     prev.outputTokens === entry.outputTokens &&
     prev.elapsedMs === entry.elapsedMs &&
     prev.ttftMs === entry.ttftMs &&
+    prev.requests === entry.requests &&
     prev.live === entry.live &&
-    prev.estimated === entry.estimated
+    prev.estimated === entry.estimated &&
+    prev.completedTokens === entry.completedTokens &&
+    prev.completedMs === entry.completedMs &&
+    prev.completedRequests === entry.completedRequests &&
+    prev.completedEstimated === entry.completedEstimated &&
+    prev.settled === entry.settled
   ) {
     return base;
   }
   return { ...base, [key]: entry };
 }
 
-/** 回合结束时将某会话的速度状态置为终态（live: false），保留最终速度供查看。 */
+/** 回合结束时锁定本轮总平均速度（live: false, settled: true），保留在底栏显示。 */
 export function settleTokenSpeed(map, sid) {
   const base = map && typeof map === 'object' ? map : {};
   const key = tokenSpeedKey(sid);
   const cur = base[key];
-  if (!cur || !cur.live) return base;
-  return { ...base, [key]: { ...cur, live: false } };
+  if (!cur || (!cur.live && cur.settled)) return base;
+  return { ...base, [key]: { ...cur, live: false, settled: true } };
 }
