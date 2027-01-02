@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.6] - 2027-01-02
+
+### Fixed
+
+- Fixed the chat view staying mid-scroll instead of pinned to the bottom when shrinking into desktop Computer Use mini-window mode, and made the mini stop bar single-line with proper top clearance so it never wraps over chat messages.
+- Eliminated mixed Chinese/English text across the process timeline and Computer Use overlay so every label strictly follows the selected interface language (including Thought/Worked-for headers, AI action summaries, overlay banners, stop bar, and golden cursor micro-badges).
+
+### Improved
+
+- Redesigned tool-call rows into a clean sans-serif human-readable activity stream (showing clear actions like file reads with line ranges, grouped desktop step summaries, and command intents instead of raw UUIDs or shell noise) while keeping raw database logs untouched and full raw details expandable on click.
+
 ## [0.45.5] - 2027-01-02
 
 ### Added

@@ -192,6 +192,66 @@ function MessageList({
       throw err;
     }
   };
+  // CU 迷你窗 / 容器缩放用的轻量瞬时贴底：挂 .cv-off 等一帧按真实高度贴底后立即摘掉。
+  const snapToBottomInstant = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    cvOffReleaseRef.current?.();
+    stickRef.current = true;
+    jumpingRef.current = true;
+    setShowJump(false);
+    el.classList.add('cv-off');
+    let released = false;
+    let rafId = 0;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      el.classList.remove('cv-off');
+      if (cvOffReleaseRef.current === release) cvOffReleaseRef.current = null;
+      jumpingRef.current = false;
+      if (stickRef.current) el.scrollTop = el.scrollHeight;
+    };
+    cvOffReleaseRef.current = release;
+    try {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (released) return;
+        el.scrollTop = el.scrollHeight;
+        release();
+      });
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
+  // 进入 CU 迷你窗时立即贴底，并在 Electron setBounds 重排完成后补一次二次贴底。
+  useEffect(() => {
+    let cuTimer = 0;
+    const onCuMiniEnter = () => {
+      snapToBottomInstant();
+      clearTimeout(cuTimer);
+      cuTimer = setTimeout(() => { snapToBottomInstant(); }, 140);
+    };
+    window.addEventListener('fc-cu-mini-enter', onCuMiniEnter);
+    return () => {
+      clearTimeout(cuTimer);
+      window.removeEventListener('fc-cu-mini-enter', onCuMiniEnter);
+    };
+  }, [scrollRef, stickRef, jumpingRef, jumpFlag]);
+  // 滚动容器尺寸变化（窗口缩放、进出 CU 迷你窗）且原本在底部时自动保持贴底。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current && !jumpingRef.current) {
+        el.scrollTop = el.scrollHeight;
+        setShowJump(false);
+      }
+    });
+    ro.observe(el);
+    return () => { ro.disconnect(); };
+  }, [scrollRef, stickRef, jumpingRef, jumpFlag]);
   // 点消息上的「编辑」先回到那条消息：滚动到视口中央 + 金圈高亮，再回填输入框。
   // 与回到底部相反的方向：跳去历史消息必须主动退出跟随态（stickRef=false），
   // 否则流式输出下一帧就把视口拽回底部，用户根本看不到自己正在编辑哪条。

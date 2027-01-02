@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CommandDetail, GenericToolDetail, BODY_CARD_TOOLS } from './TraceCards.jsx';
 import { humanizeToolError, summarizeToolArgs } from '../lib/humanize.js';
+import { describeToolActivity } from '../lib/tool-human-summary.mjs';
 import { iconFor, IconBrain } from './ToolIcons.jsx';
 import { DEFAULT_WORKING_LABEL } from './activity.mjs';
 import { t } from '../i18n/core.mjs';
@@ -93,8 +94,9 @@ export function WorkingStatus({ startedAt, label = null, tone = 'activity', clas
   }, []);
   if (!startedAt) return null;
   const elapsed = Math.max(0, now - startedAt);
-  // label 只来自真实事件（Writing / Calling / Thinking / 重试）；没有事件时保持默认 Working
-  const text = typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_WORKING_LABEL;
+  // label 只来自真实事件（Writing / Calling / Thinking / 重试）；没有事件时保持默认 Working（中文显示「处理中…」）
+  const rawText = typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_WORKING_LABEL;
+  const text = rawText === DEFAULT_WORKING_LABEL ? t('处理中…') : rawText;
   const retry = tone === 'retry';
   return (
     // 0.33.7：用户不喜欢发光的金色方块 → 三个错峰呼吸的小圆点；文字不再整行金色，计时降成次要灰
@@ -127,7 +129,7 @@ function ThoughtEntry({ e }) {
       <button onClick={() => text && setOpen(!open)}
         className={`group w-full flex items-center gap-1.5 min-w-0 text-[12px] transition-colors duration-150 ${text ? 'cursor-pointer hover:text-ink/85' : 'cursor-default'} ${e.live ? 'text-goldSoft/85' : 'text-mute/80'}`}>
         <IconBrain className={`shrink-0 ${e.live ? 'animate-pulse text-goldSoft' : 'text-mute/65'}`} />
-        <span className="shrink-0 tracking-wide">Thought</span>
+        <span className="shrink-0 tracking-wide">{t('思考')}</span>
         {ms != null ? <span className="shrink-0 font-mono tabular-nums text-mute/60">· {fmtThought(ms)}</span> : null}
         {text && !open ? <span className="truncate min-w-0 text-[11px] text-mute/55">{oneLine(text, 90)}</span> : null}
         {text ? <span className={`ml-auto shrink-0 text-[10px] text-mute/50 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}>▾</span> : null}
@@ -142,7 +144,7 @@ function ThoughtEntry({ e }) {
 }
 
 /* ---------- 工具条目元信息：每类工具都有具体名字，不再千篇一律 run_command ---------- */
-function toolMeta(e) {
+export function toolMeta(e) {
   const a = parseArgs(e.args);
   const r = e.result && typeof e.result === 'object' ? e.result : {};
   const p = splitPath(a.path || r.path);
@@ -352,51 +354,51 @@ function ToolEntry({ e, cardInBody }) {
   const running = e.status === 'running';
   const elapsedMs = useElapsedSince(e.at, running);
   const expandable = running || !!e.args || e.result !== undefined;
-  const meta = toolMeta(e);
-  const summary = summarizeToolArgs(e.name, e.args);
-  const detailText = summary === t('无参数') && meta.detail ? meta.detail : summary;
-  const Icon = iconFor(meta.icon);
+  const activity = describeToolActivity(e, { running });
+  const Icon = iconFor(activity.icon);
   const isCmd = e.name === 'run_command';
   const isDiff = e.name === 'edit_file' || e.name === 'write_file';
   const isRead = e.name === 'read_file';
   const isPlaybook = e.name === 'read_playbook';
   const isAgent = e.name === 'spawn_agent';
-  // Skill / Workflow 走 ZCode 式紧凑壳：行内只有 图标 + 名称 + 细竖线，细节点开才看
   const isCompact = isPlaybook || e.name === 'run_workflow';
   const showCardHint = cardInBody && !running && BODY_CARD_TOOLS.has(e.name);
   const failed = e.status === 'fail' || !!e.result?.error;
-  const iconCls = running ? 'text-goldSoft animate-pulse' : failed ? 'text-red-400' : 'text-mute/70';
-  // 运行中用动名词（Reading），完成后回到名词；Skill/Workflow 紧凑壳始终只露名称，状态放右侧
-  const label = running && e.name === 'read_file' ? 'Reading' : meta.label;
+  const iconCls = running ? 'text-goldSoft animate-pulse' : failed ? 'text-red-400' : 'text-mute/65';
   const images = running ? [] : toolImagePaths(e);
+  const cardHintText = activity.target ? `${activity.action} · ${activity.target}` : activity.action;
 
   return (
     <div className="min-w-0 fc-tool-entry">
       <button onClick={() => expandable && setOpen(!open)}
-        className={`group w-full flex items-center gap-2 text-left text-xs text-mute/70 min-w-0 font-mono transition-colors duration-150
-          ${running ? 'animate-pulse' : ''} ${expandable ? 'hover:text-goldSoft cursor-pointer' : 'cursor-default'}`}>
+        className={`group w-full flex items-center gap-2 py-[1px] text-left text-[12.5px] leading-snug text-mute/75 min-w-0 transition-colors duration-150
+          ${running ? 'animate-pulse' : ''} ${expandable ? 'hover:text-ink cursor-pointer' : 'cursor-default'}`}>
         <Icon className={`shrink-0 ${iconCls}`} />
-        <span className="shrink-0 text-[12px] tracking-wide text-mute/85 group-hover:text-goldSoft/90">{label}</span>
-        {isCompact ? (
-          <span className="shrink-0 select-none text-[11px] leading-none text-mute/25">|</span>
-        ) : images.length ? (
+        <span className="shrink-0 font-normal text-ink/85 group-hover:text-ink">{activity.action}</span>
+        {images.length ? (
           <>
             <ToolImageLinks paths={images} />
-            {/(screenshot)$/.test(e.name) && detailText && e.name !== 'browser_screenshot' && e.name !== 'computer_screenshot'
-              ? <span className="truncate min-w-0 text-mute/45">{detailText}</span> : null}
+            {/(screenshot)$/.test(e.name) && activity.target && e.name !== 'browser_screenshot' && e.name !== 'computer_screenshot'
+              ? <span className={`truncate min-w-0 text-[12px] text-mute/60 ${activity.monoTarget ? 'font-mono' : ''}`}>{activity.target}</span> : null}
           </>
-        ) : (
-          <span className="truncate min-w-0 text-ink/75">{detailText}</span>
-        )}
-        {meta.extra ? <span className="shrink-0 text-[10px] text-mute/40">{meta.extra}</span> : null}
-        {meta.added != null ? <span className="shrink-0 text-[11px] text-jade">+{meta.added}</span> : null}
-        {meta.removed != null ? <span className="shrink-0 text-[11px] text-red-400">-{meta.removed}</span> : null}
-        {running ? <span className="ml-auto shrink-0 tabular-nums text-[10px] text-goldSoft/70" data-testid="tool-elapsed">{t('已耗时 {n}s', { n: Math.floor(elapsedMs / 1000) })}</span>
-          : e.ms > 0 ? <span className="ml-auto shrink-0 text-[10px] tabular-nums text-mute/60">· {fmtToolMs(e.ms)}</span> : null}
+        ) : activity.target ? (
+          <span className={`truncate min-w-0 text-[12px] text-mute/70 ${activity.monoTarget ? 'font-mono' : ''}`}>{activity.target}</span>
+        ) : isCompact ? (
+          <span className="shrink-0 select-none text-[11px] leading-none text-mute/25">|</span>
+        ) : null}
+        {activity.extra ? <span className="shrink-0 text-[11px] text-mute/50">{activity.extra}</span> : null}
+        {activity.added != null ? <span className="shrink-0 font-mono text-[11px] text-jade">+{activity.added}</span> : null}
+        {activity.removed != null ? <span className="shrink-0 font-mono text-[11px] text-red-400">-{activity.removed}</span> : null}
+        {running ? <span className="ml-auto shrink-0 font-mono tabular-nums text-[10.5px] text-goldSoft/75" data-testid="tool-elapsed">{t('已耗时 {n}s', { n: Math.floor(elapsedMs / 1000) })}</span>
+          : e.ms > 0 ? <span className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums text-mute/45">{fmtToolMs(e.ms)}</span> : null}
         {expandable ? <Chevron open={open} /> : null}
       </button>
       {expandable && open && (
-        <div className="mt-1.5 rounded-lg bg-lift/[0.02] p-2.5 animate-[fadeIn_.2s_ease]">
+        <div className="mt-1.5 rounded-lg bg-lift/[0.02] border border-edge/40 p-2.5 animate-[fadeIn_.2s_ease]">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] font-mono text-mute/55">
+            <span>{e.name}</span>
+            {e.ms > 0 ? <span>{fmtToolMs(e.ms)}</span> : null}
+          </div>
           {isCmd ? (
             <CommandDetail args={e.args} result={e.result} />
           ) : isDiff ? (
@@ -409,7 +411,7 @@ function ToolEntry({ e, cardInBody }) {
             <SpawnAgentDetail e={e} />
           ) : showCardHint ? (
             <div className="space-y-2 text-[11px]">
-              <div className="text-ink/80 break-words">{detailText}</div>
+              <div className="text-ink/80 break-words">{cardHintText}</div>
               <div className="flex items-center gap-1.5 text-jade"><span className="font-bold">✓</span>{t('成果已在下方卡片展示')}</div>
             </div>
           ) : (
@@ -520,8 +522,8 @@ export const ProcessTimeline = React.memo(function ProcessTimeline({ msg, sessio
   if (!expandable && msg.workedMs == null) return null;
 
   const label = msg.workedMs != null
-    ? `Worked for ${fmtDur(msg.workedMs)}`
-    : t('Worked for {n} 步', { n: entries.filter((e) => e.type === 'tool').length || 1 });
+    ? t('耗时 {dur}', { dur: fmtDur(msg.workedMs) })
+    : t('共执行 {n} 步', { n: entries.filter((e) => e.type === 'tool').length || 1 });
   return (
     <div className="mb-2.5">
       <button onClick={() => { if (!expandable) return; const v = !open; setOpen(v); writeTimelineOpen(msg, v); }} disabled={!expandable}

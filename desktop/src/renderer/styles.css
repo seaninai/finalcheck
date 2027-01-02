@@ -893,6 +893,7 @@ body.fc-cu-mini .fc-sidebar { display: none !important; }
    ③ 横向零裁剪：长 token/URL 强制折行，所有列 min-width:0 */
 body.fc-cu-mini .fc-chat-header { display: none !important; }
 body.fc-cu-mini { overflow-x: hidden; }
+body.fc-cu-mini main.chat-veil { padding-top: 28px; box-sizing: border-box; }
 body.fc-cu-mini main.chat-veil, body.fc-cu-mini main.chat-veil * { min-width: 0; }
 body.fc-cu-mini [data-testid="message-scroll"] { padding: 10px 10px 8px; }
 body.fc-cu-mini [data-testid="message-scroll"] * { overflow-wrap: anywhere; }

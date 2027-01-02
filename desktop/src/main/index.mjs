@@ -283,8 +283,8 @@ const CU_OVERLAY_HTML = `<!doctype html><html><head><meta charset="utf-8"><style
     75%{opacity:1;transform:translate(18px,-16px) scale(1)}
     100%{opacity:0;transform:translate(18px,-24px) scale(.96)}}
 </style></head><body>
-  <div class="banner"><span class="dot"></span>FinalCheck 正在操控电脑
-    <span class="hint">动鼠标、按 ESC 或点右上角小窗「停止」可中止</span></div>
+  <div class="banner"><span class="dot"></span><span id="fc-cu-title">FinalCheck 正在操控电脑</span>
+    <span class="hint" id="fc-cu-hint">动鼠标、按 ESC 或点右上角小窗「停止」可中止</span></div>
   <div id="fc-fx-layer"></div>
   <div id="fc-gold-cursor">
     <div class="fc-cursor-body">
@@ -394,9 +394,29 @@ const CU_OVERLAY_HTML = `<!doctype html><html><head><meta charset="utf-8"><style
       el.style.top = Math.max(36, Math.min(window.innerHeight - 36, by)) + 'px';
       appendFx(el, 880);
     }
-    window.__fcCuFx = { move, click, drag, badge };
+    function setLang(lang){
+      const titleEl = document.getElementById('fc-cu-title');
+      const hintEl = document.getElementById('fc-cu-hint');
+      if (lang === 'en') {
+        if (titleEl) titleEl.textContent = 'FinalCheck is controlling the computer';
+        if (hintEl) hintEl.textContent = 'Move mouse, press ESC, or click Stop';
+      } else {
+        if (titleEl) titleEl.textContent = 'FinalCheck 正在操控电脑';
+        if (hintEl) hintEl.textContent = '动鼠标、按 ESC 或点右上角小窗「停止」可中止';
+      }
+    }
+    window.__fcCuFx = { move, click, drag, badge, setLang };
   })();</script>
 </body></html>`;
+
+function currentUiLang() {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(getDataRoot(), 'config.json'), 'utf8'));
+    if (raw?.language === 'en') return 'en';
+    if (raw?.language === 'zh') return 'zh';
+  } catch { /* ignore */ }
+  return /^zh\b/i.test(app.getLocale?.() || '') ? 'zh' : 'en';
+}
 
 function getPrimaryDisplayMetrics() {
   const display = screen.getPrimaryDisplay();
@@ -451,15 +471,16 @@ function stopCuCursorTracker() {
 
 function pushCuVisualEvent(ev) {
   if (!cuModeOn || !cuOverlay || cuOverlay.isDestroyed() || !ev) return;
+  const en = currentUiLang() === 'en';
   const hasCoords = Number.isFinite(ev.x) && Number.isFinite(ev.y);
   const pt = hasCoords ? physicalToOverlayDip(ev.x, ev.y) : getCursorDipPoint();
   if (ev.type === 'click') {
     const isDouble = Number(ev.count) >= 2 || ev.action === 'double_click' || ev.action === 'triple_click';
     runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.click(${pt.x},${pt.y},${isDouble ? 'true' : 'false'})`);
     if (ev.action === 'right_click') {
-      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify('Right Click')},${pt.x},${pt.y})`);
+      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(en ? 'Right Click' : '右键点击')},${pt.x},${pt.y})`);
     } else if (ev.action === 'middle_click') {
-      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify('Middle Click')},${pt.x},${pt.y})`);
+      runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(en ? 'Middle Click' : '中键点击')},${pt.x},${pt.y})`);
     }
     return;
   }
@@ -475,13 +496,16 @@ function pushCuVisualEvent(ev) {
     return;
   }
   if (ev.type === 'scroll') {
-    const dirMap = { up: 'Scroll ↑', down: 'Scroll ↓', left: 'Scroll ←', right: 'Scroll →' };
-    const label = dirMap[ev.direction] || 'Scroll ↓';
+    const dirMap = en
+      ? { up: 'Scroll ↑', down: 'Scroll ↓', left: 'Scroll ←', right: 'Scroll →' }
+      : { up: '向上滚动', down: '向下滚动', left: '向左滚动', right: '向右滚动' };
+    const label = dirMap[ev.direction] || (en ? 'Scroll ↓' : '向下滚动');
     runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(label)},${pt.x},${pt.y})`);
     return;
   }
   if (ev.type === 'key') {
-    const label = String(ev.label || '').trim();
+    const rawLabel = String(ev.label || '').trim();
+    const label = rawLabel === 'Typing…' && !en ? '输入中…' : rawLabel;
     if (label) {
       runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.badge(${JSON.stringify(label)},${pt.x},${pt.y})`);
     }
@@ -489,15 +513,21 @@ function pushCuVisualEvent(ev) {
 }
 
 function injectCuBanner() {
+  const stopText = currentUiLang() === 'en'
+    ? '● Controlling · Click to stop (Move mouse / ESC)'
+    : '● 操控中 · 点此停止（动鼠标 / 按 ESC）';
   win?.webContents.executeJavaScript(`(function(){
     if (document.getElementById('fc-cu-stop')) return 'exists';
     const bar = document.createElement('div');
     bar.id = 'fc-cu-stop';
-    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:28px;z-index:2147483647;background:rgba(26,20,8,.92);color:#f2c566;border-bottom:1px solid rgba(242,197,102,.4);font:600 12px/28px system-ui,sans-serif;text-align:center;cursor:pointer;user-select:none';
-    bar.textContent = '● FinalCheck 操控中 — 点此停止（动鼠标或按 ESC 也可）';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:28px;z-index:2147483647;background:rgba(26,20,8,.92);color:#f2c566;border-bottom:1px solid rgba(242,197,102,.4);box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px;display:flex;align-items:center;justify-content:center;font:600 11.5px/28px system-ui,sans-serif;text-align:center;cursor:pointer;user-select:none';
+    bar.textContent = ${JSON.stringify(stopText)};
     bar.onclick = function(){ window.finalcheck && window.finalcheck.cuStop && window.finalcheck.cuStop(); };
     document.body.appendChild(bar);
     document.body.classList.add('fc-cu-mini'); // 迷你形态：隐藏侧栏，只留对话流+输入框
+    window.dispatchEvent(new CustomEvent('fc-cu-mini-enter'));
+    const sc = document.querySelector('[data-testid="message-scroll"]');
+    if (sc) sc.scrollTop = sc.scrollHeight;
     return 'injected';
   })()`).catch(() => { /* 渲染层未就绪：cuModeOn 期间 did-finish-load 会重注入 */ });
 }
@@ -532,11 +562,13 @@ function enterCuMode() {
       cuOverlay.webContents.once('did-finish-load', () => {
         cuLastCursorX = null;
         cuLastCursorY = null;
+        runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.setLang(${JSON.stringify(currentUiLang())})`);
         if (cuModeOn) syncCuCursor();
       });
       cuOverlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(CU_OVERLAY_HTML));
     }
     cuOverlay.showInactive();
+    runOverlayFx(`window.__fcCuFx&&window.__fcCuFx.setLang(${JSON.stringify(currentUiLang())})`);
     stopCuCursorTracker();
     syncCuCursor();
     cuCursorTimer = setInterval(syncCuCursor, 16);
