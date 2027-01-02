@@ -79,9 +79,13 @@ export function dropTokenSpeed(map, sid) {
   return next;
 }
 
-/** 新回合开始时重置某会话的整轮累计器（不可变更新）。 */
+/**
+ * 新回合开始时锁定上一轮累计器（live: false, settled: true），不删除缓存条目：
+ * - 等待首字（Waiting for gateway...）期间保留上一轮最终速度以静音态占位，避免徽章闪烁消失；
+ * - 本轮首个 token-speed 到达时，setTokenSpeed 见 prev.settled === true 自动从 0 开启独立累计，不混入上一轮数值。
+ */
 export function resetTokenSpeed(map, sid) {
-  return dropTokenSpeed(map, sid);
+  return settleTokenSpeed(map, sid);
 }
 
 /**

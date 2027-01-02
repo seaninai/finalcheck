@@ -139,6 +139,43 @@ export function classifyWindowOpen(rawUrl) {
   }
 }
 
+/** 判断 loadURL / 导航抛错是否为 Chromium ERR_ABORTED (-3)（正常重定向或新导航打断，非真正加载失败）。 */
+export function isNavigationAbortedError(error) {
+  if (!error) return false;
+  if (Number(error.errno) === -3) return true;
+  if (String(error.code || '').toUpperCase() === 'ERR_ABORTED') return true;
+  return /\bERR_ABORTED\b|\(-3\)/.test(String(error.message || error));
+}
+
+const AUTH_SENSITIVE_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'myaccount.google.com',
+  'gds.google.com',
+  'consent.google.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'appleid.apple.com',
+  'idmsa.apple.com'
+]);
+
+/** 判断 URL 是否为对调试器/自动化信号敏感的身份认证页（如 Google/Gemini/Microsoft/Apple 登录链路）。 */
+export function isAuthSensitiveUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (AUTH_SENSITIVE_HOSTS.has(host)) return true;
+    if (host.endsWith('.accounts.google.com')) return true;
+    if (host === 'gemini.google.com' && /^\/(?:app\/)?signin\b/i.test(u.pathname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /** 给 UI 的摘要（不把整条 URL 塞进标签标题）：取主机名，取不到就截断原文。 */
 export function tabLabel(tab) {
   const title = String(tab?.title ?? '').trim();

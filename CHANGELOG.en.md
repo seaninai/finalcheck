@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.11] - 2027-01-03
+
+### Fixed
+
+- Fixed the composer `tok/s` badge disappearing while waiting for the first token of a new turn: the previous turn's final speed now stays visible in muted style as a placeholder and seamlessly transitions to the new turn's independent cumulative average once output starts streaming.
+- Fixed false `ERR_ABORTED (-3)` red status-bar errors (and accidental tab closure on initial redirect) during normal OAuth and Gemini sign-in redirects in the built-in browser.
+
+### Improved
+
+- Switched the built-in browser to on-demand debugger attachment with automatic detach on sign-in pages (Google, Microsoft, and Apple auth domains), keeping manual browsing and login free of debugger attachment while restoring full CDP control when the AI operates normal tabs; also sanitized `Electron/` and `FinalCheck/` from the fallback User-Agent and aligned `Sec-CH-UA` Client Hints across main frames and subframes.
+
 ## [0.45.10] - 2027-01-03
 
 ### Fixed

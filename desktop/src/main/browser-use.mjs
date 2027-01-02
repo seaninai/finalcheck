@@ -24,7 +24,7 @@ import { resolvePartition, sessionPartition, PARTITION_ONESHOT } from './browser
 import { hardenSession } from './browser-hardening.mjs';
 import { pageEvalSource, evalResult } from './browser-eval-source.mjs';
 import { applyEdgeIdentityToSession } from './browser-fingerprint.mjs';
-import { findTabByUrl } from './browser-tabs.mjs';
+import { findTabByUrl, isNavigationAbortedError, isAuthSensitiveUrl } from './browser-tabs.mjs';
 import { createBrowserActions } from './browser/cdp-actions.mjs';
 import { createTabLifecycle } from './browser/tab-lifecycle.mjs';
 
@@ -1098,7 +1098,9 @@ export async function navigate(url, { show = false, width = 1280, height = 900, 
       // 复用同一个标签导航（不每跳都开新标签——那会让右栏堆满）
       const nav = state.host && state.tabId
         ? state.host.navigateTab(state.tabId, target, { activate: false })
-        : contents.loadURL(target).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message || e) }));
+        : contents.loadURL(target).then(() => ({ ok: true }), (e) => (
+            isNavigationAbortedError(e) ? { ok: true, aborted: true } : { ok: false, error: String(e?.message || e) }
+          ));
       const loaded = await raceLoad(nav, contents);
       if (loaded.timeout) {
         try { contents.stop(); } catch { /* 已关 */ }
@@ -1311,6 +1313,9 @@ export async function screenshot() {
     // 走 CDP 让渲染器专门出一帧（挂着调试器的内嵌标签都有）
     try {
       const dbg = contents.debugger;
+      if (dbg && !dbg.isAttached?.() && !isAuthSensitiveUrl(contents.getURL?.())) {
+        try { dbg.attach('1.3'); } catch { /* 退回下面的提示 */ }
+      }
       if (dbg?.isAttached?.()) {
         const r = await withTimeout(dbg.sendCommand('Page.captureScreenshot', { format: 'png' }), 5000, '截图');
         const buf = r?.data ? Buffer.from(r.data, 'base64') : null;

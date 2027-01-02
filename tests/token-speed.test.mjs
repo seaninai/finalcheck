@@ -272,13 +272,50 @@ test('token-speed.mjs: 多步回合累计平均速度计算（不覆盖前序请
   assert.equal(getTokenSpeed(m, 's1').tokPerSec, 50.0);
   assert.equal(getTokenSpeed(m, 's1').requests, 1);
 
+  // 新回合 resetTokenSpeed：视觉上保留上一轮最终速度（live: false, settled: true）避免等待首字期间消失，
+  // 同时锁定上一轮累计器，确保新回合首个 token-speed 到达时从 0 独立累计
   const mReset = resetTokenSpeed(m, 's1');
-  assert.equal(getTokenSpeed(mReset, 's1'), null);
+  assert.equal(getTokenSpeed(mReset, 's1').tokPerSec, 50.0);
+  assert.equal(getTokenSpeed(mReset, 's1').live, false);
+  assert.equal(getTokenSpeed(mReset, 's1').settled, true);
   assert.equal(getTokenSpeed(mReset, 's2').tokPerSec, 65.2);
+  assert.equal(resetTokenSpeed(mReset, 's1'), mReset, '已锁定状态再次 reset 返回原引用');
+
+  const mNextTurn = setTokenSpeed(mReset, 's1', { tokPerSec: 120.0, outputTokens: 60, elapsedMs: 500, ttftMs: 120, live: true, estimated: true });
+  assert.equal(getTokenSpeed(mNextTurn, 's1').outputTokens, 60, '新回合不应混入上一轮 tokens');
+  assert.equal(getTokenSpeed(mNextTurn, 's1').elapsedMs, 500, '新回合不应混入上一轮耗时');
+  assert.equal(getTokenSpeed(mNextTurn, 's1').tokPerSec, 120.0);
+  assert.equal(getTokenSpeed(mNextTurn, 's1').requests, 1);
+  assert.equal(getTokenSpeed(mNextTurn, 's1').live, true);
+  assert.equal(getTokenSpeed(mNextTurn, 's1').settled, false);
+
+  const mDropped = dropTokenSpeed(mReset, 's1');
+  assert.equal(getTokenSpeed(mDropped, 's1'), null);
   assert.equal(dropTokenSpeed(mReset, 'missing'), mReset);
 });
 
-test('use-agent-events.mjs: 多步回合累计、turn-start 清零、token-speed 不触发 setMessages 且不污染 run.events', () => {
+test('consumeStream: 纯思考（reasoning）与工具参数（tool_calls）流式阶段均按含 requestStartAt 实时更新 token-speed', async () => {
+  const events = [];
+  const res = makeTimedSseResponse([
+    { delayMs: 20, chunk: sse({ choices: [{ delta: { reasoning_content: '先分析根因再制定修复方案' } }] }) },
+    { delayMs: 260, chunk: sse({ choices: [{ delta: { reasoning: '继续深入思考边界条件与隔离逻辑' } }] }) },
+    { delayMs: 260, chunk: sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'tc1', function: { name: 'read_file', arguments: '{"path":"desktop/src/renderer/lib/token-speed.mjs"}' } }] } }] }) },
+    { delayMs: 20, chunk: sse({ usage: { prompt_tokens: 80, completion_tokens: 90 }, choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) }
+  ]);
+  await consumeStream(res, () => {}, (ev) => events.push(ev), new AbortController(), null, {
+    requestStartAt: Date.now() - 300
+  });
+  const liveEvents = events.filter((e) => e.kind === 'token-speed' && e.live === true);
+  const finalEvents = events.filter((e) => e.kind === 'token-speed' && e.live === false);
+  assert.ok(liveEvents.length >= 2, `纯思考及工具参数流式阶段应持续发射 live token-speed，实得 ${liveEvents.length}`);
+  assert.ok(liveEvents[0].elapsedMs >= 300, '实时耗时应计入 requestStartAt（含首字等待）');
+  assert.ok(liveEvents[0].outputTokens >= estimateStreamTokens('先分析根因再制定修复方案'));
+  assert.equal(finalEvents.length, 1);
+  assert.equal(finalEvents[0].outputTokens, 90);
+  assert.equal(finalEvents[0].estimated, false);
+});
+
+test('use-agent-events.mjs: 多步回合累计、turn-start 保留上轮占位不消失且隔离新轮、token-speed 不触发 setMessages', () => {
   let speedMap = {};
   let setMessagesCalls = 0;
   const runs = new Map([['s1', { content: '', events: [], runId: 'r1' }]]);
@@ -328,14 +365,32 @@ test('use-agent-events.mjs: 多步回合累计、turn-start 清零、token-speed
   assert.equal(getTokenSpeed(speedMap, 's1')?.live, false);
 
   dispatchAgentEventRest(makeArgs({ kind: 'turn-start', at: Date.now() }));
-  assert.equal(getTokenSpeed(speedMap, 's1'), null, '新回合 turn-start 应清零上一轮累计器');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.tokPerSec, 118.2, '新回合等待首字期间应保留上一轮最终速度占位，不凭空消失');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.live, false, '等待首字期间应保持静音态');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.settled, true, '等待首字期间应锁定为已结算，确保新回合隔离');
 
   dispatchAgentEventRest(makeArgs({
     kind: 'token-speed', tokPerSec: 75.0, outputTokens: 75, elapsedMs: 1000, ttftMs: 150, live: true, estimated: true
   }));
   assert.equal(getTokenSpeed(speedMap, 's1')?.tokPerSec, 75.0);
+  assert.equal(getTokenSpeed(speedMap, 's1')?.outputTokens, 75, '新回合吐字后应从 0 独立累计，不混入上一轮 260 tokens');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.elapsedMs, 1000, '新回合吐字后不应混入上一轮 2200ms');
   assert.equal(getTokenSpeed(speedMap, 's1')?.requests, 1);
   assert.equal(getTokenSpeed(speedMap, 's1')?.live, true);
+  assert.equal(getTokenSpeed(speedMap, 's1')?.settled, false);
+
+  // 异常场景：上一轮未收到 turn-end（仍 live: true）就直接进入下一轮 turn-start
+  dispatchAgentEventRest(makeArgs({ kind: 'turn-start', at: Date.now() }));
+  assert.equal(getTokenSpeed(speedMap, 's1')?.tokPerSec, 75.0, '未结算直接开新轮时仍保留上轮值占位');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.live, false, '并切回静音态');
+  assert.equal(getTokenSpeed(speedMap, 's1')?.settled, true, '同时强制锁定上轮，隔离下一轮累计');
+  dispatchAgentEventRest(makeArgs({
+    kind: 'token-speed', tokPerSec: 90.0, outputTokens: 90, elapsedMs: 1000, ttftMs: 200, live: true, estimated: true
+  }));
+  assert.equal(getTokenSpeed(speedMap, 's1')?.outputTokens, 90);
+  assert.equal(getTokenSpeed(speedMap, 's1')?.elapsedMs, 1000);
+  assert.equal(getTokenSpeed(speedMap, 's1')?.tokPerSec, 90.0);
+  assert.equal(getTokenSpeed(speedMap, 's1')?.requests, 1);
 
   assert.doesNotThrow(() => {
     dispatchAgentEventRest(makeArgs(

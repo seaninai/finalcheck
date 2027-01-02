@@ -27,6 +27,7 @@ import { appendLogLine, installProcessGuards, installSafeIpc } from './error-gua
 import { installTray, attachHideOnClose, markQuitting, destroyTray, trayReady } from './tray.mjs';
 import { attachWindowAttention } from './attention.mjs';
 import { installZoomShortcuts, stepZoom } from './zoom.mjs';
+import { sanitizeUserAgent } from './browser-fingerprint.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..'); // desktop/src/main → 仓库根
@@ -40,6 +41,10 @@ let workspaceIpc = null;
 const APP_ICON = path.join(__dirname, '..', '..', 'build', 'icon.ico'); // 打包后 exe 也用它
 app.setName('FinalCheck'); // 进程/系统里显示 FinalCheck（不再显示 Electron）
 process.title = 'FinalCheck';
+// 清洗全局回退 UA，避免任意新建 webContents 或首跳请求携带 Electron/、FinalCheck/ 标识
+if (typeof app.userAgentFallback === 'string' && app.userAgentFallback) {
+  app.userAgentFallback = sanitizeUserAgent(app.userAgentFallback);
+}
 
 // 配置 / 供应商工具（含语言、沙箱模式、摘要与标题生成）
 const configStore = createConfigStore({ app, getDataRoot, engineUrl });

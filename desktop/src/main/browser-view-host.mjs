@@ -17,8 +17,9 @@ import { WebContentsView } from 'electron';
 import { attachAttentionInput } from './attention.mjs';
 import { appendFileSync } from 'node:fs';
 import { hardenSession } from './browser-hardening.mjs';
-import { applyEdgeIdentityToSession, applyEdgeIdentityToContents } from './browser-fingerprint.mjs';
-import { emptyState, openTab, switchTab, closeTab, patchTab, tabById, classifyWindowOpen, MAX_TABS } from './browser-tabs.mjs';
+import { applyEdgeIdentityToSession, applyBaseIdentityToContents, applyEdgeIdentityToContents } from './browser-fingerprint.mjs';
+import { emptyState, openTab, switchTab, closeTab, patchTab, tabById, classifyWindowOpen, isNavigationAbortedError, isAuthSensitiveUrl, MAX_TABS } from './browser-tabs.mjs';
+export { isNavigationAbortedError, isAuthSensitiveUrl };
 
 let windowOwner = null;
 let hosts = new Map();
@@ -274,8 +275,8 @@ function createBrowserHost(win, { onChange, isManaged }) {
       entry = { id, view, wc: view.webContents, url: '', title: '', showing: false, navigation: 0, zoom: null,
         // 0.33.4：partition 记下来（界面显示「长期保留 / 无痕」）；requested = 最近一次要打开的网址（加载失败时刷新用它重试）
         partition: String(partition || ''), requested: String(url || ''), loading: false,
-        // 0.33.9：新标签先给一段「正在用」的宽限，页面加载完、AI 拿到快照之前不冻结
-        aiUntil: Date.now() + AI_ACTIVE_MS, frozen: false };
+        // 按需挂载调试器：纯人工新建/浏览标签默认不附着 CDP，AI 借用 wc（contentsOf / touchTab）时再启用
+        aiAttached: false, cdpIdentityApplied: false, aiUntil: 0, frozen: false };
       view.setVisible(false);
       win.contentView.addChildView(view);
     } catch (error) {
@@ -313,12 +314,23 @@ function createBrowserHost(win, { onChange, isManaged }) {
     wc.on('will-navigate', (event, targetUrl) => {
       try {
         const u = new URL(String(targetUrl || ''));
+        if (isAuthSensitiveUrl(u.href)) detachDebuggerForAuth(entry);
         if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'file:') {
           entry.navigation++;
           return;
         }
       } catch { /* 非法 URL：交给默认处理 */ }
       event.preventDefault();
+    });
+    // 服务端 302/OAuth 重定向走 will-redirect（不触发 will-navigate），同步推进导航计数；命中登录页即摘除调试器
+    wc.on('will-redirect', (_event, targetUrl) => {
+      try {
+        const u = new URL(String(targetUrl || ''));
+        if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'file:') {
+          entry.navigation++;
+          if (isAuthSensitiveUrl(u.href)) detachDebuggerForAuth(entry);
+        }
+      } catch { /* 非法 URL：忽略 */ }
     });
 
     const patchPage = (patch) => {
@@ -358,22 +370,31 @@ function createBrowserHost(win, { onChange, isManaged }) {
       else navHistory(id, act);
     });
     wc.on('page-title-updated', (_e, title) => patchPage({ title: String(title || '') }));
-    wc.on('did-navigate', (_e, navUrl) => patchPage({ url: String(navUrl || '') }));
+    wc.on('did-navigate', (_e, navUrl) => {
+      const nextUrl = String(navUrl || '');
+      if (isAuthSensitiveUrl(nextUrl)) detachDebuggerForAuth(entry);
+      patchPage({ url: nextUrl });
+    });
     wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
       if (isMainFrame) patchPage({ url: String(navUrl || '') });
     });
 
     updateState(background && previous.activeId ? { ...res.state, activeId: previous.activeId } : res.state);
     applyAllBounds();
-    // 0.33.5：Client Hints（Sec-CH-UA / navigator.userAgentData）也报 Microsoft Edge——必须在首个请求之前
-    // （只有真 webContents 才有 debugger；测试替身上不多等一拍，保持原有的同步时序）
-    if (wc.debugger) await applyEdgeIdentityToContents(wc);
+    // 0.33.5：先设无调试器 UA 基线；Client Hints（Sec-CH-UA / navigator.userAgentData）的 CDP 覆盖
+    // 仅在 AI 托管且非身份认证页时才在首个请求前挂载，纯人工浏览与登录页保持零 debugger 附着
+    applyBaseIdentityToContents(wc);
+    if (wc.debugger && entry.aiAttached && !isAuthSensitiveUrl(url)) await applyEdgeIdentityToContents(wc);
     if (url) {
       const initialNavigation = ++entry.navigation;
       try {
         await wc.loadURL(url);
       } catch (error) {
         if (!host.views.has(id)) return { ok: false, error: '标签已关闭' };
+        // -3 / ERR_ABORTED 是正常重定向或新导航打断（如 OAuth / Gemini 登录跳转），不算加载失败
+        if (isNavigationAbortedError(error)) {
+          return { ok: true, id, tab: tabById(host.state, id), aborted: true };
+        }
         // 用户可以在首个页面尚未加载完成时输入新网址或刷新。旧请求的失败不应关闭新页面。
         if (entry.navigation === initialNavigation) {
           const wasActive = host.state.activeId === id;
@@ -418,11 +439,23 @@ function createBrowserHost(win, { onChange, isManaged }) {
     if (activate) activateTab(id);
     entry.navigation++;
     entry.requested = String(url || '');
+    if (isAuthSensitiveUrl(url)) detachDebuggerForAuth(entry);
     try {
       await entry.wc.loadURL(url);
       if (!host.views.has(String(id))) return { ok: false, error: '标签已关闭' };
       return { ok: true, id, url: entry.wc.getURL(), title: entry.wc.getTitle() };
     } catch (error) {
+      if (!host.views.has(String(id))) return { ok: false, error: '标签已关闭' };
+      // -3 / ERR_ABORTED 是正常重定向或新导航打断，不把内部取消当作红字错误报给状态栏
+      if (isNavigationAbortedError(error)) {
+        return {
+          ok: true,
+          id,
+          url: entry.wc.getURL() || entry.requested || String(url || ''),
+          title: entry.wc.getTitle() || '',
+          aborted: true
+        };
+      }
       return { ok: false, error: String(error?.message || error) };
     }
   }
@@ -599,10 +632,49 @@ function createBrowserHost(win, { onChange, isManaged }) {
   const AI_ACTIVE_MS = 20000;
   // 排查用：FINALCHECK_DEBUG_FREEZE=<文件路径> 时把冻结 / 解冻结果追加进去（默认不写）
   const freezeLog = (msg) => { const f = process.env.FINALCHECK_DEBUG_FREEZE; if (f) { try { appendFileSync(f, new Date().toISOString() + ' ' + msg + '\n'); } catch { /* 忽略 */ } } };
+  function currentUrlOf(entry) {
+    let live = '';
+    try { live = entry?.wc?.getURL?.() || ''; } catch { live = ''; }
+    return live || entry?.url || entry?.requested || '';
+  }
+  /** 导航到 Google/Microsoft/Apple 等身份认证页时安全摘除调试器，避免触发登录风控 */
+  function detachDebuggerForAuth(entry) {
+    if (!entry) return;
+    entry.aiAttached = false;
+    entry.cdpIdentityApplied = false;
+    entry.viewportKey = null;
+    entry.frozen = false;
+    const dbg = entry.wc?.debugger;
+    if (dbg?.isAttached?.()) {
+      try { dbg.detach?.(); } catch { /* 已断开 */ }
+    }
+    applyBaseIdentityToContents(entry.wc);
+  }
+  /** AI 按需启用 CDP 时，若尚未下发过页面级身份覆盖则补齐一次（仅真 Electron debugger） */
+  function ensureCdpIdentity(entry) {
+    const dbg = entry?.wc?.debugger;
+    if (!dbg || typeof dbg.on !== 'function' || entry.cdpIdentityApplied || entry.wc.isDestroyed?.()) return;
+    if (isAuthSensitiveUrl(currentUrlOf(entry))) return;
+    entry.cdpIdentityApplied = true;
+    void applyEdgeIdentityToContents(entry.wc).then((ok) => {
+      if (!ok) entry.cdpIdentityApplied = false;
+    });
+  }
   function aiActive(entry) { return Date.now() < (entry.aiUntil || 0); }
   function syncHiddenViewport(entry, showing) {
-    const dbg = entry.wc?.debugger;
-    if (!dbg || !entry.docReady || entry.wc.isDestroyed?.()) return;
+    if (!entry?.wc || entry.wc.isDestroyed?.()) return;
+    if (isAuthSensitiveUrl(currentUrlOf(entry))) {
+      detachDebuggerForAuth(entry);
+      try { entry.wc.setBackgroundThrottling?.(!showing); } catch { /* 旧版本没有 */ }
+      return;
+    }
+    // 纯人工标签未交由 AI 操控时不附着 debugger，仅靠 Chromium 原生后台节流省资源
+    if (!entry.aiAttached) {
+      try { entry.wc.setBackgroundThrottling?.(!showing); } catch { /* 旧版本没有 */ }
+      return;
+    }
+    const dbg = entry.wc.debugger;
+    if (!dbg || !entry.docReady) return;
     const size = host.rect?.width > 0 && host.rect?.height > 0
       ? { width: Math.round(host.rect.width), height: Math.round(host.rect.height) }
       : HIDDEN_VIEWPORT;
@@ -635,12 +707,18 @@ function createBrowserHost(win, { onChange, isManaged }) {
     } catch { entry.viewportKey = null; }
     scheduleIdleSweep();
   }
-  /** AI 要操作这个标签：标记「正在用」并立刻解冻 + 给视口（同步调用，后续 CDP / 脚本排在解冻之后） */
+  /** AI 要操作这个标签：标记「正在用」并按需启用 CDP / 解冻 + 给视口（登录页保持零 debugger 附着） */
   function touchTab(id = null) {
     const targetId = id == null ? host.state.activeId : String(id);
     const entry = targetId ? host.views.get(targetId) : null;
     if (!entry) return false;
+    if (isAuthSensitiveUrl(currentUrlOf(entry))) {
+      detachDebuggerForAuth(entry);
+      return true;
+    }
+    entry.aiAttached = true;
     entry.aiUntil = Date.now() + AI_ACTIVE_MS;
+    ensureCdpIdentity(entry);
     syncHiddenViewport(entry, entry.showing);
     return true;
   }

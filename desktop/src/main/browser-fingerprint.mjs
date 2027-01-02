@@ -75,6 +75,32 @@ export function parseAcceptCh(value) {
   return new Set(raw.split(',').map((s) => s.trim().toLowerCase()).filter((s) => s.startsWith('sec-ch-ua')));
 }
 
+/** 清洗 UA 中的 Electron/ 与 FinalCheck/ 标识（用于 app.userAgentFallback 及请求头兜底） */
+export function sanitizeUserAgent(rawUa = '', fallbackUa = edgeIdentity().userAgent) {
+  const cleaned = String(rawUa || '')
+    .replace(/\s*(?:Electron|FinalCheck)\/[^\s]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned && /Chrome\/\d+/i.test(cleaned) ? cleaned : fallbackUa;
+}
+
+/** 对齐单条请求的 User-Agent 与 Sec-CH-UA* 请求头（覆盖残留的 Chromium 默认头，避免 UA 与 Client Hints 冲突） */
+export function applyClientHintsToHeaders(requestHeaders = {}, identity, url, requested = null) {
+  const headers = { ...(requestHeaders || {}) };
+  const uaKey = Object.keys(headers).find((k) => k.toLowerCase() === 'user-agent');
+  if (uaKey && /(?:Electron|FinalCheck)\//i.test(String(headers[uaKey] || ''))) {
+    headers[uaKey] = identity.userAgent;
+  }
+  const extra = clientHintHeaders(identity, url, requested);
+  for (const [k, v] of Object.entries(extra)) {
+    for (const existing of Object.keys(headers)) {
+      if (existing.toLowerCase() === k && existing !== k) delete headers[existing];
+    }
+    headers[k] = v;
+  }
+  return headers;
+}
+
 /**
  * 生成一份 Edge 身份。chromeVersion = 内核完整版本（process.versions.chrome，如 130.0.6723.191）。
  * @returns {{ userAgent: string, acceptLanguage: string, metadata: object, major: string }}
@@ -119,16 +145,20 @@ export function applyEdgeIdentityToSession(ses, identity = edgeIdentity()) {
       try {
         const h = details.responseHeaders || {};
         const key = Object.keys(h).find((k) => k.toLowerCase() === 'accept-ch');
-        if (key && details.resourceType === 'mainFrame') acceptCh.set(originOf(details.url), parseAcceptCh(h[key]));
+        if (key && (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame')) {
+          const origin = originOf(details.url);
+          if (origin) {
+            const merged = new Set(acceptCh.get(origin) || []);
+            for (const hint of parseAcceptCh(h[key])) merged.add(hint);
+            acceptCh.set(origin, merged);
+          }
+        }
       } catch { /* 忽略 */ }
       callback({});
     });
     ses.webRequest?.onBeforeSendHeaders?.((details, callback) => {
       try {
-        const headers = { ...(details.requestHeaders || {}) };
-        const has = new Set(Object.keys(headers).map((k) => k.toLowerCase()));
-        const extra = clientHintHeaders(identity, details.url, acceptCh.get(originOf(details.url)));
-        for (const [k, v] of Object.entries(extra)) if (!has.has(k)) headers[k] = v;
+        const headers = applyClientHintsToHeaders(details.requestHeaders, identity, details.url, acceptCh.get(originOf(details.url)));
         callback({ requestHeaders: headers });
       } catch { callback({}); }
     });
@@ -159,7 +189,7 @@ const followedContents = new WeakSet();
  * 放行在 finally 里，覆盖失败也绝不让子页面挂住。
  */
 function followChildTargets(dbg, identity, send) {
-  dbg.on('message', (_event, method, params) => {
+  const onMessage = (_event, method, params) => {
     if (method !== 'Target.attachedToTarget') return;
     const sid = params?.sessionId;
     if (!sid) return;
@@ -177,7 +207,18 @@ function followChildTargets(dbg, identity, send) {
         try { await send('Runtime.runIfWaitingForDebugger', {}, sid); } catch { /* 已放行或已销毁 */ }
       }
     })();
-  });
+  };
+  dbg.on('message', onMessage);
+  return onMessage;
+}
+
+/** 无调试器基线：仅设置 webContents 级 UA（不附着 CDP debugger，供人工浏览与登录页使用） */
+export function applyBaseIdentityToContents(wc, identity = edgeIdentity()) {
+  if (!wc || wc.isDestroyed?.()) return false;
+  try {
+    wc.setUserAgent?.(identity.userAgent);
+    return true;
+  } catch { return false; }
 }
 
 export async function applyEdgeIdentityToContents(wc, identity = edgeIdentity()) {
@@ -189,15 +230,22 @@ export async function applyEdgeIdentityToContents(wc, identity = edgeIdentity())
   ]);
   try {
     // 整个 webContents（含所有 frame）的 navigator.userAgent 基线；CDP 覆盖之外再兜一层
-    try { wc.setUserAgent?.(identity.userAgent); } catch { /* 测试替身 */ }
+    applyBaseIdentityToContents(wc, identity);
     if (!dbg.isAttached()) dbg.attach('1.3');
     // 先开自动附着：它在浏览器进程里处理，空白新标签上也立即返回。
     // Emulation.* 要等渲染进程起来，新建还没加载过页面的标签上会一直挂着——以前先 await 它，2 秒超时后
     // 抛错，自动附着就从来没开过（这也是验证框里一直是 Electron 标识的原因）。
     if (!followedContents.has(wc)) {
       followedContents.add(wc);
-      followChildTargets(dbg, identity, send);
-      try { await send('Target.setAutoAttach', AUTO_ATTACH); } catch { followedContents.delete(wc); }
+      const onMessage = followChildTargets(dbg, identity, send);
+      dbg.once?.('detach', () => {
+        followedContents.delete(wc);
+        dbg.removeListener?.('message', onMessage);
+      });
+      try { await send('Target.setAutoAttach', AUTO_ATTACH); } catch {
+        followedContents.delete(wc);
+        dbg.removeListener?.('message', onMessage);
+      }
     }
     // 页面级覆盖：命令排在 CDP 队列里，渲染进程一起来就生效（在首个请求之前）；这里等不到也不算失败
     await send('Emulation.setUserAgentOverride', uaOverrideParams(identity)).catch(() => {});
