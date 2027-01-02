@@ -10,6 +10,7 @@
 //
 // 做不到的（如实说明）：谷歌登录页专门拦嵌入式浏览器，靠的不只是 UA；那类站点仍建议用「接我自己的 Edge」。
 import os from 'node:os';
+import { isGoogleAuthUrl } from './browser-tabs.mjs';
 
 /** Windows 版本 → Client Hints 的 platformVersion（Win11 22H2+ = 15.0.0，21H2 = 14.0.0，Win10 = 10.0.0） */
 export function windowsPlatformVersion(release = os.release()) {
@@ -84,11 +85,49 @@ export function sanitizeUserAgent(rawUa = '', fallbackUa = edgeIdentity().userAg
   return cleaned && /Chrome\/\d+/i.test(cleaned) ? cleaned : fallbackUa;
 }
 
-/** 对齐单条请求的 User-Agent 与 Sec-CH-UA* 请求头（覆盖残留的 Chromium 默认头，避免 UA 与 Client Hints 冲突） */
-export function applyClientHintsToHeaders(requestHeaders = {}, identity, url, requested = null) {
+/** 生成与当前桌面平台一致的 Firefox 身份（专用于 Google 登录链路，避免 Blink Client Hints 校验冲突） */
+export function firefoxIdentity({ platform = process.platform, locale = '' } = {}) {
+  let loc = locale;
+  if (!loc) { try { loc = Intl.DateTimeFormat().resolvedOptions().locale; } catch { loc = 'zh-CN'; } }
+  const acceptLanguage = acceptLanguageFor(loc);
+  if (platform === 'darwin') {
+    return {
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0',
+      appVersion: '5.0 (Macintosh)',
+      acceptLanguage
+    };
+  }
+  if (platform === 'linux') {
+    return {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0',
+      appVersion: '5.0 (X11)',
+      acceptLanguage
+    };
+  }
+  return {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0',
+    appVersion: '5.0 (Windows)',
+    acceptLanguage
+  };
+}
+
+/** 按目标 URL 选择身份：Google 登录链路用 Firefox，其余普通页面（含 gemini.google.com/app）用 Edge */
+export function identityForUrl(url, { edge = edgeIdentity(), firefox = firefoxIdentity() } = {}) {
+  return isGoogleAuthUrl(url) ? firefox : edge;
+}
+
+/** 对齐单条请求的 User-Agent 与 Sec-CH-UA* 请求头：Google 登录页切 Firefox 并清空 Sec-CH-UA*，普通页用 Edge */
+export function applyClientHintsToHeaders(requestHeaders = {}, identity, url, requested = null, authIdentity = firefoxIdentity()) {
   const headers = { ...(requestHeaders || {}) };
   const uaKey = Object.keys(headers).find((k) => k.toLowerCase() === 'user-agent');
-  if (uaKey && /(?:Electron|FinalCheck)\//i.test(String(headers[uaKey] || ''))) {
+  if (isGoogleAuthUrl(url)) {
+    headers[uaKey || 'User-Agent'] = authIdentity.userAgent;
+    for (const existing of Object.keys(headers)) {
+      if (existing.toLowerCase().startsWith('sec-ch-ua')) delete headers[existing];
+    }
+    return headers;
+  }
+  if (uaKey && /(?:Electron|FinalCheck|Firefox)\//i.test(String(headers[uaKey] || ''))) {
     headers[uaKey] = identity.userAgent;
   }
   const extra = clientHintHeaders(identity, url, requested);
@@ -139,18 +178,21 @@ export function applyEdgeIdentityToSession(ses, identity = edgeIdentity()) {
   } catch { return false; }
   // 补 Client Hints 请求头（见 clientHintHeaders 的注释）；Accept-CH 按站点记住（同 Chrome，存在内存里）
   const acceptCh = new Map(); // origin → Set
+  const authIdentity = firefoxIdentity();
   const originOf = (url) => { try { return new URL(url).origin; } catch { return ''; } };
   try {
     ses.webRequest?.onHeadersReceived?.((details, callback) => {
       try {
-        const h = details.responseHeaders || {};
-        const key = Object.keys(h).find((k) => k.toLowerCase() === 'accept-ch');
-        if (key && (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame')) {
-          const origin = originOf(details.url);
-          if (origin) {
-            const merged = new Set(acceptCh.get(origin) || []);
-            for (const hint of parseAcceptCh(h[key])) merged.add(hint);
-            acceptCh.set(origin, merged);
+        if (!isGoogleAuthUrl(details.url)) {
+          const h = details.responseHeaders || {};
+          const key = Object.keys(h).find((k) => k.toLowerCase() === 'accept-ch');
+          if (key && (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame')) {
+            const origin = originOf(details.url);
+            if (origin) {
+              const merged = new Set(acceptCh.get(origin) || []);
+              for (const hint of parseAcceptCh(h[key])) merged.add(hint);
+              acceptCh.set(origin, merged);
+            }
           }
         }
       } catch { /* 忽略 */ }
@@ -158,7 +200,7 @@ export function applyEdgeIdentityToSession(ses, identity = edgeIdentity()) {
     });
     ses.webRequest?.onBeforeSendHeaders?.((details, callback) => {
       try {
-        const headers = applyClientHintsToHeaders(details.requestHeaders, identity, details.url, acceptCh.get(originOf(details.url)));
+        const headers = applyClientHintsToHeaders(details.requestHeaders, identity, details.url, acceptCh.get(originOf(details.url)), authIdentity);
         callback({ requestHeaders: headers });
       } catch { callback({}); }
     });

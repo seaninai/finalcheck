@@ -15,11 +15,15 @@
 //   ⑥ 窗口缩放**不会**自动跟随 → 必须由渲染层上报 rect（这就是 railRect 通道的由来）
 import { WebContentsView } from 'electron';
 import { attachAttentionInput } from './attention.mjs';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { hardenSession } from './browser-hardening.mjs';
-import { applyEdgeIdentityToSession, applyBaseIdentityToContents, applyEdgeIdentityToContents } from './browser-fingerprint.mjs';
-import { emptyState, openTab, switchTab, closeTab, patchTab, tabById, classifyWindowOpen, isNavigationAbortedError, isAuthSensitiveUrl, MAX_TABS } from './browser-tabs.mjs';
-export { isNavigationAbortedError, isAuthSensitiveUrl };
+import { applyEdgeIdentityToSession, applyBaseIdentityToContents, applyEdgeIdentityToContents, identityForUrl } from './browser-fingerprint.mjs';
+import { emptyState, openTab, switchTab, closeTab, patchTab, tabById, classifyWindowOpen, isNavigationAbortedError, isAuthSensitiveUrl, isGoogleAuthUrl, MAX_TABS } from './browser-tabs.mjs';
+export { isNavigationAbortedError, isAuthSensitiveUrl, isGoogleAuthUrl };
+
+const AUTH_PRELOAD_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '../preload/browser-auth.cjs');
 
 let windowOwner = null;
 let hosts = new Map();
@@ -264,6 +268,8 @@ function createBrowserHost(win, { onChange, isManaged }) {
           backgroundThrottling: false,
           // 0.33.5：启用内置 PDF 查看器 → navigator.plugins 和真 Edge 一样有 PDF 条目（空列表是典型的机器人特征）
           plugins: true,
+          // Google 登录页沙箱预加载脚本（零 IPC，普通页面直接短路）
+          ...(existsSync(AUTH_PRELOAD_PATH) ? { preload: AUTH_PRELOAD_PATH } : {}),
           ...(partition ? { partition } : {})
         }
       });
@@ -276,7 +282,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
         // 0.33.4：partition 记下来（界面显示「长期保留 / 无痕」）；requested = 最近一次要打开的网址（加载失败时刷新用它重试）
         partition: String(partition || ''), requested: String(url || ''), loading: false,
         // 按需挂载调试器：纯人工新建/浏览标签默认不附着 CDP，AI 借用 wc（contentsOf / touchTab）时再启用
-        aiAttached: false, cdpIdentityApplied: false, aiUntil: 0, frozen: false };
+        aiAttached: false, cdpIdentityApplied: false, uaMode: null, aiUntil: 0, frozen: false };
       view.setVisible(false);
       win.contentView.addChildView(view);
     } catch (error) {
@@ -315,6 +321,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
       try {
         const u = new URL(String(targetUrl || ''));
         if (isAuthSensitiveUrl(u.href)) detachDebuggerForAuth(entry);
+        syncBaseIdentityForUrl(entry, u.href);
         if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'file:') {
           entry.navigation++;
           return;
@@ -373,6 +380,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
     wc.on('did-navigate', (_e, navUrl) => {
       const nextUrl = String(navUrl || '');
       if (isAuthSensitiveUrl(nextUrl)) detachDebuggerForAuth(entry);
+      syncBaseIdentityForUrl(entry, nextUrl);
       patchPage({ url: nextUrl });
     });
     wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
@@ -383,7 +391,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
     applyAllBounds();
     // 0.33.5：先设无调试器 UA 基线；Client Hints（Sec-CH-UA / navigator.userAgentData）的 CDP 覆盖
     // 仅在 AI 托管且非身份认证页时才在首个请求前挂载，纯人工浏览与登录页保持零 debugger 附着
-    applyBaseIdentityToContents(wc);
+    syncBaseIdentityForUrl(entry, url);
     if (wc.debugger && entry.aiAttached && !isAuthSensitiveUrl(url)) await applyEdgeIdentityToContents(wc);
     if (url) {
       const initialNavigation = ++entry.navigation;
@@ -440,6 +448,7 @@ function createBrowserHost(win, { onChange, isManaged }) {
     entry.navigation++;
     entry.requested = String(url || '');
     if (isAuthSensitiveUrl(url)) detachDebuggerForAuth(entry);
+    syncBaseIdentityForUrl(entry, url);
     try {
       await entry.wc.loadURL(url);
       if (!host.views.has(String(id))) return { ok: false, error: '标签已关闭' };
@@ -637,7 +646,15 @@ function createBrowserHost(win, { onChange, isManaged }) {
     try { live = entry?.wc?.getURL?.() || ''; } catch { live = ''; }
     return live || entry?.url || entry?.requested || '';
   }
-  /** 导航到 Google/Microsoft/Apple 等身份认证页时安全摘除调试器，避免触发登录风控 */
+  /** 仅在非重定向边界按 URL 切换 webContents 基础 UA（Google 登录链路用 Firefox，离开后恢复 Edge） */
+  function syncBaseIdentityForUrl(entry, targetUrl) {
+    if (!entry?.wc || entry.wc.isDestroyed?.()) return;
+    const mode = isGoogleAuthUrl(targetUrl) ? 'firefox' : 'edge';
+    if (entry.uaMode === mode) return;
+    entry.uaMode = mode;
+    applyBaseIdentityToContents(entry.wc, identityForUrl(targetUrl));
+  }
+  /** 导航到 Google/Microsoft/Apple 等身份认证页时安全摘除调试器（不在 will-redirect 内改 setUserAgent 以防取消 302） */
   function detachDebuggerForAuth(entry) {
     if (!entry) return;
     entry.aiAttached = false;
@@ -648,7 +665,6 @@ function createBrowserHost(win, { onChange, isManaged }) {
     if (dbg?.isAttached?.()) {
       try { dbg.detach?.(); } catch { /* 已断开 */ }
     }
-    applyBaseIdentityToContents(entry.wc);
   }
   /** AI 按需启用 CDP 时，若尚未下发过页面级身份覆盖则补齐一次（仅真 Electron debugger） */
   function ensureCdpIdentity(entry) {

@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.12] - 2027-01-03
+
+### Improved
+
+- Upgraded built-in browser compatibility for Google and Gemini sign-in flows: switches to a desktop Firefox User-Agent and strips `Sec-CH-UA*` headers on Google auth domains, aligns main-world `navigator` signals via a zero-IPC sandboxed preload script (removing conflicting `userAgentData` and `window.chrome`), disables incomplete `FedCm`, and avoids mutating User-Agent inside `will-redirect`; automatically restores Edge identity and AI controls upon returning to normal pages such as `gemini.google.com/app`.
+
 ## [0.45.11] - 2027-01-03
 
 ### Fixed

@@ -147,30 +147,48 @@ export function isNavigationAbortedError(error) {
   return /\bERR_ABORTED\b|\(-3\)/.test(String(error.message || error));
 }
 
-const AUTH_SENSITIVE_HOSTS = new Set([
+const GOOGLE_AUTH_HOSTS = new Set([
   'accounts.google.com',
   'accounts.youtube.com',
   'myaccount.google.com',
   'gds.google.com',
   'consent.google.com',
+  'ogs.google.com'
+]);
+
+const OTHER_AUTH_SENSITIVE_HOSTS = new Set([
   'login.microsoftonline.com',
   'login.live.com',
   'appleid.apple.com',
   'idmsa.apple.com'
 ]);
 
-/** 判断 URL 是否为对调试器/自动化信号敏感的身份认证页（如 Google/Gemini/Microsoft/Apple 登录链路）。 */
-export function isAuthSensitiveUrl(rawUrl) {
+/** 判断 URL 是否属于 Google / Gemini 身份认证链路（需切换桌面 Firefox UA 并清除 Sec-CH-UA*）。 */
+export function isGoogleAuthUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return false;
   try {
     const u = new URL(s);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
-    if (AUTH_SENSITIVE_HOSTS.has(host)) return true;
+    if (GOOGLE_AUTH_HOSTS.has(host)) return true;
     if (host.endsWith('.accounts.google.com')) return true;
     if (host === 'gemini.google.com' && /^\/(?:app\/)?signin\b/i.test(u.pathname)) return true;
     return false;
+  } catch {
+    return false;
+  }
+}
+
+/** 判断 URL 是否为对调试器/自动化信号敏感的身份认证页（如 Google/Gemini/Microsoft/Apple 登录链路）。 */
+export function isAuthSensitiveUrl(rawUrl) {
+  if (isGoogleAuthUrl(rawUrl)) return true;
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return OTHER_AUTH_SENSITIVE_HOSTS.has(u.hostname.toLowerCase());
   } catch {
     return false;
   }

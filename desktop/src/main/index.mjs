@@ -8,7 +8,7 @@ import { setSnapshotRenderer } from './capture.mjs';
 // Windows 的「原生遮挡检测」会在窗口被别的窗口盖住时把页面判定为 hidden：
 // Chromium 随即停掉 requestAnimationFrame、把定时器节流到 ~1s，用户切回来就觉得“卡”。
 // 这里关掉遮挡检测与首帧可见性分发，窗口在后台也保持正常帧率（代价是后台也会画，可接受）。
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,WidgetInitVisibilityDispatch');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,WidgetInitVisibilityDispatch,FedCm');
 // 0.35.4：内置浏览器的 HTTP 缓存设上限（以前不设，用户机器上一个月涨到 380MB）。Chromium 会按 LRU 自动淘汰。
 app.commandLine.appendSwitch('disk-cache-size', String(200 * 1024 * 1024));
 import path from 'node:path';

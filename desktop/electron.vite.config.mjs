@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 
@@ -22,6 +24,14 @@ export default defineConfig({
     build: { rollupOptions: { external: ['autocannon', 'electron-updater', 'better-sqlite3', 'electron', /^node:/] } }
   },
   preload: {
+    plugins: [{
+      name: 'fc-copy-browser-auth-preload',
+      closeBundle() {
+        const outDir = path.join(import.meta.dirname, 'out/preload');
+        mkdirSync(outDir, { recursive: true });
+        copyFileSync(path.join(import.meta.dirname, 'src/preload/browser-auth.cjs'), path.join(outDir, 'browser-auth.cjs'));
+      }
+    }],
     build: { rollupOptions: { external: ['electron'] } }
   },
   renderer: {
