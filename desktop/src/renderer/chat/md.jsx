@@ -95,12 +95,11 @@ export function AssistantMarkdown({ text }) {
       announce(t('复制失败'));
     }
   };
-  return <>
-    {/* 0.42.3：包一层 relative——下面的 sr-only 状态条是 position:absolute，它按静态位置（消息末尾）定位；
-        没有定位祖先时它会以 .app-root 为包含块、跑到内容最底下去，把整个文档的 scrollHeight 撑高 → 整页可滑动。 */}
-    <div className="md text-sm relative" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+  return <div className="relative">
+    {/* 0.42.3：外层 relative 同时包裹 .md 与 .sr-only，防止 absolute 状态条以 .app-root 为包含块撑高整页 */}
+    <div className="md text-sm" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
     <span role="status" className="sr-only">
       {announcement && <span key={announcement.id}>{announcement.message}</span>}
     </span>
-  </>;
+  </div>;
 }

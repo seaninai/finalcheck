@@ -36,7 +36,7 @@ export default function EmptyState({ y, demoBusy, setDemoBusy, setMessages, setI
 
   return (
     <div className="fc-scroll-pane flex-1 min-h-0 overflow-y-auto px-6">
-      <div className="min-h-full flex flex-col items-center justify-center py-10">
+      <div className="fc-chat-col min-h-full flex flex-col items-center justify-center py-10">
         <LogoMark size={52} className="mb-5 drop-shadow-[0_8px_24px_rgba(0,0,0,0.35)] animate-[fadeIn_.4s_ease]" />
         <div className="text-[28px] font-semibold tracking-[-0.01em] text-ink mb-2">Final<span className="text-mute">Check</span></div>
         <p className="text-[13px] text-mute mb-9">{t('体检 · 渗透 · 下载闸 · 工作流 —— 选一个，或直接说')}</p>

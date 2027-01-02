@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.9] - 2027-01-02
+
+### Added
+
+- Added real-time and final token generation speed (`tok/s`) alongside context usage percentage in the composer footer bar: streams live estimates after first output token, calibrates against gateway completion usage at stream end, shows tokens/elapsed/TTFT on hover, isolates state per session, and auto-hides in narrow widths.
+- Added a subtle one-click copy button with brief checkmark feedback below finished assistant replies.
+
+### Improved
+
+- Narrowed and centered the chat reading column, composer, empty state, status banners, and first-run card to a balanced `800px` measure (falling back to `100%` width in the compact Computer Use mini-window), paired with refined composer/bubble glass styling, lighter header framing, and sleek 6px scrollbars.
+
+### Fixed
+
+- Fixed async race conditions on rapid session switching and prevented queue restoration notices, `/compact`, and Steer completion callbacks from leaking into a newly selected session.
+- Fixed permission and context popovers not closing on outside clicks, hardened Chinese IME composition guards (`keyCode 229`), preserved composer drafts when canceling historical message edits, and corrected the concurrent chat-running error message.
+- Fixed Markdown screen-reader status container positioning and added unmount cleanup for sync debounce timers and auto-scroll animation frames.
+
 ## [0.45.8] - 2027-01-02
 
 ### Fixed

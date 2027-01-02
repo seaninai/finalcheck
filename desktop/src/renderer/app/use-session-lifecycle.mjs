@@ -70,6 +70,7 @@ export function useSessionLifecycle({
             if ((prev[s.id] || []).length) return prev;
             return { ...prev, [s.id]: restored.map((it) => ({ ...it, hold: true })) };
           });
+          if (activeIdRef.current !== s.id) return;
           setMessages((prev) => [...prev, { role: 'notice', content: t('已恢复 {n} 条排队消息为「待发送」：点「发送」才会发出', { n: restored.length }) }]);
         }
       }

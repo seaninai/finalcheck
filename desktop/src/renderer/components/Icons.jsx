@@ -60,6 +60,15 @@ export function ContextRing({ percent = 0 }) {
   );
 }
 
+// 生成速度（tok/s）：细线条闪电图标
+export function IconSpeed({ size = 13, className = '' }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2Z" />
+    </svg>
+  );
+}
+
 export function IconCopy() {  return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <rect x="9" y="9" width="11" height="11" rx="2" />

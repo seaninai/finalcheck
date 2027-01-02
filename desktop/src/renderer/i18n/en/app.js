@@ -151,6 +151,14 @@ export const EN_APP = {
   '下一轮构成（按估算）': 'Next request breakdown (estimated)',
   '—（网关未返回缓存字段）': '— (gateway returned no cache field)',
   '估算口径：CJK 1 字≈1 token、4 字符≈1 token；上下文上限在模型设置里改。': 'Estimate: 1 CJK char ≈ 1 token, 4 chars ≈ 1 token. Change the context limit in model settings.',
+  '{label}：{speed}': '{label}: {speed}',
+  '生成速度（实时估算）': 'Generation speed (live estimate)',
+  '生成速度（估算）': 'Generation speed (estimated)',
+  '生成速度（实测）': 'Generation speed (measured)',
+  '输出 {n} tokens': 'Output {n} tokens',
+  '耗时 {d}': 'Elapsed {d}',
+  '首字 {d}': 'TTFT {d}',
+  '这个会话还在运行，请等待结束或先停止后再发送': 'This session is still running. Wait for it to finish or stop it before sending.',
 
   // 模型 / 供应商菜单
   '未配置模型': 'No model configured',

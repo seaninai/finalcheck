@@ -23,6 +23,7 @@ import { LIGHTBOX_EVENT } from './lib/lightbox.mjs';
 // 0.41.3：发送闸门（只有图片也能发） + 上下文用量按会话缓存（切会话立刻有值）的纯函数
 import { hasSendableContent, composeFinalText } from './lib/send-gate.mjs';
 import { getCtxStats, putCtxStats, dropCtxStats, ctxRefreshDelay } from './lib/ctx-stats-cache.mjs';
+import { getTokenSpeed, dropTokenSpeed } from './lib/token-speed.mjs';
 // 双语：t() 在英文模式查词典、中文模式原样返回；useLanguage() 只负责切换语言时触发重渲染
 import { t } from './i18n/core.mjs';
 import { useLanguage } from './i18n/index.jsx';
@@ -205,6 +206,11 @@ export default function App() {
   const writeCtxStats = useCallback((sessionId, stats) => {
     setCtxStatsBySession((map) => putCtxStats(map, sessionId, stats));
   }, []);
+  const [tokenSpeedBySession, setTokenSpeedBySession] = useState({});
+  const tokenSpeed = useMemo(() => getTokenSpeed(tokenSpeedBySession, activeId), [tokenSpeedBySession, activeId]);
+  useEffect(() => {
+    if (activeId == null) setTokenSpeedBySession((map) => dropTokenSpeed(map, null));
+  }, [activeId]);
   const [attachments, setAttachments] = useState([]); // [{path,name,size,preview}]
   // 点评：先攒在输入框上方（带各自的截图附件），最后和正文一起发；按会话分开存，切会话不串。
   const [commentsBySession, setCommentsBySession] = useState({});
@@ -361,7 +367,10 @@ export default function App() {
     pin();
     setShowJump(false);
   };
-  useEffect(autoScroll, [messages, askCards]);
+  useEffect(() => {
+    autoScroll();
+    return () => cancelAnimationFrame(followRafRef.current);
+  }, [messages, askCards]);
 
   const pushNotice = (content, kind = null) => {
     const text = String(content || '').trim();
@@ -453,8 +462,10 @@ export default function App() {
   };
   switchProjectRef.current = switchProject;
 
+  const openSeqRef = useRef(0);
   const openSession = async (id, projectId = null, { stayOnCurrent = false } = {}) => {
     if (!y || (stayOnCurrent && (activeIdRef.current !== id || pageRef.current !== 'chat'))) return;
+    const seq = stayOnCurrent ? openSeqRef.current : ++openSeqRef.current;
     if (id != null && String(splitIdRef.current) === String(id)) setSplitId(null);
     if (!shouldReloadSessionFromDisk({
       activeId: activeIdRef.current, sessionId: id,
@@ -483,9 +494,11 @@ export default function App() {
       let s = unwrapIpc(await diskFirst);
       // 有回合在跑：在快照之后重读存档
       if (queriedRun) s = unwrapIpc(await y.sessions.open(id));
+      if (!stayOnCurrent && openSeqRef.current !== seq) return;
       if (stayOnCurrent && (activeIdRef.current !== id || pageRef.current !== 'chat')) return;
       await hydrateOpenedSession(s, id, projectId);
     } catch (e) {
+      if (!stayOnCurrent && openSeqRef.current !== seq) return;
       setMessages((prev) => [...prev, { role: 'notice', content: t('打开会话失败：{msg}', { msg: e?.message || e }) }]);
       refreshSessions(projectId || activeProjectIdRef.current);
     }
@@ -529,6 +542,7 @@ export default function App() {
     setPanelOwner((cur) => (String(cur) === String(s.id) ? null : cur));
     if (splitIdRef.current === s.id) setSplitId(null);
     setCtxStatsBySession((map) => dropCtxStats(map, s.id));
+    setTokenSpeedBySession((map) => dropTokenSpeed(map, s.id));
     const wasActive = activeIdRef.current === s.id;
     if (wasActive) resetDraftState();
     await y.browserPanelClose?.(s.id, true);
@@ -684,7 +698,7 @@ export default function App() {
       dispatchAgentEventRest({
         p, sid, ev, activeIdRef, runsRef, inflightRef, ownRunIdsRef, compactionRef,
         stoppingRef, stoppedRef, openSessionRef, attachRemoteRunRef, settleReattachedRunRef,
-        setRunningIds, setStoppingIds, setCompaction, setPlanModes, setMessages, pushNoticeRef
+        setRunningIds, setStoppingIds, setCompaction, setPlanModes, setMessages, setTokenSpeedBySession, pushNoticeRef
       });
     });
   }, [y, writeCtxStats]);
@@ -963,15 +977,16 @@ export default function App() {
     setRunningIds((prev) => ({ ...prev, [sid]: true }));
     try {
       const r = await y.compactSession(sid);
+      if (activeIdRef.current !== sid) return;
       if (r?.cancelled) mark({ kind: 'compact-end', scope: 'manual', cancelled: true });
       else if (r?.error) mark({ kind: 'compact-end', scope: 'manual', error: r.reason || r.error });
       else {
         compactionRef.current = COMPACTION_IDLE;
         setCompaction(COMPACTION_IDLE);
-        await openSession(sid);
+        await openSession(sid, null, { stayOnCurrent: true });
       }
     } catch (e) {
-      mark({ kind: 'compact-end', scope: 'manual', error: e?.message || String(e) });
+      if (activeIdRef.current === sid) mark({ kind: 'compact-end', scope: 'manual', error: e?.message || String(e) });
     } finally {
       setCompacting(false);
       setMenu(null);
@@ -1352,7 +1367,7 @@ export default function App() {
               onTogglePlan={() => setPlanModes((m) => { const k = activeId || '__draft__'; return { ...m, [k]: !m[k] }; })}
               steering={!!steeringIds[activeId]}
               approval={approval} approvalSessionTitle={approvalSessionTitle} queueItems={queueItems} menu={menu} providerMenu={providerMenu}
-              permMode={permMode} ctxStats={ctxStats} skills={skills} cfg={cfg} sessCfg={sessCfg}
+              permMode={permMode} ctxStats={ctxStats} tokenSpeed={tokenSpeed} skills={skills} cfg={cfg} sessCfg={sessCfg}
               effortPos={effortPos} activeId={activeId} slashIndex={slashIndex} setSlashIndex={setSlashIndex}
               onNotice={pushNotice}
               inputRef={inputRef} modelMenuRef={modelMenuRef}

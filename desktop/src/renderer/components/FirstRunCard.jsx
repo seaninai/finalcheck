@@ -55,7 +55,7 @@ export default function FirstRunCard({ y, cfg, onSaved, onSkip }) {
   };
 
   return (
-    <div className="glass-card max-w-3xl mx-auto rounded-2xl border border-gold/30 px-5 py-4">
+    <div className="glass-card fc-chat-col rounded-2xl border border-gold/30 px-5 py-4">
       <div className="flex items-start gap-3">
         <span className="mt-0.5 h-9 w-9 rounded-xl bg-gold/10 border border-gold/35 flex items-center justify-center text-goldSoft shrink-0">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">

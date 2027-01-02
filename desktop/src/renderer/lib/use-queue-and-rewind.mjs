@@ -100,7 +100,10 @@ export function useQueueAndRewind({
   // Steer：排队项立刻作为「用户消息」上屏 → 中断当前回合 → 用同一条消息重开一个回合。
   const steerQueueItem = async (item) => {
     const sid = activeIdRef.current ?? activeId;
-    const note = (content) => setMessages((prev) => [...prev, { role: 'notice', content }]);
+    const note = (content) => {
+      if (activeIdRef.current !== sid) return;
+      setMessages((prev) => [...prev, { role: 'notice', content }]);
+    };
     if (!sid || !item) return;
     if (steerRef.current.has(sid)) return;
     if (stoppingRef.current.has(sid)) return;
@@ -118,10 +121,7 @@ export function useQueueAndRewind({
         note(t('旧回合没有及时停止，这条消息已保留在对话里；等它停下来后请手动重发'));
         return;
       }
-      if (activeIdRef.current !== sid) {
-        note(t('会话已切换，这条 Steer 消息没有发送（已从排队区移除）'));
-        return;
-      }
+      if (activeIdRef.current !== sid) return;
       const p = sendRef.current?.({ text: item.text || '', pasted: item.pasted || [], previews: item.previews || [] });
       if (p?.catch) p.catch(() => {});
     } catch (e) {
@@ -134,7 +134,7 @@ export function useQueueAndRewind({
 
   // 编辑历史用户消息：回填输入框；发送时先把会话回退到该条之前
   const startEdit = (index, text, keepTurns, files = []) => {
-    setEditing({ index, keepTurns, prevAttachments: attachments, prevPasted: pastedBlocks });
+    setEditing({ index, keepTurns, prevInput: input, prevAttachments: attachments, prevPasted: pastedBlocks });
     if (activeId && y?.checkpointPlan) {
       const sid = activeId;
       y.checkpointPlan(sid, keepTurns).then((plan) => {
@@ -181,17 +181,17 @@ export function useQueueAndRewind({
   const cancelEdit = () => {
     setAttachments(editing?.prevAttachments || []);
     setPastedBlocks(editing?.prevPasted || []);
+    setInput(editing?.prevInput || '');
     setEditing(null);
-    setInput('');
   };
 
   // 消息区的「编辑并从这条重开」：粘贴块也要一起回填（先回填正文与附件，再放粘贴块）
   const editMessage = (index, text, keepTurns, files, pasted) => {
-    if (pasted) {
-      startEdit(index, text, keepTurns, files);
+    startEdit(index, text, keepTurns, files);
+    if (pasted?.length) {
       setPastedBlocks(pasted.map((x) => ({ id: nextPasteId(), text: x, lines: countLines(x), expanded: false })));
     } else {
-      startEdit(index, text, keepTurns, files);
+      setPastedBlocks([]);
     }
   };
 

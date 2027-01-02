@@ -6,6 +6,27 @@ export const REASONING_LOOP_CAP = 80000;    // 思考流硬帽（兜底）：80k
 export const REASONING_DUP_CHECK = 800;     // 每新增这么多字扫一次（避免每块都跑 indexOf）
 export const ARGS_LOOP_CAP = 100000;        // 单轮工具参数总量帽：正常 write 大文件也远够不着，读到这基本是参数复读
 
+const SPEED_THROTTLE_MS = 250;
+const SPEED_MIN_ELAPSED_MS = 150;
+
+const isCjkCode = (c) =>
+  (c >= 0x2e80 && c <= 0x303f) ||
+  (c >= 0x3040 && c <= 0x30ff) ||
+  (c >= 0x3400 && c <= 0x4dbf) ||
+  (c >= 0x4e00 && c <= 0x9fff) ||
+  (c >= 0xf900 && c <= 0xfaff) ||
+  (c >= 0xff00 && c <= 0xffef) ||
+  (c >= 0xac00 && c <= 0xd7af);
+
+/** 轻量流式 token 估算：CJK 字符 1 字≈1 token，其余 4 字符≈1 token。 */
+export function estimateStreamTokens(text) {
+  const s = String(text ?? '');
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) if (isCjkCode(s.charCodeAt(i))) cjk++;
+  return cjk + Math.ceil((s.length - cjk) / 4);
+}
+
 /**
  * 合并一条流式 tool_calls delta 到 toolCalls。
  * 归属规则：id 相同 → 同一条；否则看同一 index 的最近一条；出现新 id、或已有 name 又出现新 name
@@ -77,6 +98,47 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
   const act = { toolSeen: false, lastTool: '', lastChars: 0, lastAt: 0, contentSeen: false };
   const emitActivity = (label, extra = {}) => {
     try { onEvent?.({ kind: 'activity', label, ...extra }); } catch { /* 观测回调失败不影响流 */ }
+  };
+  const streamStartAt = Date.now();
+  let firstOutputAt = 0;
+  let lastSpeedEmitAt = 0;
+  const emitTokenSpeed = (payload) => {
+    try { onEvent?.({ kind: 'token-speed', ...payload }); } catch { /* 观测回调失败不影响流 */ }
+  };
+  const estimateOutputTokens = (r, c, tcs) => {
+    let args = '';
+    for (const tc of tcs || []) args += String(tc?.function?.arguments || '');
+    return estimateStreamTokens(`${r || ''}${c || ''}${args}`);
+  };
+  const noteOutputDelta = () => {
+    try {
+      const now = Date.now();
+      if (!firstOutputAt) firstOutputAt = now;
+      const genMs = now - firstOutputAt;
+      if (genMs < SPEED_MIN_ELAPSED_MS || now - lastSpeedEmitAt < SPEED_THROTTLE_MS) return;
+      const outputTokens = estimateOutputTokens(reasoning, content, toolCalls);
+      if (outputTokens <= 0) return;
+      lastSpeedEmitAt = now;
+      const tokPerSec = Math.round((outputTokens * 10000) / genMs) / 10;
+      const ttftMs = Math.max(0, firstOutputAt - streamStartAt);
+      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs: genMs, ttftMs, live: true, estimated: true });
+    } catch { /* 速度采样失败不影响流 */ }
+  };
+  const emitFinalTokenSpeed = (finalUsage, finalReasoning, finalContent, finalToolCalls) => {
+    try {
+      const exactRaw = finalUsage?.completion_tokens ?? finalUsage?.output_tokens;
+      const exactTokens = exactRaw == null ? NaN : Number(exactRaw);
+      const hasExactUsage = Number.isFinite(exactTokens) && exactTokens > 0;
+      const outputTokens = hasExactUsage
+        ? Math.round(exactTokens)
+        : estimateOutputTokens(finalReasoning, finalContent, finalToolCalls);
+      if (outputTokens <= 0) return;
+      const now = Date.now();
+      const genMs = Math.max(50, now - (firstOutputAt || streamStartAt));
+      const ttftMs = firstOutputAt ? Math.max(0, firstOutputAt - streamStartAt) : 0;
+      const tokPerSec = Math.round((outputTokens * 10000) / genMs) / 10;
+      emitTokenSpeed({ tokPerSec, outputTokens, elapsedMs: genMs, ttftMs, live: false, estimated: !hasExactUsage });
+    } catch { /* 终态速度采样失败不影响流 */ }
   };
   const toolArgsTotal = () => toolCalls.reduce((n, tc) => n + String(tc?.function?.arguments || '').length, 0);
   const toolNameOf = () => {
@@ -166,6 +228,7 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
       ctl?.abort();
     }
     if (sawToolDelta) { chunkProgress = true; noteToolDelta(); }
+    if (think || d.content || sawToolDelta) noteOutputDelta();
   };
   try {
     for (;;) {
@@ -203,9 +266,9 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
     const tail = content.slice(-200);
     if (tail.length >= 50 && countOverlapping(content, tail) >= 4) repetitive = true;
   }
-  if (aborted) return { content, reasoning, toolCalls: [], raw, aborted: true, usage, finishReason };
-  if (repetitive) return { content, reasoning, toolCalls: [], raw, repetitive: true, usage, finishReason };
-  if (longThink) return { content, reasoning, toolCalls: [], raw, longThink: true, usage, finishReason };
+  if (aborted) { emitFinalTokenSpeed(usage, reasoning, content, toolCalls); return { content, reasoning, toolCalls: [], raw, aborted: true, usage, finishReason }; }
+  if (repetitive) { emitFinalTokenSpeed(usage, reasoning, content, toolCalls); return { content, reasoning, toolCalls: [], raw, repetitive: true, usage, finishReason }; }
+  if (longThink) { emitFinalTokenSpeed(usage, reasoning, content, toolCalls); return { content, reasoning, toolCalls: [], raw, longThink: true, usage, finishReason }; }
   // 非标准网关返回裸 JSON（无视 stream）时兜底解析
   let out = { content, reasoning, toolCalls: toolCalls.filter(Boolean), raw, usage, finishReason };
   if (!out.content && !out.toolCalls.length) {
@@ -220,6 +283,7 @@ export async function consumeStream(res, onToken, onEvent, ctl, onChunk = null) 
       if (msg?.tool_calls?.length) out.toolCalls = msg.tool_calls;
     } catch { /* 非 JSON 保持空 */ }
   }
+  emitFinalTokenSpeed(out.usage, out.reasoning, out.content, out.toolCalls);
   return out;
 }
 

@@ -58,6 +58,8 @@ export function useAppShortcuts({
       if (menu === 'model' && modelMenuRef.current && !modelMenuRef.current.contains(e.target)) {
         setMenu(null);
         setProviderMenu(false);
+      } else if ((menu === 'perm' || menu === 'context') && !e.target?.closest?.('[data-composer-menu]')) {
+        setMenu(null);
       }
       if (rowMenu && rowMenuRef.current && !rowMenuRef.current.contains(e.target)) {
         setRowMenu(null);

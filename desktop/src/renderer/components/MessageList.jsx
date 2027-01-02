@@ -21,6 +21,31 @@ import { TodoPanel, TodoHistoryRow } from './TodoCard.jsx';
 import BgTasksPanel from './BgTasksPanel.jsx';
 import { useFlag } from '../lib/flag-store.mjs';
 
+// AI 回答底部低干扰复制按钮：点后短暂显示 ✓，卸载时清理定时器
+function CopyReplyButton({ text, onCopy }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  return (
+    <button
+      type="button"
+      data-testid="assistant-copy-btn"
+      title={copied ? t('已复制') : t('复制')}
+      aria-label={copied ? t('已复制') : t('复制')}
+      onClick={() => {
+        onCopy?.(text);
+        setCopied(true);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 1500);
+      }}
+      className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50">
+      {copied ? (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-jade"><path d="M20 6 9 17l-5-5" /></svg>
+      ) : <IconCopy />}
+    </button>
+  );
+}
+
 // 技能 chip：金色符号 + 名称，细底无边框（不是药丸）；title 只在 hover 时暴露 playbook id
 function SkillChips({ skills }) {
   if (!skills?.length) return null;
@@ -310,10 +335,10 @@ function MessageList({
     <div className="flex-1 min-h-0 flex" data-testid="message-host">
       {/* 消息滚动列：验收单浮层 absolute 覆盖在本列内，不占布局宽度 */}
       <div className="relative min-w-0 flex-1">
-      <div ref={scrollRef} data-testid="message-scroll" className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-5 py-4"
+      <div ref={scrollRef} data-testid="message-scroll" className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-5 pt-4 pb-6"
         onScroll={handleScroll}>
-        {/* 全宽文档式排版：消息/输入区同宽（≥90% 容器宽） */}
-        <div className="w-full max-w-[96%] mx-auto space-y-4">
+        {/* 优雅居中聊天列：宽屏收窄至 800px，CU 迷你窗自动回落 100% */}
+        <div className="fc-chat-col space-y-5">
           {renderFrom > 0 && (
             <div className="flex justify-center">
               <button type="button" data-testid="show-older" onClick={() => setOlderShown((n) => n + PHONE_WINDOW)}
@@ -391,7 +416,7 @@ function MessageList({
                     <span className="badge bg-gold/20 text-goldSoft border border-gold/50">Steer</span>
                     <span className="text-[10px] text-mute/60">{t('已注入当前回合')}</span>
                   </div>
-                  <div className="max-w-[75%] whitespace-pre-wrap break-words rounded-2xl rounded-bl-md border border-gold/25 bg-gold/[0.06] px-3.5 py-2 text-sm leading-relaxed text-ink/90">
+                  <div className="max-w-[82%] whitespace-pre-wrap break-words rounded-[16px] rounded-bl-[6px] border border-gold/25 bg-gold/[0.06] px-3.5 py-2.5 text-[14px] leading-[1.65] text-ink/90">
                     {m.content}
                   </div>
                 </div>
@@ -401,7 +426,7 @@ function MessageList({
               <div key={mk} data-midx={i} className={`group flex flex-col items-end ${i >= shown.length - 2 ? 'fc-msg-in' : ''}`}>
                 {/* 0.41.3：只有图片（没打字）的消息——没有正文就不画空气泡，只展示附件（以前玻璃气泡里是空的） */}
                 {(u.text || m.pasted?.length || wf || hasSkills) ? (
-                <div className={`glass-bubble max-w-[75%] rounded-2xl rounded-br-md px-3.5 py-2 text-sm break-words leading-relaxed ${wf || m.pasted?.length || hasSkills ? '' : 'whitespace-pre-wrap'}`}>
+                <div className={`glass-bubble max-w-[82%] rounded-[16px] rounded-br-[6px] px-4 py-2.5 text-[14px] break-words leading-[1.65] ${wf || m.pasted?.length || hasSkills ? '' : 'whitespace-pre-wrap'}`}>
                   {m.pasted?.length ? (
                     <div className="min-w-0">
                       {m.typed ? (typedSk.skills.length ? (
@@ -439,10 +464,10 @@ function MessageList({
                   {wf ? (
                     <button title={openWorkflowRaw === i ? t('收起原始指令') : t('查看原始指令')}
                       onClick={() => setOpenWorkflowRaw((v) => (v === i ? null : i))}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconChevron /></button>
+                      className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconChevron /></button>
                   ) : null}
                   <button title={t('复制')} onClick={() => y?.copyText?.(restoreText)}
-                    className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconCopy /></button>
+                    className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconCopy /></button>
                   {allowEdit ? (
                     <button title={t('编辑并从这条重开')}
                       onClick={() => {
@@ -453,18 +478,18 @@ function MessageList({
                           onEditMessage(i, restoreText, keepTurns, u.files, null);
                         }
                       }}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconEdit /></button>
+                      className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconEdit /></button>
                   ) : null}
                   {onRewindFiles ? (
                     <button title={t('恢复文件到这条消息之前')} onClick={() => onRewindFiles(keepTurns)}
-                      className="p-1.5 rounded-md text-mute/55 hover:text-goldSoft hover:bg-lift/5 transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconRewind /></button>
+                      className="p-1 rounded-md text-mute/45 hover:text-ink hover:bg-lift/[0.06] transition-[color,background-color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gold/50"><IconRewind /></button>
                   ) : null}
                 </div>
               </div>
             );
           })() : (
             /* AI 回答去气泡：无底色卡片，仅左侧金竖线（错误消息换红线）区分 */
-            <div key={mk} className={`w-full border-l-2 pl-4 transition-colors duration-200 cv-auto ${i >= shown.length - 2 ? 'fc-msg-in' : ''} ${m.error ? 'border-red-500/50' : m.interrupted ? 'border-gold/30' : 'border-lift/[0.07]'}`}>
+            <div key={mk} className={`w-full border-l-2 pl-4 transition-colors duration-200 cv-auto group py-0.5 text-[14px] ${i >= shown.length - 2 ? 'fc-msg-in' : ''} ${m.error ? 'border-red-500/50' : m.interrupted ? 'border-gold/30' : 'border-lift/[0.07]'}`}>
               <ProcessTimeline msg={m} sessionId={activeId} />
               {/* 验收单：最新一份钉在右上角面板；这里只在旧回合留一行只读摘要（同一份不渲染两次） */}
               {latestTodo?.index === i ? null : <TodoHistoryRow msg={m} />}
@@ -501,6 +526,11 @@ function MessageList({
               {/* 出错的回合也可能是「工作流跑完了、总结被打断」：trace 照样要渲染（否则卡片/证据全看不到） */}
               {!m.streaming && m.trace?.length > 0 && <TraceBlock trace={m.trace} only="cards" onRecover={(text) => onSendRecover(text)} onOpenStep={(s) => onOpenStep(s)} />}
               <ArtifactChips artifacts={collectArtifacts(m.trace)} activePath={artifactPath} onOpen={onOpenArtifact} />
+              {!m.streaming && m.content ? (
+                <div className="mt-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                  <CopyReplyButton text={m.content} onCopy={(txt) => y?.copyText?.(txt)} />
+                </div>
+              ) : null}
             </div>
           ));
           })}

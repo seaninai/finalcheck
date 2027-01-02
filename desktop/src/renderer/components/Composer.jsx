@@ -12,7 +12,8 @@ import {
   IMG_EXT_RE, previewFromPath, isLongPaste, countLines, fmtTokens, modelIdsOf, modelEntriesOf, EFFORTS, COMMANDS,
   nextPasteId, baseName, readBase64, fileToDataUrl, shrinkImageDataUrl, skillDescription, modelDisplayLabel, buildSlashItems, SKILL_GROUPS
 } from '../lib/app-helpers.mjs';
-import { IconPlus, IconPaste, IconTrash, IconEdit, IconShield, IconSend, IconCube, ContextRing } from './Icons.jsx';
+import { IconPlus, IconPaste, IconTrash, IconEdit, IconShield, IconSend, IconCube, ContextRing, IconSpeed } from './Icons.jsx';
+import { formatTokPerSec, buildTokenSpeedTooltip } from '../lib/token-speed.mjs';
 import { openLightbox } from '../lib/lightbox.mjs';
 
 // 输入框里的附件 chip：图片直接显示缩略图（无 preview 时按路径读），文件名 + 移除
@@ -78,7 +79,7 @@ function IconPlanMode() {
 export default function Composer({
   y, input, setInput, attachments, setAttachments, pastedBlocks, setPastedBlocks, editing, dragging, busy, stopping, steering, compacting,
   comments = [], onRemoveComment = null,
-  approval, approvalSessionTitle = '', queueItems, menu, providerMenu, permMode, ctxStats, skills, cfg, sessCfg, effortPos, activeId, onNotice,
+  approval, approvalSessionTitle = '', queueItems, menu, providerMenu, permMode, ctxStats, tokenSpeed = null, skills, cfg, sessCfg, effortPos, activeId, onNotice,
   slashIndex, setSlashIndex,
   inputRef, modelMenuRef,
   setDragging, setMenu, setProviderMenu, setEffortPos, setSessCfg, setCfg, setPermMode,
@@ -275,31 +276,37 @@ export default function Composer({
   const removePasted = (id) => setPastedBlocks((prev) => prev.filter((b) => b.id !== id));
 
   const onComposerKeyDown = (e) => {
+    const imeComposing = !!(e.nativeEvent?.isComposing || e.keyCode === 229 || e.key === 'Process');
     // 0.33.1：Shift+Tab 切换计划模式（Claude Code 同款快捷键）
     if (e.key === 'Tab' && e.shiftKey && onTogglePlan) { e.preventDefault(); onTogglePlan(); return; }
     if (mentionOpen) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex((v) => (v + 1) % mentionItems.length); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex((v) => (v - 1 + mentionItems.length) % mentionItems.length); return; }
-      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); chooseMention(mentionItems[Math.min(mentionIndex, mentionItems.length - 1)]); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !imeComposing) { e.preventDefault(); chooseMention(mentionItems[Math.min(mentionIndex, mentionItems.length - 1)]); return; }
       if (e.key === 'Escape') { e.preventDefault(); setMentionClosed(mentionQ); return; }
     }
     if (slashOpen && slashItems.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex((v) => (v + 1) % slashItems.length); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIndex((v) => (v - 1 + slashItems.length) % slashItems.length); return; }
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); chooseSlash(slashItems[Math.min(slashIndex, slashItems.length - 1)]); return; }
+      if (e.key === 'Enter' && !e.shiftKey && !imeComposing) { e.preventDefault(); chooseSlash(slashItems[Math.min(slashIndex, slashItems.length - 1)]); return; }
       if (e.key === 'Escape') { e.preventDefault(); setInput(''); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+    if (e.key === 'Enter' && !e.shiftKey && !imeComposing) { e.preventDefault(); send(); }
   };
 
   // 0.41.3：发送键 / 排队键的可用性：有文字、有粘贴块、有点评、**或者只有附件（图片）** 都算有内容。
   // 以前只数文字/粘贴/点评，只挂图片时发送键是灰的、点不动（用户实测：只有图片也要能发）。
   const ready = canSend({ input, pastedBlocks, comments, attachments });
+  const ctxPercent = ctxStats?.measured?.prompt
+    ? Math.min(100, (ctxStats.measured.prompt / ctxStats.window) * 100)
+    : (ctxStats?.percent || 0);
+  const hasCtxStats = !!ctxStats && (ctxStats.measured?.prompt != null || Number.isFinite(ctxStats.percent));
+  const speedText = formatTokPerSec(tokenSpeed?.tokPerSec);
 
   return (
     /* 输入区（与消息区同宽） */
     <div className="shrink-0 px-5 pb-3 pt-1">
-      <div className="w-full max-w-[96%] mx-auto">
+      <div className="fc-chat-col">
         {/* 权限确认条：agent 请求执行敏感操作（run_command）时弹出，三选一回传主进程 */}
         {approval && (
           <div data-testid="approval-bar"
@@ -480,7 +487,7 @@ export default function Composer({
               className="shrink-0 h-7 w-7 rounded-lg text-mute/70 hover:text-goldSoft hover:bg-lift/[0.06] transition-colors flex items-center justify-center">
               <IconPlus />
             </button>
-            <div className="relative fc-shrink-label">
+            <div className="relative fc-shrink-label" data-composer-menu="perm">
               <button onClick={() => setMenu(menu === 'perm' ? null : 'perm')}
                 title={permMode === 'full' ? t('完全权限（点击切换）') : t('标准审批（点击切换）')}
                 aria-label={permMode === 'full' ? t('完全权限') : t('标准审批')}
@@ -509,14 +516,19 @@ export default function Composer({
             ) : null}
 
             <div className="ml-auto flex items-center gap-1 fc-right-group">
-              <div className="relative">
+              <div className="relative" data-composer-menu="context">
                 <button
                   onMouseEnter={() => setMenu('context')}
                   onMouseLeave={() => setMenu((m) => (m === 'context' ? null : m))}
                   onClick={() => setMenu(menu === 'context' ? null : 'context')}
                   title={t('上下文使用情况')}
-                  className="p-1 rounded-full hover:bg-lift/5 transition-colors">
-                  <ContextRing percent={ctxStats?.measured?.prompt ? Math.min(100, (ctxStats.measured.prompt / ctxStats.window) * 100) : (ctxStats?.percent || 0)} />
+                  className="inline-flex items-center gap-1 p-1 rounded-full hover:bg-lift/5 transition-colors whitespace-nowrap">
+                  <ContextRing percent={ctxPercent} />
+                  {hasCtxStats ? (
+                    <span className="fc-hide-narrow text-[11px] font-mono tabular-nums text-mute/65">
+                      {ctxPercent.toFixed(1)}%
+                    </span>
+                  ) : null}
                 </button>
                 {menu === 'context' && (
                   <div onMouseEnter={() => setMenu('context')} onMouseLeave={() => setMenu((m) => (m === 'context' ? null : m))}
@@ -583,6 +595,16 @@ export default function Composer({
                   </div>
                 )}
               </div>
+              {speedText ? (
+                <span
+                  data-testid="token-speed"
+                  title={buildTokenSpeedTooltip(tokenSpeed, t)}
+                  className={`fc-hide-narrow inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap select-none ${tokenSpeed?.live ? 'text-goldSoft/90' : 'text-mute/70'}`}
+                >
+                  <IconSpeed />
+                  <span>{speedText}</span>
+                </span>
+              ) : null}
               <div className="relative" ref={modelMenuRef}>
                 {/* 模型入口：默认显示「模型名 + 思考强度」；只有输入框窄到装不下名字时，
                     才整块缩成一个立方体图标（见 styles.css 的 fc-model-full / fc-model-icon 容器查询）。

@@ -208,7 +208,7 @@ export function useRemoteSync({
         void openSessionRef.current?.(sid);
       }
     };
-    return y.onSync((p) => {
+    const unsub = y.onSync((p) => {
       if (!p || isOwnSync(p, me)) return;
       if (p.scope === 'queue') {
         const sid = String(p.sessionId || '');
@@ -229,6 +229,11 @@ export function useRemoteSync({
       if (p.sessionId) pend.sessions.add(String(p.sessionId));
       if (!pend.timer) pend.timer = window.setTimeout(() => { void flush(); }, 250);
     });
+    return () => {
+      unsub?.();
+      const pend = syncPendingRef.current;
+      if (pend.timer) { clearTimeout(pend.timer); pend.timer = null; }
+    };
   }, [y]);
 
   useEffect(() => {
