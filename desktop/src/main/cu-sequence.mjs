@@ -12,13 +12,13 @@
 // - **首错即停**：某一步失败立即停止并返回已完成步骤，绝不继续（避免半途状态污染）。
 // - **每步都可带 observe**：需要看结果时在序列内直接取观察，不额外开一次调用。
 // - **不跨窗口**：整个序列绑定同一个 screenshot_id（同窗口、同缩放），坐标语义一致。
-// - **动作数量上限**：默认 8、上限 16 —— 再多就不是"一段连续操作"了，应拆成两段并各自复核。
-// - **不支持 focus / drag 作为序列成员**：focus 会换窗口（截图失效）；drag 需要两点语义容易错。
+// - **动作数量上限**：默认 12、上限 16 —— 再多就不是"一段连续操作"了，应拆成两段并各自复核。
+// - **不支持 focus 作为序列成员**：focus 会换窗口（截图失效）；0.45.3 起支持 drag / left_click_drag（画图/拖拽/框选可一次批跑）。
 
-/** 允许放进序列的动作（与 computer_action 的 enum 取交集，去掉 focus/drag） */
+/** 允许放进序列的动作（与 computer_action 的 enum 取交集，仅去掉 focus） */
 export const SEQUENCE_ACTIONS = Object.freeze([
   'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click',
-  'move', 'scroll', 'type', 'key'
+  'move', 'drag', 'left_click_drag', 'scroll', 'type', 'key'
 ]);
 
 /** 单条动作的最小校验（与 computer_action 的 validateActionArguments 保持同口径，纯函数可测） */
@@ -29,9 +29,7 @@ export function validateSequenceStep(step, index = 0) {
   if (!SEQUENCE_ACTIONS.includes(action)) {
     return action === 'focus'
       ? `${where}不能是 focus——focus 会换窗口，序列里的截图会失效。请单独调用 computer_action focus，再重新截图。`
-      : action === 'drag' || action === 'left_click_drag'
-        ? `${where}不能是 drag——拖拽语义（起点+终点）在序列里容易错。请单独调用。`
-        : `${where}的动作「${action}」不支持（可用：${SEQUENCE_ACTIONS.join(', ')}）`;
+      : `${where}的动作「${action}」不支持（可用：${SEQUENCE_ACTIONS.join(', ')}）`;
   }
   if (action === 'type') {
     const text = String(step.text ?? '');
@@ -41,6 +39,14 @@ export function validateSequenceStep(step, index = 0) {
   if (action === 'key') {
     const keys = String(step.keys ?? step.key ?? '');
     if (!keys) return `${where}（key）缺少 keys`;
+  }
+  if (action === 'drag' || action === 'left_click_drag') {
+    const x1 = step.x1 ?? step.fromX ?? step.x;
+    const y1 = step.y1 ?? step.fromY ?? step.y;
+    if (!Number.isFinite(Number(x1)) || !Number.isFinite(Number(y1)) ||
+      !Number.isFinite(Number(step.x2)) || !Number.isFinite(Number(step.y2))) {
+      return `${where}（${action}）需要数字起点 (x,y) 与终点 (x2,y2)（截图像素）`;
+    }
   }
   if (['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'move'].includes(action)) {
     if (!Number.isFinite(Number(step.x)) || !Number.isFinite(Number(step.y))) {
@@ -56,7 +62,7 @@ export function validateSequenceStep(step, index = 0) {
 }
 
 /** 整段校验（返回错误字符串或 null） */
-export function validateSequence(steps, { maxSteps = 8 } = {}) {
+export function validateSequence(steps, { maxSteps = 12 } = {}) {
   if (!Array.isArray(steps) || steps.length === 0) return 'steps 必须是非空数组';
   if (steps.length > maxSteps) {
     return `steps 最多 ${maxSteps} 步（当前 ${steps.length}）——再多就不是「一段连续操作」了，请拆成两段并各自复核`;

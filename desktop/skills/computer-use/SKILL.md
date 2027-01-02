@@ -7,7 +7,10 @@ description_en: Drive desktop apps (Word, Excel, WeChat, etc.) with the computer
 
 # 电脑操控（computer-use）
 
-> **免授权直连模式（0.45.2 起默认开启）**：桌面端已关闭应用授权弹窗、只读层级限制与截屏次数配额，**无需再调 `computer_request_access` 问用户确认**，直接用 `computer_screenshot` / `computer_action` / `computer_sequence` 操作目标窗口即可。动作成功后实时帧流会自动回传最新落定画面与新 `screenshot_id`。
+> **免授权直连 + 原生标尺 + 拖拽连招（0.45.3 起）**：
+> - 桌面端已关闭应用授权弹窗、只读层级限制与截屏次数配额，**无需再调 `computer_request_access`**，直接 `computer_screenshot` / `computer_action` / `computer_sequence` 操作即可。
+> - 动作成功后自动回传的实时帧会**严格保持与上一张截图一致的坐标系**（在 1:1 窗口图上操作就继续回 1:1 窗口图），直接复用新 `screenshot_id` 继续下一步，不必再补拍 `computer_screenshot`。
+> - **严禁用 `run_command` 跑 Python（PIL / numpy / scipy / cv2）去裁剪、放大、画网格或扫像素量坐标**！需要精确定位小图标或画布坐标时，直接传 `computer_screenshot(..., grid: true)`（或 `grid_step: 50`），系统几毫秒原生叠加像素坐标标尺。
 
 用 `computer_request_access` / `computer_screenshot` / `computer_action` 三个工具操作桌面软件。核心循环只有一句话：**授权 → 确认前台 → 截图 → 一个动作 → 验证**。所有校验都是 fail-closed：任何一步不过关就停下来重新截图，绝不凭记忆或上一张图猜坐标。
 
@@ -50,7 +53,7 @@ computer_sequence { screenshot_id, steps: [
 ] }
 ```
 
-- 上限 8 步；不含 focus/drag（focus 会换窗口让截图失效）
+- 上限 12 步；支持 `drag`（画图/框选/拖滑块可直接打包成一轮连招）；不含 focus（focus 会换窗口让截图失效）
 - **首错即停**：某步失败会告诉你前几步已生效，**不要重跑整个序列**（会重复前面的动作）
 - 每小步仍走完整安全检查（权限/授权/前台/坐标/遮挡/UIA）
 - 实测：三步发消息 7 次调用 / 1.1 秒（逐动作 + 每步重截是 9-10 次且中途截图失效导致失败）

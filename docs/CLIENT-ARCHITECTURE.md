@@ -481,6 +481,9 @@ const { runAudit } = await import(engineUrl('src/audit.mjs'));
 7. **全库巨石文件「保壳拆核」的静态契约陷阱**
    - 现象：全库 9 个 1,500+ 行文件拆到 1,500 行以下时，大量 `tests/*.test.mjs` 会用 `readFileSync` 对主壳源码做正则匹配（例如 `App.jsx` 的 `persistTheme` / `filter((it) => !it?.bgAuto)`、`ipc-agent.mjs` / `browser-use.mjs` 的契约锚点）。
    - 规则：拆子模块前先 `grep` 全库 `tests/` 对目标文件的静态断言；把真实活跃回调留在主壳、绝不改原有测试绕过；拆完用脚本校对主壳导出符号 100% 零增减（本次 9 文件 258/258 完全一致）。
+8. **窗口坐标系跳变 + Python PIL 量坐标死循环 + 连招禁 drag（0.45.3 真机画图 19 分钟 → 85 秒）**
+   - 现象：真机画图会话（`finalcheck.db`）耗时 1,155.7 s、调用 136 次工具，其中 47 次是模型拿到 `finalcheck-shots/desktop-*.jpg` 后写 Python PIL/numpy/scipy 裁图画网格量坐标、22 次 `view_image` 撞 24 张上限、23 次因动作后自动回传切回 `obs:screen (1560×878)` 破坏 `fast-window (1683×1032)` 坐标系而被迫重拍窗，加上 `computer_sequence` 禁 `drag` 导致画图必须逐笔往返。
+   - 根治：① `cu-tools.mjs` 的 `buildObserveArgs` 记住最近截图的 `window + hwnd + grid` 上下文，动作后自动回传严格保持 `fast-window`（叠加 `frameBridge.waitForSettleOnly()` 落定等待）；② `win-fast-capture.mjs` 内置 C# GDI 原生 `DrawCoordGrid`（`<5ms` 叠加坐标标尺，且不污染 ChangeGate 干净缓冲）；③ `cu-sequence.mjs` 放开 `drag` 并提上限至 12 步；④ `desktop-bypass.mjs` 直接拦截对 `finalcheck-shots` 桌面截图的脚本分析，引导走 `computer_screenshot(grid:true)`。真机 MS Paint E2E 验证：136 次 → 3 次调用、0 次 Python 脚本、0 次坐标系跳变、19 分钟 → 84.7 秒（提速 13.6×）。
 
 ## 5. 设计取舍一览
 

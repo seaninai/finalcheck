@@ -52,7 +52,7 @@ function makeEntry(overrides = {}) {
     line: 2,
     hash: '',
     reason: '测试用合成密钥，不是真实凭据',
-    expires: '2027-01-01',
+    expires: '2099-01-01',
     ...overrides,
   };
 }

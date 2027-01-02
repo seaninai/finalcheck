@@ -1095,6 +1095,7 @@ export function createAgentTools({ repoRoot, permissions, recordAudit = async ()
         region: r.region ?? null,
         windowRect: r.windowRect ?? null,
         windowSource: r.windowSource ?? null,
+        ...(r.grid ? { grid: r.grid } : {}),
         ...(r.targetHwnd ? { hwnd: r.targetHwnd } : {}),
         screenshot_id: canAct ? r.screenshotId : null,
         canAct,

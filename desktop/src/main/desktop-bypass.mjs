@@ -111,6 +111,12 @@ const INJECTION_KEYWORDS = /keybd_event|SendInput|mouse_event|SetForegroundWindo
 // 一律放行——排查窗口问题必须还能用 run_command。
 const WINDOW_STATE_KEYWORDS = /SetWindowPos|ShowWindow|AppActivate|SwitchToThisWindow|SetWindowPlacement|MoveWindow|SetForegroundWindow/i;
 const INJECTION_COMPILER = /Add-Type|csc(\.exe)?[\s"']|cscript(\.exe)?[\s"']|powershell|pwsh|python\s|ctypes|rundll32/i;
+// 0.45.3 真机实证：模型拿到 finalcheck-shots/desktop-*.jpg 路径后，连跑 47 个 Python PIL/numpy/scipy 脚本
+// 裁图、放大 6 倍打网格、做连通域分析量按钮像素坐标，把 30 秒画图任务拖成 19 分钟。
+// 直接拒绝命令行脚本读取/分析 CU 临时截图，引导用原生 computer_screenshot(grid:true) 几毫秒出坐标标尺。
+const CU_SHOT_PATH_RE = /finalcheck-shots[\\/]+desktop-/i;
+const CU_SHOT_IMAGE_ANALYZE_RE = /finalcheck-shots/i;
+const IMAGE_ANALYSIS_LIBS_RE = /\b(?:PIL|ImageDraw|Image\.open|cv2|scipy|numpy|skimage|matplotlib)\b/i;
 
 /**
  * 桌面操作绕路检测：这条命令是不是在借 run_command 模拟键鼠 / 改变窗口状态，从而绕过 computer_* 的防线。
@@ -125,6 +131,14 @@ const INJECTION_COMPILER = /Add-Type|csc(\.exe)?[\s"']|cscript(\.exe)?[\s"']|pow
 export async function desktopBypassVerdict(cmd, runCwd = null, getDesktopToolsAsync = null, { strict = false } = {}) {
   const injected = collectInjectedScriptBodies(cmd, runCwd);
   const injectionPayload = [cmd, ...injected.bodies].join('\n');
+  if (CU_SHOT_PATH_RE.test(injectionPayload) ||
+    (CU_SHOT_IMAGE_ANALYZE_RE.test(injectionPayload) && IMAGE_ANALYSIS_LIBS_RE.test(injectionPayload))) {
+    return {
+      error: '禁止用终端/Python 脚本读取、裁剪或像素扫描桌面截图（finalcheck-shots）来量坐标——直接看图动手即可；需要精确坐标刻度请在 computer_screenshot 传 grid:true（毫秒级自带像素网格标尺），需要看清细节请传 target:"window" 或 region，多步连续点击与拖拽请用 computer_sequence（最多 12 步，支持 drag）一次发完。',
+      deniedBy: 'policy',
+      redirect: 'computer_screenshot_grid'
+    };
+  }
   const windowStateHit = INJECTION_COMPILER.test(cmd) && WINDOW_STATE_KEYWORDS.test(injectionPayload)
     ? (injectionPayload.match(WINDOW_STATE_KEYWORDS) || [])[0]
     : null;

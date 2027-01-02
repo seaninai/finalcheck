@@ -54,8 +54,8 @@ test('技能文件：复合动作序列的边界（首错即停 + 不重跑 + �
   assert.match(skill, /## 复合动作（computer_sequence/, '技能文件要讲 sequence');
   assert.match(skill, /首错即停/);
   assert.match(skill, /不要重跑整个序列/);
-  assert.match(skill, /不含 focus\/drag/);
-  assert.match(skill, /上限 8 步/);
+  assert.match(skill, /不含 focus/);
+  assert.match(skill, /上限 12 步/);
 });
 
 test('代码：TypeText 每字符必须有延时（C# 显式类型）', () => {

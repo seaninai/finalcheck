@@ -229,18 +229,26 @@ export function getFrameStreamStats() { return frameBridge.getStats(); }
 // 输出图像尺寸 == region 尺寸，坐标 1:1 映射回屏幕（mapScreenshotPoint 的 region 分支）。
 // ⚠️ shot.bounds 必须保持全屏物理 bounds（原生层 captureBounds.Matches(PrimaryBounds()) 断言依赖它），
 // region 只存独立字段，绝不写进 bounds。0.29.7-beta 起窗口 rect 同样只存独立字段 windowRect。
-async function capture({ target = 'screen', windowTitle = '', maxWidth = 1560, region = null, hwnd = null, useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false } = {}) {
+function resolveGridStep(grid, gridStep) {
+  if (!grid && !(Number.isFinite(Number(gridStep)) && Number(gridStep) >= 40)) return 0;
+  const n = Number(gridStep);
+  if (Number.isFinite(n) && n >= 40) return Math.min(400, Math.round(n));
+  return 100;
+}
+
+async function capture({ target = 'screen', windowTitle = '', maxWidth = 1560, region = null, hwnd = null, useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false, grid = false, gridStep = 0 } = {}) {
+  const gs = resolveGridStep(grid, gridStep);
   if (target === 'window') {
     if (region) return { ok: false, error: 'region 只支持全屏截图（target 用默认的 screen）。' };
-    return captureWindowFrame({ windowTitle, hwnd });
+    return captureWindowFrame({ windowTitle, hwnd, waitForSettle, gridStep: gs });
   }
-  return captureScreenFrame({ maxWidth, region, useFrameStream, waitForSettle });
+  return captureScreenFrame({ maxWidth, region, useFrameStream, waitForSettle, gridStep: gs });
 }
 
 // ③ 现行 screen 捕获（screen 永远兜底：窗口模式的 ①② 不可用时也落到这里）。
 const isLiveStreamEnvEnabled = () => process.env.FC_CU_LIVE_STREAM !== '0';
 
-async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote = '', useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false } = {}) {
+async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote = '', useFrameStream = isLiveStreamEnvEnabled(), waitForSettle = false, gridStep = 0 } = {}) {
   const display = primaryDisplay();
   if (region) {
     const checked = normalizeRegion(region, display.bounds);
@@ -260,7 +268,32 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
   let sourceCount = 0;
   let frameStreamInfo = null;
 
-  if (!region && useFrameStream !== false && frameBridge.isRunning()) {
+  if (gridStep > 0 && canUseWinFastCap()) {
+    try {
+      let settleInfo = null;
+      if (waitForSettle && frameBridge.isRunning()) {
+        settleInfo = await frameBridge.waitForSettleOnly();
+      }
+      const grabBounds = region
+        ? { x: display.bounds.x + region.x, y: display.bounds.y + region.y, width: region.width, height: region.height }
+        : display.bounds;
+      const grabW = region ? region.width : requestedSize.width;
+      const grabH = region ? region.height : requestedSize.height;
+      const fastGrid = await winFastCap.grab({ bounds: grabBounds, width: grabW, height: grabH, forceEncode: true, gridStep });
+      if (fastGrid?.jpegBuf?.length) {
+        buf = fastGrid.jpegBuf;
+        width = fastGrid.width;
+        height = fastGrid.height;
+        sourceMeta = { id: `screen:${display.id}:grid`, name: 'Primary Screen (Grid)' };
+        sourceCount = 1;
+        if (settleInfo) {
+          frameStreamInfo = { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: 'fast-grid' };
+        }
+      }
+    } catch { /* 网格快速捕获失败时回退常规路径 */ }
+  }
+
+  if (!buf && !region && useFrameStream !== false && frameBridge.isRunning()) {
     const hit = await frameBridge.readFreshFrame({ displayId: display.id, requestedSize, waitForSettle });
     if (hit) {
       image = hit.image;
@@ -362,7 +395,8 @@ async function captureScreenFrame({ maxWidth = 1560, region = null, fallbackNote
     sourceCount,
     foreground: brief(foreground),
     virtualScreen: after.virtualScreen ?? null,
-    note: fallbackNote || null,
+    grid: gridStep > 0 ? gridStep : null,
+    note: [fallbackNote, gridStep > 0 ? `已原生叠加 ${gridStep}px 像素坐标网格（直接按刻度坐标操作，无需写脚本量图）。` : ''].filter(Boolean).join(' ') || null,
     ...(frameStreamInfo ? { frameStream: frameStreamInfo } : {})
   };
 }
@@ -398,7 +432,7 @@ const captureWindowImage = createWindowCapture({
 //     ② winapp ui screenshot --hwnd（运行时探测，缺失即跳过）
 //     ③ captureScreenFrame（永远兜底；最小化直接走 ③ 并在 note 注明）
 // shot.bounds 语义不变（全屏物理 bounds）；windowRect 存独立字段（0.29.4 region 同款思路）。
-async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
+async function captureWindowFrame({ windowTitle = '', hwnd = null, waitForSettle = false, gridStep = 0 } = {}) {
   const display = primaryDisplay();
   const before = await desktopContext();
   if (!before.ok) return { ok: false, error: before.reason };
@@ -437,7 +471,11 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
   // 后台/被遮挡窗口仍走 WGC 窗口自身捕获以实现「透视」。
   if (target.iconic !== true && sameWindow(target, before.foreground) && canUseWinFastCap() && overlapBounds(rect, display.bounds)) {
     try {
-      const fastWin = await winFastCap.grab({ bounds: rect, width: rect.width, height: rect.height, forceEncode: true });
+      let settleInfo = null;
+      if (waitForSettle && frameBridge.isRunning()) {
+        settleInfo = await frameBridge.waitForSettleOnly();
+      }
+      const fastWin = await winFastCap.grab({ bounds: rect, width: rect.width, height: rect.height, forceEncode: true, gridStep });
       if (fastWin?.jpegBuf?.length) {
         const afterFast = await desktopContext();
         const fgFast = afterFast.foreground;
@@ -463,6 +501,9 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
           windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, imageWidth: fastWin.width, imageHeight: fastWin.height },
           region: null
         };
+        const fsInfo = settleInfo
+          ? { hit: true, changed: settleInfo.changed, settled: settleInfo.settled, waitedMs: settleInfo.waitedMs, mode: 'fast-window' }
+          : null;
         return {
           ok: true, buf: fastWin.jpegBuf, mime: 'image/jpeg', width: fastWin.width, height: fastWin.height,
           screenshotId, canAct, observationOnlyReason: obsReason,
@@ -471,10 +512,13 @@ async function captureWindowFrame({ windowTitle = '', hwnd = null } = {}) {
           windowRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
           targetHwnd: target.hwnd, targetProcess: target.process ?? null, targetTitle: target.title ?? '',
           region: null,
+          grid: gridStep > 0 ? gridStep : null,
           source: { id: windowSourceId(target.hwnd), name: target.title ?? '' },
           foreground: brief(fgFast),
           virtualScreen: afterFast.virtualScreen ?? null,
-          note: `已用高速前台窗口 1:1 捕获（${fastWin.grabMs}ms，hwnd=${target.hwnd}，${target.process ?? ''}「${target.title ?? ''}」）。`
+          ...(fsInfo ? { frameStream: fsInfo } : {}),
+          note: `已用高速前台窗口 1:1 捕获（${fastWin.grabMs}ms，hwnd=${target.hwnd}，${target.process ?? ''}「${target.title ?? ''}」` +
+            (gridStep > 0 ? `，已叠加 ${gridStep}px 像素坐标网格` : '') + '）。'
         };
       }
     } catch { /* 快速窗口抓帧失败时无缝回退 WGC */ }

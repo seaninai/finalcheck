@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 Each version uses three sections: ### Added / ### Fixed / ### Improved. A section with no content is omitted rather than left as an empty heading.
 Keep each item to one sentence, describe what users actually notice, and avoid internal jargon.
 
+## [0.45.3] - 2027-01-02
+
+### Added
+
+- Added a native pixel coordinate grid overlay option (`grid: true` / `grid_step`) to desktop screenshots, rendering crisp coordinate rulers in milliseconds for dense toolbars and canvas drawing.
+
+### Improved
+
+- Enabled `drag` actions inside `computer_sequence` and increased the sequence cap to 12 steps so multi-stroke drawing and drag workflows finish in 1–2 turns instead of dozens.
+
+### Fixed
+
+- Fixed post-action auto-observations jumping from 1:1 foreground window captures back to scaled full-screen captures, preserving consistent window coordinates and grid settings across steps.
+- Blocked terminal Python (`PIL` / `numpy` / `scipy`) scripts from reading temporary desktop screenshots to measure pixel coordinates, cutting real MS Paint drawing from 19 minutes / 136 tool calls down to 85 seconds / 3 tool calls.
+
 ## [0.45.2] - 2027-01-02
 
 ### Improved

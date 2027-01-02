@@ -45,6 +45,10 @@ export function registerComputerUseTools({
     return { ...verdict, error: verdict.error.replace('{label}', String(label || '')) };
   };
 
+  // 0.45.3：记录最近一次截图的坐标系模式（screen vs window + hwnd + grid），
+  // 防止在 1:1 前台窗口图上点击/拖拽后，自动回传突然切回缩放全屏图把模型坐标系搞乱。
+  let lastShotContext = { target: 'screen', hwnd: null, grid: false, gridStep: 0 };
+
   const captureComputerScreenshotRaw = async (computerUse, args) => {
     // 0.31.1：真 Edge 已连接 → 不许用 CU 截图，redirect 到 browser_screenshot
     const redirect = await blockedByRealEdge('computer_screenshot');
@@ -69,8 +73,25 @@ export function registerComputerUseTools({
     if (args?.region != null) options.region = args.region;
     if (args?.hwnd != null) options.hwnd = args.hwnd;
     if (args?.waitForSettle === true) options.waitForSettle = true;
+    if (args?.grid === true) options.grid = true;
+    if (args?.grid_step != null) options.gridStep = Number(args.grid_step);
     const r = await computerUse.captureScreen(options);
     if (!r.ok) return { early: { ...r, error: r.error || '截图失败' } };
+    if (options.target === 'window') {
+      lastShotContext = {
+        target: 'window',
+        hwnd: r.targetHwnd || r.foreground?.hwnd || options.hwnd || null,
+        grid: Boolean(options.grid || r.grid),
+        gridStep: Number(r.grid || options.gridStep || 0)
+      };
+    } else if (!options.region) {
+      lastShotContext = {
+        target: 'screen',
+        hwnd: null,
+        grid: Boolean(options.grid || r.grid),
+        gridStep: Number(r.grid || options.gridStep || 0)
+      };
+    }
     // 配额只在独立成功截图后计数（失败不占额度，内部实时回传帧不占额度）
     if (!internalObserve) {
       if (kind === 'region') cuWorkflowUsed.regions += 1;
@@ -104,6 +125,7 @@ export function registerComputerUseTools({
       region: r.region ?? null,
       windowRect: r.windowRect ?? null,
       windowSource: r.windowSource ?? null,
+      ...(r.grid ? { grid: r.grid } : {}),
       ...(r.targetHwnd ? { hwnd: r.targetHwnd } : {}),
       screenshot_id: canAct ? r.screenshotId : null,
       canAct,
@@ -124,22 +146,46 @@ export function registerComputerUseTools({
 
   const formatFrameDeltaNote = (observation) => {
     const fsInfo = observation?.frameStream;
-    if (!fsInfo) return '动作已执行，已附上操作后的全屏截图。';
+    const idTag = observation.canAct && observation.screenshot_id
+      ? `已附最新 screenshot_id=${observation.screenshot_id}，可直接继续下一步动作，无需单独补调 computer_screenshot。`
+      : '';
+    if (observation?.windowSource === 'fast-window') {
+      const settleTag = fsInfo?.settled ? `（${fsInfo.waitedMs}ms 后落定）` : '';
+      const gridTag = observation.grid ? `，已保留 ${observation.grid}px 坐标网格` : '';
+      return `已同步最新 1:1 前台窗口画面（${observation.width}x${observation.height}，窗口坐标系不变${gridTag}）${settleTag}。${idTag}`.trim();
+    }
+    if (!fsInfo) return `动作已执行，已附上操作后的截图。${idTag}`.trim();
     const settleTag = fsInfo.settled ? `，${fsInfo.waitedMs}ms 后落定` : '';
     const rectTag = Array.isArray(fsInfo.changedRect) ? `（变化区域 [${fsInfo.changedRect.join(',')}]）` : '';
     const diffTag = fsInfo.changed
       ? `实时帧已同步：界面已变化${rectTag}${settleTag}。`
       : `实时帧已同步：未检测到明显像素变化${settleTag}（若预期界面应变化，请核对坐标或焦点）。`;
-    const idTag = observation.canAct && observation.screenshot_id
-      ? `已附最新 screenshot_id=${observation.screenshot_id}，可直接继续下一步动作，无需单独补调 computer_screenshot。`
-      : '';
     return `${diffTag}${idTag}`.trim();
   };
 
-  const attachObserveAfterAction = async (computerUse, result) => {
+  const buildObserveArgs = (computerUse, result) => {
     const live = isLiveStreamRunning(computerUse);
+    const gridExtra = lastShotContext.grid
+      ? { grid: true, ...(lastShotContext.gridStep ? { grid_step: lastShotContext.gridStep } : {}) }
+      : {};
+    const preferWindow = lastShotContext.target === 'window' || (result?.action === 'focus' && Boolean(result?.foreground?.hwnd));
+    const obsHwnd = result?.foreground?.hwnd || lastShotContext.hwnd || null;
+    if (preferWindow && obsHwnd) {
+      return {
+        target: 'window',
+        hwnd: obsHwnd,
+        ...(live ? { waitForSettle: true } : {}),
+        _internalObserve: true,
+        ...gridExtra
+      };
+    }
+    if (live) return { waitForSettle: true, _internalObserve: true, ...gridExtra };
+    return lastShotContext.grid ? { _internalObserve: true, ...gridExtra } : undefined;
+  };
+
+  const attachObserveAfterAction = async (computerUse, result) => {
     try {
-      const obsArgs = live ? { waitForSettle: true, _internalObserve: true } : undefined;
+      const obsArgs = buildObserveArgs(computerUse, result);
       const { __images, ...observation } = await captureComputerScreenshot(computerUse, obsArgs);
       if (observation.ok) {
         return {
@@ -280,7 +326,8 @@ export function registerComputerUseTools({
       return { ...base, note: summarizeSequenceResult({ steps, completed: completedResults.length, failed: null, lastObservation: null }) };
     }
     try {
-      const obsArgs = isLiveStreamRunning(computerUse) ? { waitForSettle: true, _internalObserve: true } : undefined;
+      const lastStep = completedResults[completedResults.length - 1];
+      const obsArgs = buildObserveArgs(computerUse, { foreground: lastStep?.foregroundAtAction || null });
       const { __images, ...observation } = await captureComputerScreenshot(computerUse, obsArgs);
       const canAct = observation.ok && observation.canAct === true;
       const lastObservation = {

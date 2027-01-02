@@ -267,6 +267,26 @@ export function createCuFrameBridge({
     };
   }
 
+  async function waitForSettleOnly() {
+    if (!stream || !stream.isRunning() || pendingActionSeq === null) {
+      return { settled: false, waitedMs: 0, changed: false, changedRect: null };
+    }
+    const seq = pendingActionSeq;
+    pendingActionSeq = null;
+    stream.markActive();
+    const t0 = Date.now();
+    const res = await stream.ring.waitForSettled(seq, settleOptions);
+    const waitedMs = Date.now() - t0;
+    const frame = res?.frame || null;
+    if (res?.settled) metrics.settledHits += 1;
+    return {
+      settled: Boolean(res?.settled),
+      waitedMs,
+      changed: Boolean(frame?.changed),
+      changedRect: frame?.changedRect ?? null
+    };
+  }
+
   function getStats() {
     return {
       running: Boolean(stream?.isRunning()),
@@ -285,6 +305,7 @@ export function createCuFrameBridge({
     notifyActionDone,
     seedFromColdCapture,
     readFreshFrame,
+    waitForSettleOnly,
     getStats,
     isRunning: () => Boolean(stream?.isRunning())
   };

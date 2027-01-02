@@ -49,6 +49,10 @@ public static class FcFastCap {
   static Graphics _gt;
   static int _tw, _th;
 
+  static Bitmap _gridBmp;
+  static Graphics _gg;
+  static int _gw, _gh;
+
   static byte[] _prevThumb;
   static byte[] _currThumb;
   static byte[] _prevFull;
@@ -79,6 +83,49 @@ public static class FcFastCap {
       _tw = tw; _th = th;
       _prevThumb = null;
       _currThumb = new byte[tw * th * 4];
+    }
+  }
+
+  static void DrawCoordGrid(Graphics g, int w, int h, int step) {
+    int minor = step / 2;
+    using (var majorPen = new Pen(Color.FromArgb(130, 0, 185, 255), 1f))
+    using (var minorPen = new Pen(Color.FromArgb(55, 255, 195, 0), 1f))
+    using (var bgBrush = new SolidBrush(Color.FromArgb(175, 16, 20, 28)))
+    using (var fgBrush = new SolidBrush(Color.FromArgb(245, 255, 238, 120)))
+    using (var font = new Font("Consolas", 9f, FontStyle.Bold, GraphicsUnit.Pixel)) {
+      if (minor >= 20) {
+        for (int x = minor; x < w; x += step) {
+          g.DrawLine(minorPen, x, 0, x, h);
+        }
+        for (int y = minor; y < h; y += step) {
+          g.DrawLine(minorPen, 0, y, w, y);
+        }
+      }
+      for (int x = 0; x < w; x += step) {
+        g.DrawLine(majorPen, x, 0, x, h);
+        string lbl = x.ToString();
+        var sz = g.MeasureString(lbl, font);
+        int lx = Math.Min(w - (int)sz.Width - 2, x + 2);
+        g.FillRectangle(bgBrush, lx, 1, sz.Width, sz.Height);
+        g.DrawString(lbl, font, fgBrush, lx, 1);
+      }
+      for (int y = step; y < h; y += step) {
+        g.DrawLine(majorPen, 0, y, w, y);
+        string lbl = y.ToString();
+        var sz = g.MeasureString(lbl, font);
+        int ly = Math.Min(h - (int)sz.Height - 2, y + 2);
+        g.FillRectangle(bgBrush, 1, ly, sz.Width, sz.Height);
+        g.DrawString(lbl, font, fgBrush, 1, ly);
+      }
+      int labelStep = step * 2;
+      for (int x = labelStep; x < w - 40; x += labelStep) {
+        for (int y = labelStep; y < h - 20; y += labelStep) {
+          string tag = x.ToString() + "," + y.ToString();
+          var sz = g.MeasureString(tag, font);
+          g.FillRectangle(bgBrush, x + 2, y + 2, sz.Width, sz.Height);
+          g.DrawString(tag, font, fgBrush, x + 2, y + 2);
+        }
+      }
     }
   }
 
@@ -136,6 +183,7 @@ public static class FcFastCap {
         int th = int.Parse(p[8]);
         long q = long.Parse(p[9]);
         bool forceEncode = p.Length > 10 && p[10] == "1";
+        int gridStep = p.Length > 11 ? int.Parse(p[11]) : 0;
 
         EnsureBuffers(dw, dh, tw, th);
         IntPtr sdc = GetDC(IntPtr.Zero);
@@ -185,11 +233,25 @@ public static class FcFastCap {
         if (_prevThumb == null) _prevThumb = new byte[_currThumb.Length];
         Buffer.BlockCopy(_currThumb, 0, _prevThumb, 0, _currThumb.Length);
 
+        Bitmap encodeTarget = _dst;
+        if (gridStep >= 40) {
+          if (_gridBmp == null || _gw != dw || _gh != dh) {
+            if (_gg != null) _gg.Dispose();
+            if (_gridBmp != null) _gridBmp.Dispose();
+            _gridBmp = new Bitmap(dw, dh, PixelFormat.Format32bppArgb);
+            _gg = Graphics.FromImage(_gridBmp);
+            _gw = dw; _gh = dh;
+          }
+          _gg.DrawImageUnscaled(_dst, 0, 0);
+          DrawCoordGrid(_gg, dw, dh, gridStep);
+          encodeTarget = _gridBmp;
+        }
+
         byte[] jpegBytes;
         using (var ms = new MemoryStream(256 * 1024))
         using (var ep = new EncoderParameters(1)) {
           ep.Param[0] = new EncoderParameter(Encoder.Quality, q);
-          _dst.Save(ms, _jpegCodec, ep);
+          encodeTarget.Save(ms, _jpegCodec, ep);
           jpegBytes = ms.ToArray();
         }
         WritePacket(stdout, 1, 0, _prevThumb, jpegBytes, (uint)sw.ElapsedMilliseconds);
@@ -334,7 +396,7 @@ export function createWinFastCapture({
     return readyPromise;
   }
 
-  async function grabOnce({ bounds, width, height, forceEncode = false }) {
+  async function grabOnce({ bounds, width, height, forceEncode = false, gridStep = 0 }) {
     if (closed || process.platform !== 'win32') return null;
     await ensureReady();
     if (!proc || !proc.stdin?.writable) return null;
@@ -347,15 +409,16 @@ export function createWinFastCapture({
     const dh = Math.max(1, Math.round(height));
     const tw = Math.min(dw, thumbWidth);
     const th = Math.min(dh, Math.max(1, Math.round((tw * dh) / dw)));
+    const gs = Number.isFinite(Number(gridStep)) && Number(gridStep) >= 40 ? Math.min(400, Math.round(Number(gridStep))) : 0;
     const sameDims = lastDims && lastDims.dw === dw && lastDims.dh === dh && lastDims.tw === tw && lastDims.th === th;
-    const mustEncode = forceEncode || !sameDims || !lastJpeg || !lastThumb;
+    const mustEncode = forceEncode || gs > 0 || !sameDims || !lastJpeg || !lastThumb;
 
     const pktPromise = waitNextPacket(grabTimeoutMs, 'grab');
-    proc.stdin.write(`grab ${sx} ${sy} ${sw} ${sh} ${dw} ${dh} ${tw} ${th} ${quality} ${mustEncode ? 1 : 0}\n`);
+    proc.stdin.write(`grab ${sx} ${sy} ${sw} ${sh} ${dw} ${dh} ${tw} ${th} ${quality} ${mustEncode ? 1 : 0} ${gs}\n`);
     const pkt = await pktPromise;
     if (pkt.status !== 1) return null;
 
-    if (pkt.unchanged && sameDims && lastThumb && lastJpeg) {
+    if (pkt.unchanged && gs === 0 && sameDims && lastThumb && lastJpeg) {
       return {
         unchanged: true,
         bgra: lastThumb,
@@ -371,8 +434,10 @@ export function createWinFastCapture({
 
     if (!pkt.thumb || !pkt.jpeg) return null;
     lastThumb = pkt.thumb;
-    lastJpeg = pkt.jpeg;
-    lastDims = { dw, dh, tw, th };
+    if (gs === 0) {
+      lastJpeg = pkt.jpeg;
+      lastDims = { dw, dh, tw, th };
+    }
     return {
       unchanged: false,
       bgra: pkt.thumb,
@@ -381,6 +446,7 @@ export function createWinFastCapture({
       width: dw,
       height: dh,
       jpegBuf: pkt.jpeg,
+      gridStep: gs,
       grabMs: pkt.grabMs,
       tMs: Date.now()
     };
